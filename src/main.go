@@ -37,6 +37,7 @@ var help = `观澜 Web • 本机行情研究
   flow [direction=out] 盘后资金流
   papers code=300750.SZ kind=notice|report
   screen q=宁德 sector=电气设备 pool=zt nost=1 minpct=2 minamount=5 sort=amount order=desc limit=100 offset=0
+  chart code=300750.SZ period=D|W|M|1|5|15|30|60 adj=qfq|hfq|raw count=420 [date=YYYYMMDD] [until=11:00] [studies=JSON] [custom=id,id] | indicators
   stock code=300750.SZ period=D|W|M adj=raw|qfq|hfq
   minute code=300750.SZ | book code=300750.SZ (仅最新)
   history days=10 [code=...] [sector=...] | track anchor=YYYYMMDD pool=zt
@@ -50,7 +51,7 @@ var assets embed.FS
 var validCode = regexp.MustCompile(`^[0-9]{6}\.(SH|SZ|BJ)$`)
 
 func query(route string, p url.Values) (any, error) {
-	if p.Has("until") && !slices.Contains([]string{"observe", "cycle", "pulse", "trend", "market", "indices", "sentiment", "minute", "desk"}, route) {
+	if p.Has("until") && !slices.Contains([]string{"observe", "cycle", "pulse", "trend", "market", "indices", "sentiment", "minute", "desk", "chart"}, route) {
 		return nil, fmt.Errorf("该接口不支持截止时点")
 	}
 	if route == "stats" {
@@ -86,6 +87,12 @@ func query(route string, p url.Values) (any, error) {
 
 	}
 	day := strings.ReplaceAll(p.Get("date"), "-", "")
+	if route == "chart" {
+		return chartQuery(dates, day, code, p)
+	}
+	if route == "indicators" {
+		return chartCatalog()
+	}
 	if route == "desk" {
 		return workQuery(dates, day, p)
 	}
@@ -243,7 +250,7 @@ func query(route string, p url.Values) (any, error) {
 			}
 			until = p.Get("until")
 		}
-		return intraday(day, code, until)
+		return intraday(day, code, until, currentFeed(dates, day, p))
 	case "history":
 		return memo("history"+day+p.Encode(), 2*time.Minute, func() (obj, error) {
 			return history(dates[i:min(len(dates), i+limitDays(p.Get("days")))], code, p.Get("sector"))
@@ -265,7 +272,7 @@ func api(w http.ResponseWriter, r *http.Request) {
 	if path != "stats" {
 		if path == "desk" {
 			view := p.Get("view")
-			if !slices.Contains([]string{"stocks", "members", "boards", "minute", "kline", "flow", "sparks"}, view) {
+			if !slices.Contains([]string{"stocks", "search", "members", "boards", "minute", "kline", "flow", "sparks"}, view) {
 				view = "unknown"
 			}
 			webReads.add("desk." + view)
@@ -295,6 +302,7 @@ func serve() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/", api)
 	mux.HandleFunc("POST /api/watch", toggleWatch)
+	mux.HandleFunc("POST /api/indicator", customAPI)
 	mux.Handle("GET /", http.FileServerFS(www))
 	s := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != addr && r.Host != "localhost:"+port || r.Header.Get("Sec-Fetch-Site") == "cross-site" && strings.HasPrefix(r.URL.Path, "/api/") {

@@ -61,7 +61,7 @@ export const periodTitle = (klt: Period): PeriodOption['title'] => periodOption(
 export function supportsLivePeriod(code: string, klt: Period): boolean {
   if (thsBoardID(code)) return klt === '101'
   const exchange = isMinutePeriod(klt) ? normalizeCode(code)?.slice(0, 2) : null
-  return !isMinutePeriod(klt) || exchange === 'sh' || exchange === 'sz'
+  return !isMinutePeriod(klt) || exchange === 'sh' || exchange === 'sz' || exchange === 'bj'
 }
 
 export function liveBarTime(raw: unknown, klt: Period): {day: string; time?: string} | null {

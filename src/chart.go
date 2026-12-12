@@ -1,0 +1,437 @@
+package main
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	studies "guanlanweb/studies"
+)
+
+type chartWindow struct {
+	code, day, anchor, until, period, adjust string
+	live, index                              bool
+}
+type chartSeries struct {
+	generation   int64
+	bars         []studies.BarInput
+	rows         []studies.SourceIndicatorRow
+	source, note string
+}
+
+func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, error) {
+	if day == "" {
+		day = dates[0]
+	}
+	c := chartWindow{day: day, code: code, anchor: day, until: cutoff(day, now()), period: p.Get("period"), adjust: p.Get("adj"), index: benchmarkCode(code) || code == "000300.SH"}
+	if !slices.Contains(dates, day) || !validCode.MatchString(code) {
+		return c, fmt.Errorf("请指定有效交易日及证券代码")
+	}
+	switch c.period {
+	case "", "D":
+		c.period = "101"
+	case "W":
+		c.period = "102"
+	case "M":
+		c.period = "103"
+	}
+	if c.adjust == "raw" {
+		c.adjust = "none"
+	}
+	if c.adjust == "" {
+		c.adjust = "qfq"
+		if c.index || c.minute() {
+			c.adjust = "none"
+		}
+	}
+	if !slices.Contains([]string{"101", "102", "103", "1", "5", "15", "30", "60"}, c.period) || !slices.Contains([]string{"none", "qfq", "hfq"}, c.adjust) {
+		return c, fmt.Errorf("不支持的周期或复权")
+	}
+	if (c.index || c.minute()) && c.adjust != "none" {
+		return c, fmt.Errorf("分钟与指数仅提供原价")
+	}
+	c.live = currentFeed(dates, day, p)
+	if p.Has("until") {
+		if p.Has("asof") || !validEnd(p.Get("until"), c.until) {
+			return c, fmt.Errorf("无效回放时点")
+		}
+		c.until = p.Get("until")
+	} else if p.Has("asof") {
+		if !c.live {
+			return c, fmt.Errorf("历史观察不接受实时快照")
+		}
+		f, e := frameAt(p.Get("asof"))
+		if e != nil {
+			return c, e
+		}
+		if f.date != day {
+			return c, fmt.Errorf("快照日期不符")
+		}
+		c.until = min(c.until, f.end[:5])
+	}
+	if p.Has("until") || c.live {
+		c.anchor = previousDay(dates, day)
+		if c.anchor == "" {
+			return c, fmt.Errorf("没有上一交易日")
+		}
+	}
+	return c, nil
+}
+func (c chartWindow) minute() bool { return len(c.period) < 3 }
+func missingNumber(v any) float64 {
+	if x, ok := v.(float64); ok {
+		return x
+	}
+	return math.NaN()
+}
+func lineNumber(v float64) any {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	return v
+}
+func scaleBar(b *studies.BarInput, ratio float64) {
+	b.Open = b.RawOpen * ratio
+	b.Close = b.RawClose * ratio
+	b.Low = b.RawLow * ratio
+	b.High = b.RawHigh * ratio
+	b.HasAvgPrice = true
+	b.AvgPrice = math.NaN()
+	if b.Amount > 0 && b.Volume > 0 {
+		b.AvgPrice = b.Amount / (100 * b.Volume) * ratio
+	}
+}
+func chartTable(api string, p params, fields, anchor string) (table, error) {
+	return memo("chart-table:"+api+string(toJSON(p))+fields, 20*time.Minute, func() (table, error) {
+		return ts(api, p, fields, ttl(anchor))
+	})
+}
+
+// The fixed prefix, including corporate actions, is independent of visible page count.
+func (c chartWindow) daily() (chartSeries, error) {
+	feed := "daily"
+	if c.index {
+		feed = "index_daily"
+	}
+	out := chartSeries{source: "Tushare " + feed}
+	end := c.anchor
+	p := params{"ts_code": c.code, "start_date": shift(end, -8200), "end_date": end}
+	var raw, adj, basic table
+	var e, ae, be error
+	parallel(func() { raw, e = chartTable(feed, p, dailyFields, end) }, func() {
+		if !c.index && c.adjust != "none" {
+			adj, ae = chartTable("adj_factor", p, "ts_code,trade_date,adj_factor", end)
+		}
+	}, func() {
+		if !c.index {
+			basic, be = chartTable("daily_basic", p, "ts_code,trade_date,turnover_rate", end)
+		}
+	})
+	if e != nil {
+		return out, e
+	}
+	if ae != nil && c.adjust != "none" {
+		return out, ae
+	}
+	fac, turn := map[string]float64{}, map[string]float64{}
+	for _, r := range adj.Items {
+		if str(r[0]) == c.code && str(r[1]) <= end {
+			fac[str(r[1])] = num(r[2])
+		}
+	}
+	for _, r := range basic.Items {
+		if str(r[0]) == c.code && str(r[1]) <= end {
+			turn[str(r[1])] = missingNumber(r[2])
+		}
+	}
+	rows := slices.Clone(raw.Items)
+	slices.SortFunc(rows, func(a, b []any) int { return cmp.Compare(str(a[1]), str(b[1])) })
+	if len(rows) == 0 {
+		return out, fmt.Errorf("没有日线")
+	}
+	last := str(rows[len(rows)-1][1])
+	base := 1.
+	if c.adjust == "qfq" {
+		base = fac[last]
+	}
+	if base <= 0 {
+		return out, fmt.Errorf("缺少复权基准因子 %s", last)
+	}
+	if c.adjust != "none" {
+		out.source += " × adj_factor"
+	}
+	prev := ""
+	missing := 0
+	for _, r := range rows {
+		d := str(r[1])
+		if len(d) != 8 || d > end || d <= prev || str(r[0]) != c.code {
+			return out, fmt.Errorf("日线标的、日期或顺序异常")
+		}
+		prev = d
+		if r[8] == nil {
+			return out, fmt.Errorf("%s 缺成交量，不能据此判为停牌", d)
+		}
+		if num(r[8]) <= 0 {
+			continue
+		}
+		b := studies.BarInput{Date: iso(d), RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), PrevClose: missingNumber(r[6]), Volume: num(r[8]), Amount: missingNumber(r[9]) * 1000, Turnover: math.NaN()}
+		if min(b.RawOpen, b.RawHigh, b.RawLow, b.RawClose) <= 0 {
+			return out, fmt.Errorf("%s 无效价格", d)
+		}
+		if t, ok := turn[d]; ok {
+			b.Turnover = t
+		} else {
+			missing++
+		}
+		ratio := 1.
+		if c.adjust != "none" {
+			if fac[d] <= 0 {
+				return out, fmt.Errorf("%s 缺复权因子，不拼接异口径价格", d)
+			}
+			ratio = fac[d] / base
+		}
+		scaleBar(&b, ratio)
+		if c.index {
+			b.AvgPrice = math.NaN()
+		}
+		out.bars = append(out.bars, b)
+	}
+	if len(out.bars) == 0 {
+		return out, fmt.Errorf("窗口无成交")
+	}
+	last = strings.ReplaceAll(out.bars[len(out.bars)-1].Date, "-", "")
+	if last != end {
+		out.note += "末笔成交日 " + iso(last) + "，观察日缺行情或停牌。"
+	}
+	if c.day != end {
+		out.note += "日线至 " + iso(end) + "，盘中请切分钟。"
+	}
+	if !c.index && (be != nil || missing > 0) {
+		out.note += fmt.Sprintf("%d 根缺换手，依赖项留空。", missing)
+	}
+	if c.period != "101" {
+		out.bars = aggregateChart(out.bars, c.period)
+		out.source += " 聚合"
+		out.note += "末根仅含已完成交易日，聚合周期不计算日换手。"
+	}
+	return out, nil
+}
+
+func aggregateChart(input []studies.BarInput, period string) []studies.BarInput {
+	var out []studies.BarInput
+	last := ""
+	for _, b := range input {
+		key := b.Date[:7]
+		if period == "102" {
+			t, _ := time.Parse(time.DateOnly, b.Date)
+			y, w := t.ISOWeek()
+			key = fmt.Sprintf("%d/%d", y, w)
+		}
+		if key != last {
+			b.Turnover = math.NaN()
+			b.HasAvgPrice = true
+			b.AvgPrice = math.NaN()
+			if len(out) > 0 {
+				b.PrevClose = out[len(out)-1].Close
+			} else {
+				b.PrevClose = math.NaN()
+			}
+			b.RawOpen, b.RawHigh, b.RawLow, b.RawClose = math.NaN(), math.NaN(), math.NaN(), math.NaN()
+			out = append(out, b)
+			last = key
+			continue
+		}
+		r := &out[len(out)-1]
+		r.High = max(r.High, b.High)
+		r.Low = min(r.Low, b.Low)
+		r.Close = b.Close
+		r.Date = b.Date
+		r.Volume += b.Volume
+		r.Amount += b.Amount
+	}
+	return out
+}
+
+const chartMinuteFields = "ts_code,trade_time,open,high,low,close,vol,amount"
+
+func (c chartWindow) minutes() (chartSeries, error) {
+	step, _ := strconv.Atoi(c.period)
+	days := map[int]int{1: 26, 5: 135, 15: 370, 30: 680, 60: 1090}[step]
+	feed := "stk_mins"
+	if c.index {
+		feed = "idx_mins"
+	}
+	out := chartSeries{source: "Tushare " + feed}
+	end, limit := c.day, c.until
+	if c.live {
+		end = c.anchor
+		limit = "15:00"
+	}
+	p := params{"ts_code": c.code, "freq": c.period + "min", "start_date": iso(shift(c.day, -days)) + " 09:30:00", "end_date": iso(end) + " " + limit + ":00"}
+	raw, e := chartTable(feed, p, chartMinuteFields, end)
+	if e != nil && !strings.Contains(e.Error(), "暂无记录") {
+		return out, e
+	}
+	rows := slices.Clone(raw.Items)
+	if c.live {
+		api := "rt_min"
+		if c.index {
+			api = "rt_idx_min"
+		}
+		t, err := currentBars(api, c.code, c.day, c.until, c.period)
+		if err != nil {
+			p["start_date"] = iso(c.day) + " 09:30:00"
+			p["end_date"] = iso(c.day) + " " + c.until + ":00"
+			t, err = ts(feed, p, chartMinuteFields, 30*time.Second)
+			if err != nil {
+				out.note += "当日分钟暂不可用。"
+			} else {
+				out.note += "实时序列缺失，使用已发布分钟。"
+			}
+		} else {
+			out.source += " + " + api + "_daily"
+		}
+		rows = append(rows, t.Items...)
+	}
+	slices.SortFunc(rows, func(a, b []any) int { return cmp.Compare(str(a[1]), str(b[1])) })
+	last := ""
+	prev := math.NaN()
+	for _, r := range rows {
+		d := str(r[1])
+		if len(d) != 19 || d <= last || str(r[0]) != c.code || d > iso(c.day)+" "+c.until+":00" {
+			return out, fmt.Errorf("分钟超窗、重复或标的不符")
+		}
+		last = d
+		if d[11:16] > "15:00" || d[11:16] < "09:30" || (d[11:16] > "11:30" && d[11:16] < "13:00") {
+			continue
+		}
+		if num(r[6]) <= 0 || min(num(r[2]), num(r[3]), num(r[4]), num(r[5])) <= 0 {
+			continue
+		}
+		b := studies.BarInput{Date: d, RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), Volume: num(r[6]) / 100, Amount: missingNumber(r[7]), PrevClose: prev, Turnover: math.NaN()}
+		if c.index {
+			b.Volume = math.NaN()
+		}
+		scaleBar(&b, 1)
+		prev = b.Close
+		if c.index {
+			b.AvgPrice = math.NaN()
+		}
+		out.bars = append(out.bars, b)
+	}
+	if len(out.bars) == 0 {
+		return out, fmt.Errorf("所选窗口无有效分钟成交")
+	}
+	if out.bars[len(out.bars)-1].Date[:10] != iso(c.day) {
+		out.note += "观察日无有效分钟，显示上次有成交的交易日。"
+	}
+	out.note += "分钟为原价，仅含有成交的常规时段，缺换手。"
+	if c.index {
+		out.note += "指数分钟量单位未经确认，量指标留空。"
+	}
+	return out, nil
+}
+
+func (c chartWindow) series() (chartSeries, error) {
+	key := "chart-series:" + fmt.Sprint(c)
+	age := 10 * time.Minute
+	if c.live {
+		age = 30 * time.Second
+	}
+	return memo(key, age, func() (chartSeries, error) {
+		var data chartSeries
+		var e error
+		if c.minute() {
+			data, e = c.minutes()
+		} else {
+			data, e = c.daily()
+		}
+		if e != nil {
+			return data, e
+		}
+		basis := "qfq"
+		if c.adjust != "qfq" {
+			basis = "display-only"
+			data.note += "部分原式限前复权日线。"
+		}
+		if c.index {
+			basis = "index"
+		}
+		data.generation = builds.Add(1)
+		data.rows = studies.ComputeChartSourceIndicators(c.code, data.bars, studies.SourceIndicatorOptions{Period: c.period, PriceBasis: basis})
+		return data, nil
+	})
+}
+
+func chartQuery(dates []string, day, code string, p url.Values) (obj, error) {
+	c, e := chartPoint(dates, day, code, p)
+	if e != nil {
+		return nil, e
+	}
+	count := 420
+	if p.Has("count") {
+		count, e = strconv.Atoi(p.Get("count"))
+		if e != nil || count < 1 || count > 8000 {
+			return nil, fmt.Errorf("展示根数范围 1–8000")
+		}
+	}
+	config := studies.Parameters{"ma": nil, "vol": nil, "macd": nil, "kdj": nil, "boll": nil}
+	if p.Has("studies") {
+		config = nil
+		if len(p.Get("studies")) > 12000 || json.Unmarshal([]byte(p.Get("studies")), &config) != nil || len(config) > 24 {
+			return nil, fmt.Errorf("指标参数无效")
+		}
+	}
+	data, e := c.series()
+	if e != nil {
+		return nil, e
+	}
+	start := max(0, len(data.bars)-count)
+	s := studies.NewSeriesFromBars(c.code, data.bars)
+	// A page changes the display slice, never the recursive calculation window.
+	// Key by immutable input generation, not just symbol or latest price.
+	key := fmt.Sprintf("chart-lines:%d:%s", data.generation, toJSON(config))
+
+	computed, e := memo(key, 10*time.Minute, func() (studies.Lines, error) {
+		return studies.Calculate(s, config)
+	})
+	if e != nil {
+		return nil, e
+	}
+	lines := studies.Lines{}
+	for id, group := range computed {
+		lines[id] = map[string][]*float64{}
+		for key, arr := range group {
+			lines[id][key] = arr[start:]
+		}
+	}
+	bars := make([]obj, 0, len(data.bars)-start)
+	for i := start; i < len(data.bars); i++ {
+		r := data.bars[i]
+		b := obj{"day": r.Date[:10], "open": r.Open, "high": r.High, "low": r.Low, "close": r.Close, "volume": lineNumber(r.Volume), "amount": lineNumber(r.Amount), "turnover": lineNumber(r.Turnover), "rawOpen": lineNumber(r.RawOpen), "rawHigh": lineNumber(r.RawHigh), "rawLow": lineNumber(r.RawLow), "rawClose": lineNumber(r.RawClose), "preClose": lineNumber(r.PrevClose), "avgPrice": lineNumber(r.AvgPrice), "amp": nil, "pct": nil, "openPct": nil}
+		if len(r.Date) > 10 {
+			b["time"] = r.Date[11:16]
+		}
+		prev := s.PrevClose[i]
+		if c.period == "102" || c.period == "103" {
+			prev = r.PrevClose
+		}
+		if prev > 0 {
+			b["pct"] = round(100*(r.Close/prev-1), 3)
+			b["openPct"] = round(100*(r.Open/prev-1), 3)
+			b["amp"] = round(100*(r.High-r.Low)/prev, 3)
+		}
+		bars = append(bars, b)
+	}
+	custom, e := chartCustom(s, p.Get("custom"), start)
+	if e != nil {
+		return nil, e
+	}
+	return obj{"date": c.day, "code": code, "cutoff": c.until, "live": c.live, "adjust": c.adjust, "klt": c.period, "source": data.source, "partialNote": data.note, "bars": bars, "rows": data.rows[start:], "series": lines, "custom": custom, "prefix": start, "first": data.bars[0].Date, "through": data.bars[len(data.bars)-1].Date}, nil
+}

@@ -18,7 +18,16 @@ func freshTime(day, clock string, at time.Time) bool {
 // The day feed only accepts one instrument. Use it for selected indices
 // and individual stocks. Never issue one request per listed stock.
 func realtimeMinutes(api, code, day, until string) (table, error) {
-	p := params{"ts_code": code, "freq": "1MIN"}
+	t, e := currentBars(api, code, day, until, "1")
+	if e == nil && api == "rt_idx_min" {
+		for i, r := range t.Items {
+			t.Items[i] = []any{code, r[1], r[5], r[7]}
+		}
+	}
+	return t, e
+}
+func currentBars(api, code, day, until, freq string) (table, error) {
+	p := params{"ts_code": code, "freq": freq + "MIN"}
 	fields := "ts_code,freq,time,open,close,high,low,vol,amount"
 	t, e := ts(api+"_daily", p, fields, 30*time.Second)
 	if e != nil {
@@ -28,7 +37,7 @@ func realtimeMinutes(api, code, day, until string) (table, error) {
 	last := ""
 	appendBar := func(r []any) error {
 		stamp := str(r[2])
-		if r[0] != code || len(stamp) != 19 || stamp[:10] != iso(day) || r[1] != "1MIN" {
+		if r[0] != code || len(stamp) != 19 || stamp[:10] != iso(day) || r[1] != freq+"MIN" {
 			return fmt.Errorf("当日分钟身份不符")
 		}
 		k := stamp[11:16]
@@ -37,9 +46,7 @@ func realtimeMinutes(api, code, day, until string) (table, error) {
 		}
 		last = max(k, last)
 		bar := []any{code, stamp, r[3], r[5], r[6], r[4], r[7], r[8]}
-		if api == "rt_idx_min" {
-			bar = []any{code, stamp, r[4], r[8]}
-		}
+
 		result.Items = append(result.Items, bar)
 		return nil
 	}

@@ -1,4 +1,4 @@
-// 日 K 绘图所用的指标数据契约。本阶段仅提供基础日 K。
+// 基础 K 线与超级图表共用的指标契约。
 
 export interface SourceIndicatorBar {
   open: number
@@ -36,7 +36,31 @@ export type VolumeBarCode =
 export type ChartNodeMark = '◆共振' | '☆突破' | '底确认' | '黄转出'
 export type SourceIndicatorStatus = 'ok' | 'warming' | 'missing' | 'not-applicable'
 
+export interface QuoteWindowSummary {
+  ytd: number | null
+  ytdAnchorDate: string
+  windowBars: number
+  windowTargetBars: number
+  windowComplete: boolean
+  windowLow: number | null
+  windowHigh: number | null
+  windowPosPct: number | null
+  distFromHighPct: number | null
+  perf1w: number | null
+  perf1m: number | null
+  perf3m: number | null
+  perf6m: number | null
+  perf1y: number | null
+  avgVol: number | null
+  volRatio: number | null
+  prevClose: number | null
+  changeVal: number | null
+  dayLow: number | null
+  dayHigh: number | null
+  dayPosPct: number | null
+}
 export interface SourceIndicatorRow {
+  overview?: QuoteWindowSummary
   // 均线骨架
   ma5: number | null
   ma10: number | null

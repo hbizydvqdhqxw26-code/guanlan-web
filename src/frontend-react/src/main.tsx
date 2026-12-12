@@ -1,3 +1,6 @@
+import { lazy, Suspense } from 'react'
+import { chartSelection, resumeChart, openChart } from './panels/superchart/open'
+const ChartHost = lazy(() => import('./panels/superchart'))
 import { useState, useEffect, useLayoutEffect } from 'react'
 import './panels'
 import './commands/canvas'
@@ -98,11 +101,17 @@ function Workspace() {
 }
 function Market({ point, change }: { point: Point; change: (day: string) => void }) {
   const scene = useMarket(point)
+  const chart = useStore(chartSelection, (s) => s)
   const [selection, show] = useState<Sample | null>(null)
   const pick: Pick = (title, rows, base, date) => show({ title, rows, base, date })
   return (
     <Context.Provider value={{ ...scene, pick, change }}>
       <Workspace />
+      {chart && (
+        <Suspense fallback={<div className="fixed inset-0 z-50 bg-panel p-6">加载超级图表…</div>}>
+          <ChartHost />
+        </Suspense>
+      )}
       {selection && (
         <Members key={selection.title} sample={selection} close={() => show(null)} icon={<X size={16} />} />
       )}
@@ -116,6 +125,17 @@ function readPoint() {
 function App() {
   const layouts = useStore(app, (s) => s.layouts),
     active = useStore(app, (s) => s.activeLayout)
+  useEffect(() => {
+    chartSelection.set(null)
+  }, [active])
+  useEffect(() => {
+    const code = new URLSearchParams(location.search).get('chart')?.toUpperCase()
+    if (code && /^[0-9]{6}\.(SH|SZ|BJ)$/.test(code)) {
+      const item = { code, name: code }
+      const { date, until } = readPoint()
+      openChart(item, [item], '个股', date, until)
+    }
+  }, [])
   const saved = useStore(saveState, (s) => s.status)
   const [calendar, setCalendar] = useState<Calendar>()
   const [selected, select] = useState(readPoint)
@@ -179,6 +199,9 @@ function App() {
         <LayoutTabs layouts={layouts} active={active} />
         <button className="btn" onClick={() => void addBlank()}>
           ＋ 容器
+        </button>
+        <button className="btn" onClick={() => resumeChart()}>
+          超级图表
         </button>
         <button className="btn" onClick={() => openLayoutCenter()}>
           布局中心

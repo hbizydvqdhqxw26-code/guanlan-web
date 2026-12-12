@@ -1,3 +1,4 @@
+import { openChart } from '../panels/superchart/open'
 import { execute } from '../core/commands'
 import { normalizeCode } from '../lib/format'
 import { useRef, useState, useEffect, type ReactNode } from 'react'
@@ -113,6 +114,7 @@ export function Members({ sample, close, icon }: { sample: Sample; close: () => 
           <thead className="sticky top-0 bg-panel">
             <tr>
               <th>股票</th>
+              <th>图表</th>
               <th>代码</th>
               <th>涨幅</th>
               {rows?.[0]?.fromHigh != null && <th>距高点</th>}
@@ -132,6 +134,19 @@ export function Members({ sample, close, icon }: { sample: Sample; close: () => 
                 <td>
                   <button onClick={() => select(r)} className="text-link">
                     {r.name || r.code}
+                  </button>
+                </td>
+                <td>
+                  <button
+                    className="text-link"
+                    onClick={() => {
+                      const day = sample.date || s.date
+                      close()
+                      if (day !== s.date) change(day)
+                      openChart(r, filtered ?? [r], sample.title, day, day === point.date ? point.until : undefined)
+                    }}
+                  >
+                    超级图表
                   </button>
                 </td>
                 <td>{r.code}</td>

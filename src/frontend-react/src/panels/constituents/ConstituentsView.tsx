@@ -198,7 +198,7 @@ export function ConstituentsView({panel}: PanelProps) {
   }
 
   function openMenu(e: {clientX: number; clientY: number}, r: {code: string; name: string}) {
-    setMenu({code: r.code, name: r.name, x: e.clientX, y: e.clientY})
+    setMenu({code: r.code, name: r.name,list:rows,origin:sector?.name||'板块成分', x: e.clientX, y: e.clientY})
   }
 
   const updated = asOfText(feed.asOf, feed.fetchedAt)
@@ -461,7 +461,7 @@ export function ConstituentsView({panel}: PanelProps) {
                               onContextMenu={e => {
                                 e.preventDefault()
                                 e.stopPropagation()
-                                setMenu({code: r.code, name: r.name, x: e.clientX, y: e.clientY, onOpenContext: () => openStock(r)})
+                                setMenu({code: r.code, name: r.name,list:rows,origin:sector?.name||'板块成分', x: e.clientX, y: e.clientY, onOpenContext: () => openStock(r)})
                               }}
                             >
                               {cols.map(c => c.key === 'name' ? (

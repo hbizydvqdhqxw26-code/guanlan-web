@@ -51,7 +51,7 @@ import {useLadder} from './projection'
 // 缺日列画斜纹轨道并标「缺」，与真实 0 家严格分开；点击股票名同步联动同组 K 线与盘口。
 
 export function LadderView({panel}: PanelProps) {
-  const {snapshot}=useScene()
+  const {snapshot,cycle:history}=useScene()
   const feed = useLadder()
   const poolFeed = usePool()
   const {stockMap} = useStockCrossContext(poolFeed.data?.date)
@@ -91,8 +91,9 @@ export function LadderView({panel}: PanelProps) {
     void execute('link.setSymbol', {link, panelId: panel.id, code: arg.code, name: arg.name})
   }
 
-  function openMenu(code: string, name: string, x: number, y: number) {
-    setMenu({code, name, x, y})
+  function openMenu(code: string, name: string, x: number, y: number,day:string,level:number) {
+    const list=(day===snapshot.data?.date?snapshot.data.emotion.zt:history.data?.rows.find(r=>r.date===day)?.zt)?.filter(r=>r.level===level)
+    setMenu({code, name, x, y,list,day,origin:'连板天梯 · '+level+' 板'})
   }
 
   const cols = data?.columns ?? []
@@ -460,7 +461,7 @@ function MatrixCell({
   themeCodeSet: ReadonlySet<string> | null
   onHover: (k: string | null) => void
   onPick: (code: string, name: string) => void
-  onMenu: (code: string, name: string, x: number, y: number) => void
+  onMenu: (code: string, name: string, x: number, y: number,day:string,level:number) => void
 }) {
   if (col.missing) {
     return <span className="text-[10.5px] text-faint" title="该日涨停池没取到（不是 0 家）">缺</span>
@@ -517,7 +518,7 @@ function NameChips({
   themeCodeSet: ReadonlySet<string> | null
   onHover: (k: string | null) => void
   onPick: (code: string, name: string) => void
-  onMenu: (code: string, name: string, x: number, y: number) => void
+  onMenu: (code: string, name: string, x: number, y: number,day:string,level:number) => void
 }) {
   const {chips, more} = chipsOf(cell, limit)
   const tier = levelTier(cell.boards)
@@ -559,7 +560,7 @@ function NameChips({
             onContextMenu={e => {
               e.preventDefault()
               e.stopPropagation()
-              onMenu(c.code, c.name, e.clientX, e.clientY)
+              onMenu(c.code, c.name, e.clientX, e.clientY,date,cell.boards)
             }}
             className={cn(
               'inline-flex max-w-full cursor-pointer items-center gap-0.5 overflow-hidden rounded-[4px] text-fg hover:bg-row-on focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent',

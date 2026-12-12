@@ -59,7 +59,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			return nil, fmt.Errorf("缺少上一交易日")
 		}
 		f, err = replayFrame(day, anchor, until)
-	} else if stamp != "" || day == today() && session(dates)["preferLive"] == true {
+	} else if currentFeed(dates, day, p) {
 		f, err = frameAt(stamp)
 		if err == nil {
 			if f.date != day {
@@ -92,6 +92,18 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 	return memo(key, 5*time.Minute, func() (obj, error) {
 		out := obj{"date": day, "cutoff": until, "anchor": anchor, "requested": now().Format(time.DateTime)}
 		switch kind {
+		case "search":
+			q := strings.ToLower(strings.TrimSpace(p.Get("q")))
+			matches := []obj{}
+			for _, r := range f.rows {
+				if q != "" && strings.Contains(strings.ToLower(r.Code+r.Name+r.Spell), q) {
+					matches = append(matches, obj{"code": r.Code, "name": r.Name})
+					if len(matches) >= 30 {
+						break
+					}
+				}
+			}
+			out["rows"] = matches
 		case "stocks":
 			rows := make([]obj, 0, len(f.rows))
 			for _, q := range f.rows {
@@ -194,7 +206,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				if e != nil {
 					return nil, e
 				}
-				series, e := minuteIndex(code, day, until, stamp != "")
+				series, e := minuteIndex(code, day, until, !f.replay && f.end != "")
 				if e != nil {
 					return nil, e
 				}
@@ -210,7 +222,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			if !validCode.MatchString(code) {
 				return nil, fmt.Errorf("无效代码")
 			}
-			m, e := intraday(day, code, until)
+			m, e := intraday(day, code, until, !f.replay && f.end != "")
 			if e != nil {
 				return nil, e
 			}
@@ -359,14 +371,14 @@ func peerMinutes(f *frame, until string, codes []string) (obj, error) {
 			}
 		}
 	}
-	if day == today() {
+	if !f.replay && f.end != "" {
 		n := 0
 		for _, c := range codes {
 			if len(grid[c]) > 0 || n >= 8 {
 				continue
 			}
 			n++
-			if v, e := intraday(day, c, until); e == nil {
+			if v, e := intraday(day, c, until, !f.replay && f.end != ""); e == nil {
 				for _, r := range v["rows"].([]obj) {
 					k := str(r["time"])
 					if num(r["close"]) > 0 && slices.Contains(times, k) {

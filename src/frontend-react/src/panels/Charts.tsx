@@ -1,3 +1,15 @@
+import { useScene } from '../core/projection'
+import { openChart } from './superchart/open'
+import type { SymbolRef } from '../core/appState'
+function ExpandChart({ symbol, day }: { symbol: SymbolRef; day: string }) {
+  const { point } = useScene()
+  const target = { code: symbol.code, name: symbol.name || symbol.code }
+  return (
+    <button className="text-link mr-2" onClick={() => openChart(target, [target], '个股行情', day, point.until)}>
+      超级图表 ↗
+    </button>
+  )
+}
 import { useState, useMemo } from 'react'
 import { useDesk, tsCode, useSymbol } from '../core/desk'
 import { useStore } from '../core/store'
@@ -78,7 +90,12 @@ export function MinuteView({ panel }: PanelProps) {
                 />
                 <PanelFoot
                   left={iso(d.date) + ' ' + d.rows.at(-1)?.time}
-                  right={d.source + ' · ' + d.rows.length + ' 点'}
+                  right={
+                    <>
+                      {sym && <ExpandChart symbol={sym} day={d.date} />}
+                      {d.source + ' · ' + d.rows.length + ' 点'}
+                    </>
+                  }
                 />
               </>
             ) : (
@@ -208,6 +225,7 @@ export function DayKView({ panel }: PanelProps) {
                 left={d.anchor !== d.date ? '仅至上个收盘日 ' + iso(d.anchor) : d.source}
                 right={
                   <>
+                    {sym && !board && <ExpandChart symbol={sym} day={d.date} />}
                     {bars.length} 根 ·{' '}
                     <a
                       href="https://www.tradingview.com/"

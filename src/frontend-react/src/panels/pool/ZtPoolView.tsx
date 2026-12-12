@@ -76,7 +76,7 @@ export function ZtPoolView({ panel }: PanelProps) {
                       }),
                     onContextMenu: (e: React.MouseEvent) => {
                       e.preventDefault()
-                      show({ code: row.code, name: row.name, x: e.clientX, y: e.clientY })
+                      show({ code: row.code, name: row.name,list:rows,origin:tabs[tab], x: e.clientX, y: e.clientY })
                     },
                   },
                 })}

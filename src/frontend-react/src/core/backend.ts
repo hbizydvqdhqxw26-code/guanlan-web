@@ -269,7 +269,32 @@ export async function get<T>(route: string, args: Record<string, string | undefi
   if (args.until && data.cutoff !== args.until) throw new Error('回放时点不符')
   return data as T
 }
+import type {
+  CustomIndicatorSpecWire as Spec,
+  CustomIndicatorValidationWire,
+  IndicatorGlossaryEntryWire,
+} from './screenerWire'
+async function indicator<T>(action: string, spec: Partial<Spec>, formula?: string): Promise<T> {
+  const res = await fetch('/api/indicator', {
+    method: 'POST',
+    headers: { 'X-Guanlan': 'indicator', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, spec, formula }),
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || res.statusText)
+  return data
+}
 const http = {
+  GetScreenerCatalog: () =>
+    get<{ indicatorGlossary: IndicatorGlossaryEntryWire[]; customIndicators: Spec[] }>('indicators'),
+  SaveCustomIndicator: (s: Spec) => indicator<Spec>('save', s),
+  DeleteCustomIndicator: (id: string) => indicator('delete', { id }),
+  ValidateCustomIndicatorDraft: (formula: string, s: Spec) =>
+    indicator<{ parseErrors?: string[]; parseWarnings?: string[]; validation: CustomIndicatorValidationWire }>(
+      'validate',
+      s,
+      formula,
+    ),
   calendar: () => get<Calendar>('calendar'),
   observe: (p: Point) => get<Snapshot>('observe', { ...p, panels: '1' }),
   cycle: (p: Point) => get<Cycle>('cycle', { ...p, panels: '1' }),

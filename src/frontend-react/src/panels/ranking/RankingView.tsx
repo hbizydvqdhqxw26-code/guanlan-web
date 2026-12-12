@@ -143,7 +143,7 @@ export function RankingView({ panel }: PanelProps) {
         }
         onRowContextMenu={(r, e) => {
           e.preventDefault()
-          show({ ...r, x: e.clientX, y: e.clientY })
+          show({ ...r,list:rows,origin:watch?'自选':flow?'资金流向':fall?'异动观察':'行情排行', x: e.clientX, y: e.clientY })
         }}
         decorateRow={(r) => ({
           title: flow ? '主力净额 ' + fmtMoney(r.net ?? null) : fall ? '最高涨幅 ' + r.peak + '%' : r.code,

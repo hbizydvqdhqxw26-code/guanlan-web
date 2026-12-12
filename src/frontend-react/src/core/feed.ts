@@ -343,7 +343,7 @@ export function retainFeed<T>(key: string, load: FeedLoader<T>, intervalMs: () =
     }
     // Tab switches remount panels. Keep the same dated observer briefly so
     // both pending and completed requests survive a round trip.
-    if(key.startsWith('web:desk:'))entry.release=setTimeout(release,45000)
+    if(key.startsWith('web:desk:') || key.startsWith('web:chart:'))entry.release=setTimeout(release,45000)
     else release()
   }
 }

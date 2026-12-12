@@ -1,3 +1,5 @@
+import { openChart, type Target } from '../superchart/open'
+import { useScene } from '../../core/projection'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useWatch } from '../../core/desk'
@@ -7,11 +9,15 @@ export interface AddToWatchTarget {
   name: string
   x: number
   y: number
+  list?: readonly Target[]
+  origin?: string
+  day?: string
   onOpenContext?: () => void
 }
 export function AddToWatchMenu({ target, onClose }: { target: AddToWatchTarget; onClose: () => void }) {
   const watch = useWatch(),
     [error, set] = useState('')
+  const { point, change } = useScene()
   const { code, name, x, y } = target
   useEffect(() => {
     function key(e: KeyboardEvent) {
@@ -25,12 +31,23 @@ export function AddToWatchMenu({ target, onClose }: { target: AddToWatchTarget; 
       <div
         role="menu"
         className="absolute flex min-w-36 flex-col gap-1 rounded-xl border border-line bg-panel p-2 shadow-xl"
-        style={{ left: Math.min(x, innerWidth - 190), top: Math.min(y, innerHeight - 142) }}
+        style={{ left: Math.min(x, innerWidth - 190), top: Math.min(y, innerHeight - 196) }}
         onPointerDown={(e) => e.stopPropagation()}
       >
         <span className="px-2 text-xs text-muted">
           {name} · {code}
         </span>
+        <button
+          className="rounded-ctl p-2 text-left text-accent hover:bg-tile"
+          onClick={() => {
+            onClose()
+            const d = target.day || point.date
+            if (d !== point.date) change(d)
+            openChart(target, target.list ?? [target], target.origin ?? '个股', d, d === point.date ? point.until : undefined)
+          }}
+        >
+          超级图表
+        </button>
         <button
           className="rounded-ctl p-2 text-left hover:bg-tile"
           onClick={() => {

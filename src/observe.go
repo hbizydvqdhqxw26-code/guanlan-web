@@ -477,7 +477,7 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 	}
 	until := cutoff(day, now())
 	replay := p.Has("until")
-	live := explicit || !replay && day == today() && (p.Get("asof") != "" || session(dates)["preferLive"] == true)
+	live := explicit || currentFeed(dates, day, p)
 	indexSource := "Tushare index_daily"
 	switch {
 	case replay:
@@ -606,4 +606,9 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 		result["current"] = day == today() && freshTime(day, f.end, now())
 	}
 	return result, nil
+}
+
+// Explicit cutoffs are always historical, including an earlier point today.
+func currentFeed(dates []string, day string, p url.Values) bool {
+	return !p.Has("until") && day == today() && day == dates[0] && (p.Get("asof") != "" || session(dates)["preferLive"] == true)
 }
