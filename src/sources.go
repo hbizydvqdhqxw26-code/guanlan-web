@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,15 +37,32 @@ func get(endpoint, ref string) ([]byte, error) {
 	}
 	return io.ReadAll(io.LimitReader(r.Body, 8<<20))
 }
+func tradingDays() (table, error) {
+	return memo("sessions"+today(), time.Hour, func() (table, error) {
+		return ts("trade_cal", params{"exchange": "SSE", "is_open": "1", "start_date": "20220101", "end_date": today()[:4] + "1231"}, "cal_date", 24*time.Hour*30)
+	})
+}
+func openDay(day string) bool {
+	t, e := tradingDays()
+	return e == nil && slices.ContainsFunc(t.Items, func(r []any) bool { return r[0] == day })
+}
+
+// Only sessions that have started are selectable, including today's unfinished session.
+func sessionDate(at time.Time) string {
+	t := at.In(sh)
+	d := t.Format("20060102")
+	if t.Format("1504") < "0930" {
+		return shift(d, -1)
+	}
+	return d
+}
+
 func calendar() ([]string, error) {
-	return memo("calendar"+today(), 5*time.Minute, func() ([]string, error) {
-		last := today()
-		if now().Format("1504") < "1645" {
-			last = shift(last, -1)
-		}
+	last := sessionDate(now())
+	return memo("calendar"+last, 5*time.Minute, func() ([]string, error) {
 		var days []string
 		{
-			v, e := ts("trade_cal", params{"exchange": "SSE", "is_open": "1", "start_date": "20220101", "end_date": today()[:4] + "1231"}, "cal_date", 24*time.Hour*30)
+			v, e := tradingDays()
 			if e != nil {
 				return nil, e
 			}
@@ -60,6 +78,56 @@ func calendar() ([]string, error) {
 		}
 		return days, nil
 	})
+}
+
+func sessionPhase(at time.Time, day string, open bool) string {
+	t := at.In(sh)
+	if !open {
+		return "休市"
+	}
+	if day != t.Format("20060102") {
+		return "盘前"
+	}
+	switch hm := t.Format("15:04"); {
+	case hm >= "15:00":
+		return "已收盘"
+	case hm >= "11:30" && hm < "13:00":
+		return "午休"
+	default:
+		return "盘中"
+	}
+}
+
+func cutoff(day string, at time.Time) string {
+	t := at.In(sh)
+	if day != t.Format("20060102") {
+		return "15:00"
+	}
+	hm := t.Format("15:04")
+	if hm > "11:30" && hm < "13:01" {
+		return "11:30"
+	}
+	return min("15:00", hm)
+}
+
+// Release the post-close surface as soon as daily and the official pools are
+// available. A pending post-close feed must never move today's tape to yesterday.
+func session(dates []string) obj {
+	t := now()
+	day := dates[0]
+	phase := sessionPhase(t, day, openDay(today()))
+	closeDay := day
+	snapshot := day == today()
+	if phase == "已收盘" {
+		var daily table
+		var pools map[string][]poolRow
+		parallel(func() { daily, _ = dailyData(day) }, func() { pools, _ = limitList(day) })
+		snapshot = len(daily.Items) < 2000 || pools == nil
+	}
+	if snapshot {
+		closeDay = previousDay(dates, day)
+	}
+	return obj{"date": day, "days": dates, "phase": phase, "cutoff": cutoff(day, t), "preferLive": snapshot, "closeDate": closeDay, "requested": t.Format(time.DateTime)}
 }
 
 type security struct{ Name, Industry, Market, Spell, Listed string }

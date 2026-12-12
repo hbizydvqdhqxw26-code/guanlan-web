@@ -11,15 +11,18 @@ import (
 )
 
 type poolRow struct {
-	C, N, Reason             string
-	Lbc, Ylbc, Fbt, Lbt, Zbc int
-	Fund, Hs, Zdp            float64
+	HasOpens, HasFund, HasTurn bool
+	C, N, Reason               string
+	Lbc, Ylbc, Fbt, Lbt, Zbc   int
+	Fund, Hs, Zdp              float64
 }
 type poolSet struct {
 	Rows           map[string][]poolRow
 	Reasons, Names map[string]string
 	ReasonError    string
 	Missing        []string
+	Prior          []poolRow
+	Estimated      bool
 }
 
 func limitList(day string) (map[string][]poolRow, error) {
@@ -37,8 +40,12 @@ func limitList(day string) (map[string][]poolRow, error) {
 			if r[0] != day || !validCode.MatchString(code) || k == "" || seen[code] {
 				return nil, fmt.Errorf("涨跌停池日期、类别或股票代码异常")
 			}
+			if r[3] == nil {
+				return nil, fmt.Errorf("池内缺涨幅 %s", code)
+			}
 			seen[code] = true
 			x := poolRow{C: code[:6], N: str(r[2]), Zdp: num(r[3]), Hs: num(r[4]), Fund: num(r[5]), Fbt: int(number(fmt.Sprint(r[6]))), Lbt: int(number(fmt.Sprint(r[7]))), Zbc: int(num(r[8]))}
+			x.HasOpens, x.HasFund, x.HasTurn = r[8] != nil, r[5] != nil, r[4] != nil
 			if k == "zt" {
 				x.Lbc = int(num(r[9]))
 				if x.Lbc < 1 {
@@ -93,21 +100,31 @@ func pools(day string) poolSet {
 					pct[str(r[0])] = num(r[7])
 				}
 			}
-			p.Rows["yzt"] = []poolRow{}
-			for _, r := range prev {
-				if change, ok := pct[full(r.C)]; ok {
-					p.Rows["yzt"] = append(p.Rows["yzt"], poolRow{C: r.C, N: r.N, Ylbc: r.Lbc, Zdp: change, Fbt: r.Fbt})
-				}
-			}
+			attachPrior(&p, prev, pct)
 		}
-		for _, k := range []string{"zt", "zb", "dt", "yzt"} {
-			if p.Rows[k] == nil {
-				p.Missing = append(p.Missing, k)
-			}
-		}
+		markMissing(&p)
 		return p, nil
 	})
 	return v
+}
+func attachPrior(p *poolSet, prev []poolRow, pct map[string]float64) {
+	if prev == nil {
+		return
+	}
+	p.Prior = prev
+	p.Rows["yzt"] = []poolRow{}
+	for _, r := range prev {
+		if change, ok := pct[full(r.C)]; ok {
+			p.Rows["yzt"] = append(p.Rows["yzt"], poolRow{C: r.C, N: r.N, Ylbc: r.Lbc, Zdp: change, Fbt: r.Fbt})
+		}
+	}
+}
+func markMissing(p *poolSet) {
+	for _, k := range []string{"zt", "zb", "dt", "yzt"} {
+		if p.Rows[k] == nil {
+			p.Missing = append(p.Missing, k)
+		}
+	}
 }
 func clockLabel(n int) string {
 	if n == 0 {
@@ -121,11 +138,11 @@ func sentimentSummary(day string) obj {
 }
 func sentiment(day string) obj {
 	builds.Add(1)
-	p := pools(day)
+	return poolSummary(day, pools(day))
+}
+func poolSummary(day string, p poolSet) obj {
 	out := obj{"date": day, "source": "Tushare 涨跌停池 · 同花顺涨停原因 · 昨涨停取当日有成交样本", "missing": p.Missing, "reasonError": p.ReasonError}
-	var top, multi, advanced int
-	var avg float64
-	var zt = map[string]int{}
+	var top, multi int
 	var groups = map[int][]string{}
 	for k, rs := range p.Rows {
 		list := []obj{}
@@ -136,13 +153,27 @@ func sentiment(day string) obj {
 				if level > 1 {
 					multi++
 				}
-				zt[r.C] = level
 				groups[level] = append(groups[level], r.N)
 			}
+			row := obj{"code": full(r.C), "name": r.N, "pct": round(r.Zdp, 2), "level": level}
 			if k == "yzt" {
-				avg += r.Zdp
+				row["pct"] = r.Zdp
 			}
-			list = append(list, obj{"code": full(r.C), "name": r.N, "pct": round(r.Zdp, 2), "reason": r.Reason, "level": level, "first": clockLabel(r.Fbt), "last": clockLabel(r.Lbt), "opens": r.Zbc, "fund": r.Fund, "turn": r.Hs})
+			if !p.Estimated && k != "yzt" {
+				row["first"], row["last"], row["reason"] = clockLabel(r.Fbt), clockLabel(r.Lbt), r.Reason
+				if r.HasTurn {
+					row["turn"] = r.Hs
+				}
+				if r.HasFund {
+					row["fund"] = r.Fund
+				}
+				if r.HasOpens {
+					row["opens"] = r.Zbc
+				}
+			} else if k == "yzt" {
+				row["first"] = clockLabel(r.Fbt)
+			}
+			list = append(list, row)
 		}
 		sort.SliceStable(list, func(i, j int) bool { return list[i]["level"].(int) > list[j]["level"].(int) })
 		out[k] = list
@@ -157,19 +188,54 @@ func sentiment(day string) obj {
 			out["seal"] = round(100*float64(len(r))/float64(len(r)+len(zb)), 2)
 		}
 	}
-	if prev, ok := p.Rows["yzt"]; ok && len(prev) > 0 {
-		for _, r := range prev {
-			if zt[r.C] > r.Ylbc {
-				advanced++
-			}
+	deriveFeedback(out, p)
+	if p.Rows["zt"] != nil && p.Rows["zb"] != nil && !p.Estimated {
+		out["timing"] = touchTiming(out)
+	}
+	if p.Estimated {
+		if v := out["seal"]; v != nil {
+			out["atLimitPct"] = v
+			delete(out, "seal")
 		}
-		out["premium"] = round(avg/float64(len(prev)), 2)
-		if p.Rows["zt"] != nil {
-			out["advanced"] = advanced
-			out["promotion"] = round(100*float64(advanced)/float64(len(prev)), 2)
-		}
+		out["source"] = "Tushare rt_k × stk_limit · 非 ST 有效限价样本 · 触板未封按最高价推算"
 	}
 	return out
+}
+
+// Retrospective distribution, never an intraday stock count.
+func touchTiming(s obj) []obj {
+	ends := []string{"09:35", "10:00", "10:30", "11:31", "14:00", "15:01"}
+	names := []string{"开盘–09:35", "09:35–10:00", "10:00–10:30", "10:30–午休", "午后–14:00", "14:00–收盘", "时间未知"}
+	result := make([]obj, len(names))
+	for i, name := range names {
+		result[i] = obj{"label": name, "zt": []obj{}, "zb": []obj{}}
+	}
+	for _, k := range []string{"zt", "zb"} {
+		for _, r := range s[k].([]obj) {
+			t := str(r["first"])
+			i := len(ends)
+			if t != "" {
+				for j, end := range ends {
+					if t < end {
+						i = j
+						break
+					}
+				}
+			}
+			result[i][k] = append(result[i][k].([]obj), r)
+		}
+	}
+	for i, g := range result {
+		a, b := len(g["zt"].([]obj)), len(g["zb"].([]obj))
+		g["ztCount"], g["zbCount"], g["total"] = a, b, a+b
+		if a+b > 0 {
+			g["seal"] = round(100*float64(a)/float64(a+b), 2)
+		}
+		if i == len(ends) && a+b == 0 {
+			return result[:i]
+		}
+	}
+	return result
 }
 func lhb(day, code string) (obj, error) {
 	return memo("lhb"+day+code, 30*time.Minute, func() (obj, error) {

@@ -1,0 +1,565 @@
+package main
+
+import (
+	"cmp"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Yesterday's traded members form the denominator, including those that failed.
+// Keep the would-be top rung visible even on days when every leader falls.
+func deriveFeedback(s obj, p poolSet) {
+	current, haveUp := s["zt"].([]obj)
+	prior, haveBase := s["yzt"].([]obj)
+	levels := map[string]int{}
+	down := map[string]bool{}
+	top := 0
+	for _, r := range current {
+		n := r["level"].(int)
+		levels[str(r["code"])] = n
+		top = max(top, n)
+	}
+	for _, r := range p.Rows["dt"] {
+		down[full(r.C)] = true
+	}
+	missing := []obj{}
+	absent := map[int]int{}
+	if haveBase {
+		seen := map[string]bool{}
+		for _, r := range prior {
+			seen[str(r["code"])] = true
+		}
+		for _, r := range p.Prior {
+			top = max(top, r.Lbc+1)
+			if !seen[full(r.C)] {
+				absent[r.Lbc+1]++
+				missing = append(missing, obj{"code": full(r.C), "name": r.N, "level": r.Lbc})
+			}
+		}
+		s["excluded"] = missing
+		s["priorTotal"] = len(p.Prior)
+	}
+	type result struct {
+		base, pass int
+		sum        float64
+	}
+	by := map[int]*result{}
+	all := result{}
+	outcomes := map[string]int{"advanced": 0, "red": 0, "flat": 0, "green": 0, "limitDown": 0}
+	complete := haveUp && p.Rows["dt"] != nil
+	losses := 0
+	for _, r := range prior {
+		code := str(r["code"])
+		pct := num(r["pct"])
+		target := r["level"].(int) + 1
+		top = max(top, target)
+		if by[target] == nil {
+			by[target] = &result{}
+		}
+		g := by[target]
+		g.base++
+		g.sum += pct
+		all.base++
+		all.sum += pct
+		if pct <= -5 {
+			losses++
+			r["loss"] = true
+		}
+		if !haveUp {
+			continue
+		}
+		r["todayLevel"] = levels[code]
+		r["promoted"] = levels[code] == target
+		if levels[code] == target {
+			g.pass++
+			all.pass++
+		}
+		if !complete {
+			continue
+		}
+		key := "flat"
+		switch {
+		case levels[code] == target:
+			key = "advanced"
+		case down[code]:
+			key = "limitDown"
+		case pct > 0:
+			key = "red"
+		case pct < 0:
+			key = "green"
+		}
+		outcomes[key]++
+		r["outcome"] = key
+	}
+	if haveBase {
+		s["losses"] = losses
+		if complete {
+			s["outcomes"] = outcomes
+		}
+		if all.base > 0 {
+			s["premium"] = round(all.sum/float64(all.base), 2)
+			if haveUp {
+				s["advanced"] = all.pass
+				s["promotion"] = round(100*float64(all.pass)/float64(all.base), 2)
+			}
+		}
+	}
+	if !haveUp {
+		return
+	}
+	rungs := []obj{}
+	for n := max(1, top); n > 0; n-- {
+		rows := []obj{}
+		for _, r := range current {
+			if r["level"] == n {
+				rows = append(rows, r)
+			}
+		}
+		if n > s["height"].(int) && by[n] == nil && absent[n] == 0 && n > 1 {
+			continue
+		}
+		rung := obj{"level": n, "count": len(rows), "members": rows, "broken": len(rows) == 0 && n < s["height"].(int)}
+		if n > 1 && haveBase {
+			rung["excluded"] = absent[n]
+			rung["base"] = 0
+			if g := by[n]; g != nil {
+				rung["base"], rung["advanced"] = g.base, g.pass
+				rung["avg"] = round(g.sum/float64(g.base), 2)
+				rung["rate"] = round(100*float64(g.pass)/float64(g.base), 2)
+			}
+		}
+		rungs = append(rungs, rung)
+	}
+	s["rungs"] = rungs
+}
+
+type frame struct {
+	date, start, end, at string
+	total                int
+	replay               bool
+	rows                 []quote
+	stats, sent          obj
+	index                []obj
+	limitCoverage        int
+	turnover             obj
+}
+
+// A click belongs to the frame the user saw, even across a refresh boundary.
+var recentFrames struct {
+	sync.Mutex
+	last, prior *frame
+}
+
+func frameAt(stamp string) (*frame, error) {
+	if stamp == "" {
+		return latest()
+	}
+	recentFrames.Lock()
+	defer recentFrames.Unlock()
+	for _, f := range []*frame{recentFrames.last, recentFrames.prior} {
+		if f != nil && f.at == stamp {
+			return f, nil
+		}
+	}
+	return nil, fmt.Errorf("该快照已过期，请刷新后再查看")
+}
+
+func indexAmount(t table, day string) obj {
+	var a, b []any
+	for _, r := range t.Items {
+		stamp := str(r[1])
+		if len(stamp) != 19 || stamp[:10] != iso(day) || num(r[4]) <= 0 {
+			continue
+		}
+		switch r[0] {
+		case "000001.SH":
+			a = r
+		case "399106.SZ":
+			b = r
+		}
+	}
+	if a == nil || b == nil || str(a[1])[:16] != str(b[1])[:16] {
+		return nil
+	}
+	hhmm := str(a[1])[11:16]
+	if hhmm < "09:30" || hhmm > "15:00" || hhmm > "11:30" && hhmm < "13:01" {
+		return nil
+	}
+	return obj{"time": hhmm, "shAt": str(a[1])[11:], "szAt": str(b[1])[11:], "today": round(num(a[4])+num(b[4]), 0)}
+}
+
+func latest() (*frame, error) {
+	return memo("live", 30*time.Second, func() (*frame, error) {
+		var t, idx table
+		var err, idxErr error
+		at := now().Format(time.DateTime)
+		parallel(func() {
+			t, err = ts("rt_k", params{"ts_code": "6*.SH,0*.SZ,3*.SZ,9*.BJ"}, "ts_code,name,trade_time,pre_close,open,high,low,close,vol,amount", 30*time.Second)
+		},
+			func() {
+				idx, idxErr = ts("rt_idx_k", params{"ts_code": "000001.SH,399001.SZ,399006.SZ,000688.SH,399106.SZ"}, "ts_code,trade_time,pre_close,close,amount", 30*time.Second)
+			})
+		if err != nil {
+			return nil, err
+		}
+		f, e := parseFrame(t, at)
+		if e != nil {
+			return nil, e
+		}
+		if idxErr == nil {
+			f.turnover = indexAmount(idx, f.date)
+			for _, ind := range indices[:4] {
+				for _, r := range idx.Items {
+					stamp := str(r[1])
+					if r[0] == ind[0] && len(stamp) == 19 && stamp[:10] == iso(f.date) && num(r[2]) > 0 && num(r[3]) > 0 {
+						f.index = append(f.index, obj{"name": ind[1], "code": ind[0], "time": stamp[11:], "prev": r[2], "close": r[3], "pct": round((num(r[3])/num(r[2])-1)*100, 4)})
+					}
+				}
+			}
+		}
+		dates, e := calendar()
+		if e != nil {
+			return nil, e
+		}
+		prev := previousDay(dates, f.date)
+		var prior map[string][]poolRow
+		var bounds table
+		parallel(func() {
+			if prev != "" {
+				prior, _ = limitList(prev)
+			}
+		}, func() {
+			bounds, err = priceBands(f.date)
+		})
+		if err != nil {
+			bounds = table{}
+		}
+		f.enrich(prior["zt"], bounds)
+		recentFrames.Lock()
+		recentFrames.prior, recentFrames.last = recentFrames.last, f
+		recentFrames.Unlock()
+		builds.Add(1)
+		return f, nil
+	})
+}
+
+func previousDay(dates []string, day string) string {
+	for _, d := range dates {
+		if d < day {
+			return d
+		}
+	}
+	return ""
+}
+func parseFrame(t table, at string) (*frame, error) {
+	newest := ""
+	for _, r := range t.Items {
+		if stamp := str(r[2]); len(stamp) == 19 && num(r[9]) > 0 {
+			newest = max(newest, stamp[:10])
+		}
+	}
+	if _, e := time.Parse(time.DateOnly, newest); e != nil || newest > at[:10] {
+		return nil, fmt.Errorf("未取得有效报价日")
+	}
+	f := &frame{date: strings.ReplaceAll(newest, "-", ""), start: "23:59:59", total: len(t.Items), at: at}
+	seen := map[string]bool{}
+	for _, r := range t.Items {
+		stamp := str(r[2])
+		if len(stamp) != 19 || stamp[:10] != newest || num(r[9]) <= 0 || num(r[7]) <= 0 || num(r[3]) <= 0 || num(r[8]) <= 0 {
+			continue
+		}
+		if _, e := time.Parse(time.DateTime, stamp); e != nil {
+			continue
+		}
+		c := str(r[0])
+		if !validCode.MatchString(c) || seen[c] {
+			return nil, fmt.Errorf("行情代码异常或重复 %s", c)
+		}
+		seen[c] = true
+		f.start = min(f.start, stamp[11:])
+		f.end = max(f.end, stamp[11:])
+		q := quote{Code: c, Name: str(r[1]), Prev: num(r[3]), Open: num(r[4]), High: num(r[5]), Low: num(r[6]), Close: num(r[7]), Vol: num(r[8]) / 100, Amount: num(r[9])}
+		q.Pct = round((q.Close/q.Prev-1)*100, 4)
+		q.VWAP, _ = CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
+		f.rows = append(f.rows, q)
+	}
+	if len(f.rows) == 0 {
+		return nil, fmt.Errorf("快照无有效成交")
+	}
+	slices.SortFunc(f.rows, func(a, b quote) int { return cmp.Or(cmp.Compare(b.Pct, a.Pct), cmp.Compare(a.Code, b.Code)) })
+	return f, nil
+}
+
+// Daily exchange price bands, not a rounded percent threshold. Today's
+// intraday streak can only use the previous published closing pool.
+func (f *frame) enrich(prior []poolRow, bounds table) {
+	limits := map[string][2]float64{}
+	for _, r := range bounds.Items {
+		if r[1] == f.date && num(r[3]) > num(r[4]) && num(r[4]) > 0 {
+			limits[str(r[0])] = [2]float64{num(r[3]), num(r[4])}
+		}
+	}
+	p := poolSet{Rows: map[string][]poolRow{}, Estimated: true}
+	prev := map[string]int{}
+	for _, r := range prior {
+		prev[full(r.C)] = r.Lbc
+	}
+	pct := map[string]float64{}
+	for i := range f.rows {
+		q := &f.rows[i]
+		b, ok := limits[q.Code]
+		if ok && (f.replay || q.Name != "" && !strings.Contains(strings.ToUpper(q.Name), "ST")) && b[0] > q.Prev && b[1] < q.Prev && q.High >= q.Close && q.High <= b[0] && q.Close >= b[1] {
+			f.limitCoverage++
+			pct[q.Code] = q.Pct
+			switch {
+			case q.Close == b[0]:
+				q.Pool = "zt"
+				if prior != nil {
+					q.Level = prev[q.Code] + 1
+				}
+			case q.Close == b[1]:
+				q.Pool = "dt"
+				if q.High == b[0] {
+					p.Rows["zb"] = append(p.Rows["zb"], poolRow{C: q.Code[:6], N: q.Name, Zdp: q.Pct})
+				}
+			case q.High == b[0]:
+				q.Pool = "zb"
+			}
+			if q.Pool != "" {
+				p.Rows[q.Pool] = append(p.Rows[q.Pool], poolRow{C: q.Code[:6], N: q.Name, Zdp: q.Pct, Lbc: q.Level})
+			}
+		}
+		q.Bin = msBreadthBinIndex(q.Pct, q.Pool == "zt", q.Pool == "dt")
+	}
+	if f.limitCoverage > 0 {
+		for _, k := range []string{"zt", "dt", "zb"} {
+			if p.Rows[k] == nil {
+				p.Rows[k] = []poolRow{}
+			}
+		}
+	} else {
+		for _, q := range f.rows {
+			pct[q.Code] = q.Pct
+		}
+	}
+	attachPrior(&p, prior, pct)
+	markMissing(&p)
+	f.sent = poolSummary(f.date, p)
+	if prior == nil {
+		for _, k := range []string{"rungs", "groups", "height", "multi", "firstCount"} {
+			delete(f.sent, k)
+		}
+		if rs, ok := f.sent["zt"].([]obj); ok {
+			for _, r := range rs {
+				delete(r, "level")
+			}
+		}
+	}
+	f.stats = summarize(f.rows)
+	f.stats["date"] = f.date
+	f.stats["source"] = "Tushare rt_k"
+	f.stats["missingPools"] = p.Missing
+}
+
+func sampleMembers(rows []quote, group string) ([]obj, error) {
+	result := []obj{}
+	for _, q := range rows {
+		var hit bool
+		switch group {
+		case "up":
+			hit = q.Pct > 0
+		case "down":
+			hit = q.Pct < 0
+		case "flat":
+			hit = q.Pct == 0
+		case "above":
+			hit = q.VWAP > 0 && q.Close > q.VWAP
+		case "all":
+			hit = true
+		default:
+			if !strings.HasPrefix(group, "bin.") || !slices.ContainsFunc(msBreadthBinDefs, func(b breadthBinDef) bool { return b.key == group[4:] }) {
+				return nil, fmt.Errorf("未知分组")
+			}
+			hit = msBreadthBinDefs[q.Bin].key == group[4:]
+		}
+		if hit {
+			result = append(result, obj{"code": q.Code, "name": q.Name, "pct": q.Pct, "close": q.Close, "amount": q.Amount})
+		}
+	}
+	slices.SortFunc(result, func(a, b obj) int {
+		return cmp.Or(cmp.Compare(num(b["amount"]), num(a["amount"])), cmp.Compare(str(a["code"]), str(b["code"])))
+	})
+	return result, nil
+}
+
+func replayFrame(day, prev, until string) (*frame, error) {
+	return memo("replay"+day+until, 15*time.Minute, func() (*frame, error) {
+		a, e := rebuild(day, prev, until, observationStep, day == today())
+		if e != nil {
+			return nil, e
+		}
+		t, e := priceBands(day)
+		if e != nil {
+			return nil, e
+		}
+		prior,_ := limitList(prev)
+		refs := map[string]float64{}
+		names := priorNames(prev)
+		for _, r := range t.Items {
+			refs[str(r[0])] = num(r[2])
+		}
+		f := &frame{date: day, total: a.Requested, replay: true, start: "09:30:00", end: until + ":00", at: iso(day) + " " + until + ":00"}
+		for _, x := range a.Last {
+			if x.Amount <= 0 || x.Close <= 0 {
+				continue
+			}
+			ref := refs[x.Code]
+			if ref <= 0 {
+				return nil, fmt.Errorf("参考价缺失")
+			}
+			f.rows = append(f.rows, quote{Code: x.Code, Name: names[x.Code], Prev: ref, Close: x.Close, High: x.High, Amount: x.Amount, Pct: round((x.Close/ref-1)*100, 4)})
+		}
+		f.enrich(prior["zt"], t)
+		f.stats["source"] = "Tushare stk_mins × stk_limit · 含 ST，简称取上日 bak_basic"
+		delete(f.stats, "above")
+		f.sent["source"] = "分钟末价格 × 当日限价 · 含 ST · 连板基数取昨日正式池（不含 ST）"
+		f.index = marketIndices(prev)
+		var jobs []func()
+		for _, x := range f.index {
+			jobs = append(jobs, func() {
+				ref := num(x["close"])
+				delete(x, "close")
+				delete(x, "pct")
+				rows, err := minuteIndex(str(x["code"]), day, until, false)
+				close := num(rows[until]["close"])
+				if err == nil && ref > 0 && close > 0 {
+					x["close"] = close
+					x["pct"] = round((close/ref-1)*100, 4)
+					x["time"] = until
+				}
+			})
+		}
+		parallel(jobs...)
+		return f, nil
+	})
+}
+
+func observe(dates []string, day string, p url.Values) (obj, error) {
+	var f *frame
+	var e error
+	explicit := p.Get("mode") == "live"
+	if p.Get("mode") != "" && !explicit {
+		return nil, fmt.Errorf("未知时点")
+	}
+	if explicit && (day != "" || p.Has("until")) {
+		return nil, fmt.Errorf("最新快照不接受日期或回放时点")
+	}
+	if day == "" {
+		day = dates[0]
+	}
+	if !slices.Contains(dates, day) {
+		return nil, fmt.Errorf("无此交易日")
+	}
+	phase := "历史收盘"
+	if day == dates[0] {
+		phase = sessionPhase(now(), day, openDay(today()))
+	}
+	until := cutoff(day, now())
+	replay := p.Has("until")
+	live := explicit || !replay && day == today() && session(dates)["preferLive"] == true
+	indexSource := "Tushare index_daily"
+	switch {
+	case replay:
+		if !validEnd(p.Get("until"), until) {
+			return nil, fmt.Errorf("请选择已结束的十五分钟时点")
+		}
+		until = p.Get("until")
+		phase = "分钟回放"
+		prev := previousDay(dates, day)
+		if prev == "" {
+			return nil, fmt.Errorf("缺上个交易日")
+		}
+		f, e = replayFrame(day, prev, until)
+		if e != nil {
+			return nil, e
+		}
+		indexSource = "Tushare idx_mins"
+	case live:
+		f, e = frameAt(p.Get("asof"))
+		if e != nil {
+			return nil, e
+		}
+		if !explicit && f.date != day {
+			return nil, fmt.Errorf("%s 当日快照未到，最新报价日为 %s", day, f.date)
+		}
+		day = f.date
+		until = min(cutoff(day, now()), f.end[:5])
+		if until > "11:30" && until < "13:01" {
+			until = "11:30"
+		}
+		indexSource = "Tushare rt_idx_k"
+	default:
+		d, e := dayFor(day)
+		if e != nil {
+			return nil, e
+		}
+		f = &frame{date: day, rows: d.Rows, stats: d.Summary, sent: sentimentSummary(day), total: len(d.Rows)}
+	}
+	if g := p.Get("group"); g != "" {
+		if live && p.Get("asof") != f.at {
+			return nil, fmt.Errorf("快照已更新，请刷新后再查看对应样本")
+		}
+		if g == "above" && f.stats["abovePct"] == nil {
+			return nil, fmt.Errorf("缺有效成交均价")
+		}
+		list, e := sampleMembers(f.rows, g)
+		if e != nil {
+			return nil, e
+		}
+		return obj{"date": day, "group": g, "rows": list, "at": f.at}, nil
+	}
+	prev := previousDay(dates, day)
+	if prev == "" {
+		return nil, fmt.Errorf("缺上个交易日")
+	}
+	index := f.index
+	if !live && !replay {
+		index = marketIndices(day)
+	}
+	aligned := make([]obj, 0, len(indices))
+	for i, info := range indices {
+		if live && i == 4 {
+			continue
+		}
+		x := obj{"name": info[1], "code": info[0]}
+		for _, a := range index {
+			if a["code"] == info[0] {
+				for k, v := range a {
+					x[k] = v
+				}
+			}
+		}
+		if x["pct"] != nil && f.stats["median"] != nil && (!live || str(x["time"])[:5] == f.end[:5]) {
+			x["gap"] = round(num(x["pct"])-num(f.stats["median"]), 2)
+			x["opposite"] = num(x["pct"])*num(f.stats["median"]) < 0
+		}
+		aligned = append(aligned, x)
+	}
+	index = aligned
+	result := obj{"date": day, "live": live, "indexSource": indexSource, "replay": replay, "phase": phase, "cutoff": until, "estimated": live || replay, "postPending": live && phase == "已收盘", "previous": prev, "market": f.stats, "emotion": f.sent, "indices": index, "universe": f.total, "requested": now().Format(time.DateTime)}
+	if replay {
+		result["at"], result["limitCoverage"] = f.at, f.limitCoverage
+	}
+	if live {
+		if f.turnover != nil {
+			result["turnover"] = f.turnover
+		}
+		result["start"], result["end"], result["at"], result["limitCoverage"] = f.start, f.end, f.at, f.limitCoverage
+		result["current"] = day == today() && freshTime(day, f.end, now())
+	}
+	return result, nil
+}

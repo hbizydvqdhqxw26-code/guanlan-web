@@ -155,6 +155,9 @@ func dayFor(day string) (*dayData, error) {
 			if num(r[8]) <= 0 || num(r[5]) <= 0 {
 				continue
 			}
+			if r[9] == nil {
+				return nil, fmt.Errorf("日线缺成交额 %s", c)
+			}
 			s := names.Names[c]
 			if s.Market == "" {
 				switch {

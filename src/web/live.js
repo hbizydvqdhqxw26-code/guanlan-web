@@ -15,8 +15,8 @@ async function livePage() {
      ['覆盖', count(m.total) + ' / ' + count(v.universe)],
    ]) +
      rail(m) +
-     `<div class="split row"><small>Tushare rt_k · 报价时间 ${v.start} 至 ${v.end} · 仅计当日有效成交</small><small>上海时间 ${v.at} 采集 · 缓存 30 秒 · 前台每 35 秒刷新</small></div>`,
-   btn(icon('refresh-cw') + ' 刷新', 'data-retry', 'ghost'),
+     `<div class="split row"><small>Tushare rt_k · 报价时间 ${v.start} 至 ${v.end} · 仅计当日有效成交</small><small>请求 ${v.requested||v.at}（沪） 采集 · 缓存 30 秒 · 前台每 35 秒刷新</small></div>`,
+   '<div class="row">'+link('同刻看盘','market',{date:null,mode:'live'})+link('晋级与名单','sentiment',{date:null,mode:'live'})+btn(icon('refresh-cw') + ' 刷新', 'data-retry', 'ghost')+'</div>',
  )}
  <div class="grid two">
  ${box('个股榜单', table(v[mode], ['name', 'close', 'pct', 'amount', 'amplitude', 'vwap']), tabs('mode', { leaders: '涨幅', losers: '跌幅' }, mode))}

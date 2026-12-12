@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,19 +15,23 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
-const addr = "127.0.0.1:17866"
-const help = `观澜 Web • 本机行情研究
-  guanlan-web                       启动 http://127.0.0.1:17866
+var port = "17866"
+var addr = "127.0.0.1:" + port
+var help = `观澜 Web • 本机行情研究
+  guanlan-web                       启动 http://` + addr + `
   guanlan-web <查询> [字段=值] ...   直接输出同一服务的 JSON
-  GET /api/<查询>?date=YYYYMMDD     省略日期取最近盘后日，显式日期严格校验
+  GET /api/<查询>?date=YYYYMMDD     省略日期按沪市日历与上海时钟取开盘后的最近交易日，显式日期严格校验
   calendar | market | indices | sectors | sentiment | watch | stats
   sectors group=industry|concept|region|primary|detail  对应日板块及排序，screen board=BK1033.DC 查成分
   sectors group=theme  涨停原因分组，screen tag=人形机器人 精确匹配
   live 只看最新报价，不能指定日期
+  observe [date=YYYYMMDD | mode=live] [group=up|down|flat|above|all|bin.gt7] 快照名单须带 asof=返回的at
+  cycle | pulse [date=YYYYMMDD | mode=live] [idx=0..4] 十日对照及分钟重算；与 observe 均可指定 until=11:00 回放
   flow [direction=out] 盘后资金流
   papers code=300750.SZ kind=notice|report
   screen q=宁德 sector=电气设备 pool=zt nost=1 minpct=2 minamount=5 sort=amount order=desc limit=100 offset=0
@@ -43,6 +48,9 @@ var assets embed.FS
 var validCode = regexp.MustCompile(`^[0-9]{6}\.(SH|SZ|BJ)$`)
 
 func query(route string, p url.Values) (any, error) {
+	if p.Has("until") && !slices.Contains([]string{"observe", "cycle", "pulse", "market", "indices", "sentiment", "minute"}, route) {
+		return nil, fmt.Errorf("该接口不支持截止时点")
+	}
 	if route == "stats" {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
@@ -72,15 +80,68 @@ func query(route string, p url.Values) (any, error) {
 		return nil, e
 	}
 	if route == "calendar" {
-		return obj{"date": dates[0], "days": dates}, nil
+		return session(dates), nil
+
 	}
 	day := strings.ReplaceAll(p.Get("date"), "-", "")
+	if route == "market" || route == "indices" || route == "sentiment" {
+		if p.Has("group") {
+			return nil, fmt.Errorf("分组请使用 observe")
+		}
+		if day == "" {
+			day = dates[0]
+		}
+		if p.Get("mode") == "live" && !p.Has("date") {
+			day = ""
+		}
+		if day == today() || p.Has("until") || p.Has("mode") {
+			v, e := observe(dates, day, p)
+			if e != nil {
+				return nil, e
+			}
+			if route == "indices" {
+				return obj{"date": v["date"], "rows": v["indices"], "source": v["indexSource"], "cutoff": v["cutoff"]}, nil
+			}
+			key := "market"
+			if route == "sentiment" {
+				key = "emotion"
+			}
+			r := maps.Clone(v[key].(obj))
+			for _, k := range []string{"live", "replay", "cutoff", "phase", "at", "start", "end", "requested"} {
+				r[k] = v[k]
+			}
+			return r, nil
+		}
+	}
+	if route == "observe" {
+		return observe(dates, day, p)
+	}
+	if route == "pulse" || route == "cycle" {
+		v, e := observe(dates, day, p)
+		if e != nil {
+			return nil, e
+		}
+		if p.Get("group") != "" {
+			return nil, fmt.Errorf("分组请使用 observe")
+		}
+		i := 0
+		if p.Has("idx") {
+			i, e = strconv.Atoi(p.Get("idx"))
+		}
+		if e != nil || i < 0 || i >= len(v["indices"].([]obj)) {
+			return nil, fmt.Errorf("指数序号无效")
+		}
+		if route == "cycle" {
+			return cycle(v, dates, i)
+		}
+		return pulse(v, i, p.Get("quick") == "1")
+	}
 	if day == "" {
 		day = dates[0]
 	}
 	i := slices.Index(dates, day)
 	if i < 0 {
-		return nil, fmt.Errorf("日期 %s 不在可选的盘后交易日内", day)
+		return nil, fmt.Errorf("日期 %s 不在可选的交易日内", day)
 	}
 	switch route {
 	case "flow":
@@ -145,7 +206,14 @@ func query(route string, p url.Values) (any, error) {
 	case "stock":
 		return stock(day, code, p.Get("period"), p.Get("adj"))
 	case "minute":
-		return intraday(day, code)
+		until := cutoff(day, now())
+		if p.Has("until") {
+			if !validEnd(p.Get("until"), until) {
+				return nil, fmt.Errorf("回放时点无效")
+			}
+			until = p.Get("until")
+		}
+		return intraday(day, code, until)
 	case "history":
 		return memo("history"+day+p.Encode(), 2*time.Minute, func() (obj, error) {
 			return history(dates[i:min(len(dates), i+limitDays(p.Get("days")))], code, p.Get("sector"))
@@ -186,7 +254,7 @@ func serve() error {
 	mux.HandleFunc("POST /api/watch", toggleWatch)
 	mux.Handle("GET /", http.FileServerFS(www))
 	s := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != addr && r.Host != "localhost:17866" || r.Header.Get("Sec-Fetch-Site") == "cross-site" && strings.HasPrefix(r.URL.Path, "/api/") {
+		if r.Host != addr && r.Host != "localhost:"+port || r.Header.Get("Sec-Fetch-Site") == "cross-site" && strings.HasPrefix(r.URL.Path, "/api/") {
 			http.Error(w, "local only", 403)
 			return
 		}
@@ -202,11 +270,12 @@ func serve() error {
 		return e
 	}
 	log.Printf("观澜 http://%s  PID %d", addr, os.Getpid())
+
 	go func() {
 		var done string
 		for {
 			days, e := calendar()
-			if e == nil && days[0] != done {
+			if e == nil && days[0] != done && session(days)["preferLive"] != true {
 				if _, err := dayFor(days[0]); err == nil {
 					done = days[0]
 				} else {

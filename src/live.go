@@ -11,53 +11,20 @@ import (
 
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 )
 
 func live() (obj, error) {
-	return memo("live", 30*time.Second, func() (obj, error) {
-		t, e := ts("rt_k", params{"ts_code": "6*.SH,0*.SZ,3*.SZ,9*.BJ"}, "ts_code,name,trade_time,pre_close,open,high,low,close,vol,amount", 30*time.Second)
-		if e != nil {
-			return nil, e
-		}
-		newest := ""
-		for _, r := range t.Items {
-			if stamp := str(r[2]); len(stamp) >= 19 && num(r[9]) > 0 {
-				newest = max(newest, stamp[:10])
-			}
-		}
-		if newest == "" || newest > iso(today()) {
-			return nil, fmt.Errorf("未取得有效报价时间")
-		}
-		rows := make([]quote, 0, len(t.Items))
-		start, end := "23:59:59", "00:00:00"
-		for _, r := range t.Items {
-			stamp := str(r[2])
-			if len(stamp) < 19 || stamp[:10] != newest || num(r[9]) <= 0 || num(r[7]) <= 0 || num(r[3]) <= 0 {
-				continue
-			}
-			start = min(start, stamp[11:19])
-			end = max(end, stamp[11:19])
-			q := quote{Code: str(r[0]), Name: str(r[1]), Prev: num(r[3]), Open: num(r[4]), High: num(r[5]), Low: num(r[6]), Close: num(r[7]), Vol: num(r[8]) / 100, Amount: num(r[9])}
-			q.Pct = round((q.Close/q.Prev-1)*100, 4)
-			q.VWAP, _ = CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
-			rows = append(rows, q)
-		}
-		if len(rows) == 0 {
-			return nil, fmt.Errorf("实时行情没有匹配的成交")
-		}
-		slices.SortFunc(rows, func(a, b quote) int { return cmp.Or(cmp.Compare(b.Pct, a.Pct), cmp.Compare(a.Code, b.Code)) })
-		leaders, losers := []obj{}, []obj{}
-		for i := range min(len(rows), 60) {
-			leaders = append(leaders, rows[i].view())
-			losers = append(losers, rows[len(rows)-1-i].view())
-		}
-		summary := summarize(rows)
-		delete(summary, "bins")
-		builds.Add(1)
-		return obj{"date": strings.ReplaceAll(newest, "-", ""), "start": start, "end": end, "universe": len(t.Items), "stats": summary, "leaders": leaders, "losers": losers, "source": "Tushare rt_k · 按最新报价日及有效成交筛选", "at": now().Format("15:04:05")}, nil
-	})
+	snap, e := latest()
+	if e != nil {
+		return nil, e
+	}
+	leaders, losers := []obj{}, []obj{}
+	for i := range min(len(snap.rows), 60) {
+		leaders = append(leaders, snap.rows[i].view())
+		losers = append(losers, snap.rows[len(snap.rows)-1-i].view())
+	}
+	return obj{"date": snap.date, "start": snap.start, "end": snap.end, "universe": snap.total, "stats": snap.stats, "leaders": leaders, "losers": losers, "source": "Tushare rt_k · 按最新报价日及有效成交筛选", "at": snap.at[11:], "requested": snap.at}, nil
 }
 func flow(day, direction string) (obj, error) {
 	return memo("flow"+day+direction, 10*time.Minute, func() (obj, error) {

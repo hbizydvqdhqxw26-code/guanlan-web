@@ -210,7 +210,7 @@ const line = (name, data, color, fill = false) => ({
     : undefined,
 })
 function strip(list) {
-  return `<div class="strip">${list.map((x, i) => btn(`<div><small>${esc(x.name)}</small><div><b>${num(x.close)}</b>${signed(x.pct)}</div></div><div class="spark" id="s${i}"></div>`, `data-key="idx" data-val="${i}"`, +P.idx === i || (!P.idx && !i) ? 'ticker active' : 'ticker')).join('')}</div>`
+  return `<div class="strip" style="--ticks:${list.length}">${list.map((x, i) => btn(`<div><small>${esc(x.name)} ${esc(x.time)}</small><div><b>${num(x.close)}</b>${signed(x.pct)}</div></div><div class="spark" id="s${i}"></div>`, `data-key="idx" data-val="${i}"`, +P.idx === i || (!P.idx && !i) ? 'ticker active' : 'ticker')).join('')}</div>`
 }
 function sparks(list) {
   list.forEach((x, i) => {
@@ -231,7 +231,7 @@ function sparks(list) {
       })
   })
 }
-function distribution(id, m, filter = {}) {
+function distribution(id, m, filter = {}, previous, pick) {
   chart(
     id,
     {
@@ -243,6 +243,11 @@ function distribution(id, m, filter = {}) {
       },
       yAxis: { show: false },
       series: [
+        ...(previous ? [{
+          name: '上日收盘',type: 'bar', barWidth: '68%', barGap: '-100%',
+          data: previous.toReversed().map(b=>b.count),
+          itemStyle: {color:'#8998b320',borderColor:'#98a6c4',borderWidth:1,borderType:'dashed'},
+        }] : []),
         {
           name: '家数',
           type: 'bar',
@@ -259,101 +264,6 @@ function distribution(id, m, filter = {}) {
         },
       ],
     },
-    (e) => go('screen', { ...filter, bin: m.bins[10 - e.dataIndex].key }),
+    (e) => pick ? pick(m.bins[10 - e.dataIndex],e.seriesName) : go('screen', { ...filter, bin: m.bins[10 - e.dataIndex].key }),
   )
-}
-function ladder(s) {
-  if (s.error) return empty(s.error)
-  if (!s.groups) return empty('该日缺少连板数据')
-  return `<div class="ladder">${Object.entries(s.groups)
-    .reverse()
-    .map(
-      ([level, list]) =>
-        `<div><small>${level} 板</small>${list
-          .slice(0, 3)
-          .map((n) => btn(esc(n), `data-name="${esc(n)}"`))
-          .join('')}${list.length > 3 ? btn('+' + (list.length - 3), `data-level="${level}"`, 'link') : ''}</div>`,
-    )
-    .join('')}</div>`
-}
-function sentimentMetrics(s) {
-  return values(
-    [
-      ['涨停', `<span class="up">${count(s.ztCount)}</span><small data-delta="ztCount"></small>`],
-      ['炸板', count(s.zbCount) + '<small data-delta="zbCount"></small>'],
-      ['跌停', `<span class="down">${count(s.dtCount)}</span><small data-delta="dtCount"></small>`],
-      ['封板率', num(s.seal, 1) + '%'],
-      ['最高板', s.height == null ? '—' : s.height + ' 板'],
-      ['昨板溢价', signed(s.premium)],
-    ],
-    'wide',
-  )
-}
-async function market() {
-  const [m, s, ix, sec, rank] = await Promise.all([
-    api('market'),
-    safe(api('sentiment')),
-    api('indices'),
-    api('sectors'),
-    api('screen', { sort: P.rank || 'pct', limit: 30 }),
-  ])
-  const ind = ix.rows[P.idx || 0] || ix.rows[0],
-    sector = P.sector || sec.rows[0]?.name
-  const group = await api('screen', { sector, sort: 'pct', limit: 50 })
-  const bars = ind.bars?.slice(-Number(P.span || 60))
-  $('main').innerHTML = `<div class="stack">${strip(ix.rows)}
- <div class="grid three">
- ${box(
-   '大盘温度',
-   `<div class="row"><span class="muted">${ind.name}</span><b class="big">${num(ind.close)}</b>${signed(ind.pct)}</div>
- <div id="mainIndex" class="chart" style="height:184px">${ind.error ? empty(ind.error) : ''}</div>
- <div class="divider"></div><div class="split"><small>全 A 成交额</small><strong>${num(m.amount / 1e12, 3)} 万亿</strong><small>收在均价上</small><strong>${num(m.abovePct, 1)}%</strong></div>`,
-   tabs('span', { 20: '20 日', 60: '60 日', 250: '年线' }, P.span || 60),
- )}
- ${box(
-   '涨跌分布',
-   `<div class="split"><span class="up">上涨 <b class="big">${count(m.up)}</b><small data-delta="up"></small></span><small>平盘 ${m.flat}</small><span class="down"><b class="big">${count(m.down)}</b> 下跌<small data-delta="down"></small></span></div>${rail(m)}
- <div class="chart" id="dist" style="height:164px"></div><div class="divider"></div><div class="split"><small>涨幅中位</small>${signed(m.median)}<small>涨跌比</small><b>${num(m.ratio)}</b><small>样本 ${count(m.total)}</small></div>`,
-   link('全部行情', 'screen'),
- )}
- ${box('短线情绪', s.error ? empty(s.error) : sentimentMetrics(s) + `<div class="divider"></div><div class="split"><small>连板梯队</small><small>连板 ${count(s.multi)} 家</small></div>` + ladder(s), link('四池明细', 'sentiment'))}
- </div><div class="grid three">
- ${box('行业排行', table(sec.rows, ['name', 'median', 'red', 'leader'], 'sector', false, sector), link('板块联读', 'sectors', { sector, group: 'basic' }), 'compact')}
- ${box(esc(sector) + ' · 成分股', table(group.rows, ['name', 'close', 'pct', 'amount']), link(group.count + ' 家', 'sectors', { sector, group: 'basic' }), 'compact')}
- ${box('个股榜单', table(rank.rows, ['name', 'close', 'pct', 'amount']), tabs('rank', { pct: '涨幅', amount: '成交额', amplitude: '振幅' }, P.rank || 'pct'), 'compact')}
- </div></div>`
-  sparks(ix.rows)
-  distribution('dist', m)
-  if (bars)
-    chart('mainIndex', {
-      xAxis: { ...axis, boundaryGap: false, data: bars.map((b) => abbr(b.date)) },
-      yAxis,
-      series: [
-        line(
-          ind.name,
-          bars.map((b) => b.close),
-          blue,
-          true,
-        ),
-      ],
-    })
-  showChanges()
-  footer(
-    `Tushare 日线、指数与涨跌停 · 同花顺涨停原因 · 行业目录 ${dateText(m.catalog)}${m.missingPools?.length ? ' · 缺 ' + m.missingPools.join('、') : ''}`,
-  )
-}
-async function showChanges() {
-  const id = sequence
-  try {
-    const h = await api('history', { days: 2 })
-    if (sequence !== id || !h.change) return
-    for (const node of $$('[data-delta]')) {
-      const v = h.change[node.dataset.delta]
-      if (v == null) continue
-      node.textContent = ' ' + (v > 0 ? '+' : '') + count(v)
-      node.title = '较 ' + dateText(h.rows[1].date) + ' 变化'
-    }
-  } catch (e) {
-    if (e.name !== 'AbortError') notify('上日对比未取得')
-  }
 }

@@ -1,35 +1,3 @@
-async function sentiment() {
-  const [s, h] = await Promise.all([api('sentiment'), api('history', { days: 6 })])
-  const key = P.pool || 'zt',
-    list = key === 'lhb' ? await safe(api('lhb')) : null
-  const pools = [...Object.entries(poolNames), ['lhb', '龙虎榜']]
-  const grid = `<div class="cards">${h.rows.map((x) => btn(`<div class="split"><small>${abbr(x.date)}</small><span class="up">${x.height != null ? x.height + ' 板' : '—'}</span></div><b>${count(x.ztCount)} <small>涨停</small></b><small>${x.groups?.[x.height]?.slice(0, 2).map(esc).join(' · ') || '暂无连板记录'}</small>`, `data-day="${x.date}"`, x.date === day ? 'on' : '')).join('')}</div>`
-  const keys = ['name', 'pct', 'level', 'first', 'last', 'opens', 'fund', 'turn', 'reason']
-  label.opens = '开板'
-  $('main').innerHTML =
-    `<div class="stack"><div class="split"><h1>连板天梯</h1>${link('历史观察', 'history')}</div>${grid}
- <div class="grid aside"><div class="stack">
- ${box('短线情绪', sentimentMetrics(s) + '<div class="divider"></div>' + ladder(s), `<small>${abbr(day)}</small>`)}
- ${box(
-   '昨日涨停跟踪',
-   values([
-     ['昨日样本', s.yztCount],
-     ['晋级家数', s.advanced],
-     ['晋级率', num(s.promotion, 1) + '%'],
-   ]) +
-     '<div class="divider"></div>' +
-     link('查看固定名单', 'history', { tab: 'track' }),
- )}
- </div>
- ${box(list ? '龙虎榜' : '涨跌停池', list ? (list.error ? empty(list.error) : table(list.list, ['name', 'pct', 'net', 'buy', 'sell', 'reason'], 'seat')) : s[key] ? table(s[key], key === 'yzt' ? ['name', 'pct', 'level', 'first'] : key === 'zt' ? keys : ['name', 'pct', 'first', 'last', 'turn']) : empty('当日缺少这个池，不能按零家处理'), tabs('pool', Object.fromEntries(pools.map(([k, n]) => [k, n + ' ' + (s[k + 'Count'] ?? '')])), key))}
- </div></div>`
-  showChanges()
-  footer(
-    list
-      ? 'Tushare · 按股票保留净买入最大记录，点击查看分原因席位'
-      : s.source + (s.reasonError ? ' · 题材缺失' : '') + ' · 昨涨停的连板与首封取自前一交易日',
-  )
-}
 async function seats(code) {
   modal(title(esc(code) + ' · 龙虎榜席位', btn(icon('x'), 'data-close')) + '<div class="loading">读取买卖席位</div>')
   const data = await safe(api('lhb', { code }))

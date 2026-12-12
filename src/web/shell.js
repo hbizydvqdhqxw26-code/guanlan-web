@@ -1,10 +1,9 @@
-let timer = 0,
-  calendarRead = 0
+let preferLive = false, timer = 0, closeDate, sessionDay
 label.anchorLevel = '起始连板'
 const pages = { market, live: livePage, sentiment, sectors, stock, screen, history: historyPage }
 function footer(s) {
   $('footer').innerHTML =
-    `<span><i class="dot"></i>${page === 'live' ? 'Tushare 快照与资金流' : dateText(day) + ' 盘后'}　·　${esc(s)}</span>${btn(icon('circle-help') + ' 数据与接口', 'data-info')}`
+    `<span><i class="dot"></i>${P.until ? dateText(day)+' 截至 '+esc(P.until) : isSnapshot() ? '最新快照' : page === 'live' ? 'Tushare 快照与资金流' : dateText(day) + ' 盘后'}　·　${esc(s)}</span>${btn(icon('circle-help') + ' 数据与接口', 'data-info')}`
 }
 function dates() {
   const i = days.indexOf(day)
@@ -12,19 +11,27 @@ function dates() {
     btn(icon('chevron-left'), `data-step="1" aria-label="上个交易日" ${i === days.length - 1 ? 'disabled' : ''}`) +
     `<select aria-label="交易日">${options(Object.fromEntries(days.map((d) => [d, dateText(d)])), day)}</select>` +
     btn(icon('chevron-right'), `data-step="-1" aria-label="下个交易日" ${i === 0 ? 'disabled' : ''}`)
-  $('#date select').onchange = (e) => change({ date: e.target.value, anchor: null, offset: null })
+  $('#date select').onchange = (e) => change({ date: e.target.value, mode:null, anchor: null, offset: null })
 }
 function beginRoute() {
   const [path, args] = location.hash.slice(1).split('?')
   page = Object.hasOwn(pages, path) ? path : 'market'
   P = Object.fromEntries(new URLSearchParams(args))
-  day = page === 'live' ? days[0] : P.date || days[0]
-  if (!days.includes(day)) throw Error('该日期不在盘后交易日内')
+  const marketPage=['market','sentiment'].includes(page)
+  if(!marketPage)delete P.until
+  day=marketPage?(P.mode==='live'?sessionDay:P.date||sessionDay):page==='live'?closeDate:P.date||closeDate
+  if(!days.includes(day))throw Error('该日期不在可选交易日内')
+  const navigation = k => ['market','sentiment'].includes(k)
+   ? page==='live'||P.mode==='live' ? {date:null,mode:'live'} : {until:P.until}
+   : {date:day===sessionDay?closeDate:day}
   $('nav').innerHTML = Object.entries(nav)
-    .map(([k, [n, ic]]) => `<a href="${url(k)}" class="${k === page ? 'active' : ''}">${icon(ic)}${n}</a>`)
+    .map(([k, [n, ic]]) => `<a href="${url(k,navigation(k))}" class="${k === page ? 'active' : ''}">${icon(ic)}${n}</a>`)
     .join('')
   document.title = '观澜 · ' + nav[page][0] + '　' + dateText(day)
-  if (page === 'live') {
+  if (isSnapshot()) {
+    document.title='观澜 · '+nav[page][0]+' · 最新快照'
+    dates()
+  } else if (page === 'live') {
     $('#date').innerHTML = btn('最新行情', 'disabled')
   } else dates()
 }
@@ -36,20 +43,27 @@ async function render() {
   timer = 0
   $('dialog').close()
   $('#suggest').hidden = true
+  echarts.disconnect('pulse')
   for (const c of charts.values()) c.dispose()
   charts.clear()
   $('main').innerHTML = '<div class="loading">读取行情与研究数据</div>'
   $('footer').innerHTML = ''
   try {
-    if (!days.length || Date.now() - calendarRead > 300000) {
-      days = (await api('calendar')).days
-      calendarRead = Date.now()
+    {
+      const cal = await api('calendar')
+      days=cal.days
+      preferLive=cal.preferLive
+      sessionDay=cal.date
+      closeDate=cal.closeDate
     }
     beginRoute()
     await pages[page]()
-    if (page === 'live' && id === sequence)
-      timer = setInterval(() => {
-        if (!document.hidden && !$('dialog').open && !search.value) render()
+    if ((page === 'live' || isSnapshot() || !P.date && !P.until && ['market','sentiment'].includes(page)) && id === sequence)
+      timer = setInterval(async () => {
+        if (document.hidden || $('dialog').open || search.value)return
+        if(page==='live'||isSnapshot()){render();return}
+        const cal=await safe(api('calendar'))
+        if(id===sequence&&cal.date&&cal.date!==sessionDay)render()
       }, 35000)
   } catch (e) {
     if (id !== sequence || e.name === 'AbortError') return
@@ -113,7 +127,7 @@ search.oninput = () => {
   }
   debounce = setTimeout(async () => {
     try {
-      const r = await api('screen', { q, limit: 8 })
+      const r = await api('screen', { q, limit: 8,date:P.until?observation.previous:isSnapshot()?closeDate:day })
       if (id !== searchID) return
       suggest.innerHTML =
         r.rows.map((x) => btn(stockName(x) + signed(x.pct), `data-code="${x.code}"`)).join('') ||
@@ -146,21 +160,19 @@ document.addEventListener('click', async (e) => {
   if (!el) return
   const d = el.dataset
   try {
-    if (d.key === 'group') change({ group: d.val, sector: null })
+    if ('closeMode' in d) go(page,{date:closeDate})
+    else if (d.memberCode) {if(d.minute)await showTickerMinutes(d.memberCode,d.date,d.minute); else go('stock',{code:d.memberCode,date:d.date})}
+    else if (d.key === 'group') change({ group: d.val, sector: null })
     else if (d.key) change({ [d.key]: d.val, offset: null })
-    else if (d.step) change({ date: days[days.indexOf(day) + Number(d.step)], anchor: null, offset: null })
+    else if (d.step) change({ date: days[days.indexOf(day) + Number(d.step)], mode:null, anchor: null, offset: null })
     else if (d.day) go(page === 'history' ? 'market' : page, { date: d.day })
     else if (d.code) {
       search.value = ''
       suggest.hidden = true
-      go('stock', { code: d.code })
+      if (['market','sentiment','live'].includes(page)&&(P.until||isSnapshot()||page==='live'))await showTickerMinutes(d.code,page==='live'?sessionDay:day,P.until||'latest')
+      else go('stock', { code: d.code })
     } else if (d.sector) change({ sector: d.sector })
     else if (d.sort) change({ sort: d.sort, order: P.sort === d.sort && P.order !== 'asc' ? 'asc' : 'desc', offset: 0 })
-    else if (d.name) {
-      const s = await api('sentiment')
-      const r = s.zt.find((x) => x.name === d.name)
-      if (r) go('stock', { code: r.code })
-    } else if (d.level) go('screen', { pool: 'zt', minlevel: d.level, maxlevel: d.level })
     else if (d.offset) change({ offset: d.offset })
     else if (d.preset) go('screen', { ...presets[d.preset][2], preset: d.preset })
     else if (d.paper) await showPapers(d.paper)
@@ -187,7 +199,7 @@ document.addEventListener('click', async (e) => {
             ['磁盘命中', s.diskHits],
             ['合并请求', s.joined],
           ]) +
-          `<div class="divider"></div><p class="help">数据按上海交易日组织，16:45 后更新盘后日。行业基于可用的证券目录，历史归属可能与当时有差异。情绪名单取自 limit_list_d。行业与概念历史成员取自 dc_member。盘口为独立最新快照。缺项保留为空。</p><pre>${esc(s.help)}</pre>`,
+          `<div class="divider"></div><p class="help">数据按上海交易日组织，开盘前及休市取上一交易日，开盘后看当日，收盘后区分行情与盘后池。盘中过程按限价表与已完成的 15 分钟线重建，含 ST。累计触板用最高价，分钟末用末价，均不表示盘口封单。行业基于可用的证券目录，历史归属可能与当时有差异。盘后池取 limit_list_d，不含 ST。最新快照按 rt_k 与当日 stk_limit 推算，触板未封不等同于盘后炸板。晋级率分母为昨板今日可匹配样本。指数差为指数涨幅减个股中位数，单位为百分点。历史位置以此前十日有效值统计。行业与概念历史成员取自 dc_member。盘口为独立最新快照。缺项保留为空。</p><pre>${esc(s.help)}</pre>`,
       )
     }
   } catch (err) {

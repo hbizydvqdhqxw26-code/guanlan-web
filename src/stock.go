@@ -116,9 +116,24 @@ func stock(day, code, period, adj string) (obj, error) {
 	})
 }
 
-func intraday(day, code string) (obj, error) {
-	return memo("minutes"+day+code, 15*time.Minute, func() (obj, error) {
-		r, e := ts("stk_mins", params{"ts_code": code, "freq": "1min", "start_date": iso(day) + " 09:00:00", "end_date": iso(day) + " 15:00:00"}, "ts_code,trade_time,open,high,low,close,vol,amount", ttl(day))
+func intraday(day, code, until string) (obj, error) {
+	age := 15 * time.Minute
+	if day == today() {
+		age = 30 * time.Second
+	}
+	return memo("minutes"+day+code+until, age, func() (obj, error) {
+		var r table
+		var e error
+		source := "Tushare stk_mins"
+		if day == today() {
+			r, e = realtimeMinutes("rt_min", code, day, until)
+			if e == nil {
+				source = "Tushare rt_min_daily"
+			}
+		}
+		if len(r.Items) == 0 {
+			r, e = ts("stk_mins", params{"ts_code": code, "freq": "1min", "start_date": iso(day) + " 09:00:00", "end_date": iso(day) + " " + until + ":00"}, "ts_code,trade_time,open,high,low,close,vol,amount", ttl(day))
+		}
 		if e != nil {
 			return nil, e
 		}
@@ -129,7 +144,7 @@ func intraday(day, code string) (obj, error) {
 		last := ""
 		for _, bar := range r.Items {
 			stamp := str(bar[1])
-			if len(stamp) < 16 || stamp <= last || !strings.HasPrefix(stamp, iso(day)) || str(bar[0]) != code {
+			if len(stamp) != 19 || stamp > iso(day)+" "+until+":00" || stamp <= last || !strings.HasPrefix(stamp, iso(day)) || str(bar[0]) != code {
 				return nil, fmt.Errorf("分钟身份或日期不符")
 			}
 			last = stamp
@@ -141,7 +156,7 @@ func intraday(day, code string) (obj, error) {
 			}
 			rows = append(rows, x)
 		}
-		return obj{"date": day, "code": code, "rows": rows, "source": "Tushare stk_mins"}, nil
+		return obj{"date": day, "code": code, "rows": rows, "source": source, "cutoff": until}, nil
 	})
 }
 func book(code string) (obj, error) {

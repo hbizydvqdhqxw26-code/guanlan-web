@@ -1,8 +1,8 @@
 const { chromium } = require(process.env.PW || 'playwright')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const root = 'http://127.0.0.1:17866/'
-const dir = __dirname + '/../output/verify/'
+const root = (process.env.WEB_LIVE || 'http://127.0.0.1:17866') + '/'
+const dir = __dirname + '/../output/verify/phase1/'
 async function run() {
   fs.mkdirSync(dir, { recursive: true })
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
@@ -16,7 +16,7 @@ async function run() {
     if (!req.url().startsWith(root)) log.externalBrowser.push(req.url())
     if (req.url().includes('/api/')) log.calls++
   })
-  page.setDefaultTimeout(45000)
+  page.setDefaultTimeout(125000)
   const loc = (s) => page.locator(s).first()
   const wait = async (s) => loc(s).waitFor({ state: 'visible' })
   const click = async (s) => loc(s).click()
@@ -42,11 +42,139 @@ async function run() {
   let starred = false
   try {
     const start = performance.now()
-    await page.goto(root + '#market?date=20261211')
+    const calendar=await api('calendar')
+    if(calendar.date==='20261211'&&!calendar.preferLive){
+      await page.goto(root)
+      await wait('#dist canvas')
+      assert.equal(await page.locator('#date select').inputValue(),calendar.date)
+    }else await page.goto(root + '#market?date=20261211')
     await wait('#dist canvas')
     log.firstMarketMs = Math.round(performance.now() - start)
     assert.match(await text('main'), /2,924/)
     await shot('market')
+    const verifyMembers = async (selector, n) => {
+      if (selector) await click(selector)
+      await wait('#memberRows')
+      assert.match(await text('.memberinfo'), new RegExp(n.toLocaleString('en-US') + ' 家'))
+      assert.equal(await page.locator('#memberRows tbody tr').count(), Math.min(n,80))
+    }
+    const inspect = async (route, expected) => {
+      const start=performance.now()
+      await page.goto(root+'#'+route)
+      await wait('.cycle')
+      await wait('#pulseHost .hint')
+      await wait(expected)
+      log.timing.push([route,Math.round(performance.now()-start)])
+    }
+    const closeList=()=>click('dialog [data-close]')
+    await wait('#rhythm canvas')
+    await wait('.cycle')
+    await shot('divergence')
+    await verifyMembers('.rung button[aria-label="昨日3板 · 今日表现"]',4)
+    assert.equal(await page.locator('#memberRows tr[data-date="20261211"]').count(),4)
+    await shot('failed-rung')
+    await closeList()
+    await verifyMembers('.breadthcounts button.up',2924)
+    await click('#paging [data-more]')
+    assert.match(await text('#paging'),/81–160/)
+    await page.fill('#detail input','000721')
+    await page.locator('#memberRows [data-member-code="000721.SZ"]').waitFor()
+    await closeList()
+    await click('#pulseHost summary')
+    await verifyMembers('.touch button[aria-label="开盘–09:35 · 收盘炸板"]',4)
+    await closeList()
+    await click('#pulseHost summary')
+    await verifyMembers('#pulseHost button[aria-label="15:00 分钟末价与日线收盘价不同"]',263)
+    await closeList()
+    await page.evaluate(()=>window.scrollTo(0,0))
+    await loc('#dist canvas').scrollIntoViewIfNeeded()
+    const area=await loc('#dist canvas').boundingBox()
+    await page.mouse.click(area.x+area.width*6.5/11,area.y+area.height-33)
+    await verifyMembers('',1991)
+    await closeList()
+    const morningRequests=[]
+    const track=req=>{if(req.url().includes('/api/'))morningRequests.push(new URL(req.url()))}
+    page.on('request',track)
+    await click('.observebar a[href*="until=11"]')
+    await wait('#rhythm canvas')
+    await wait('.cycle')
+    assert.match(await text('.breadthcounts'),/1,332/)
+    assert.match(await text('#rhythmInfo'),/11:00/)
+    assert.match(await text('#volumeNote'),/-6.52%/)
+    assert.equal(await page.locator('#rankings').count(),0)
+    await shot('morning')
+    await verifyMembers('#rhythmInfo [data-point="touched"]',56)
+    await shot('touch-list')
+    await closeList()
+    await verifyMembers('.breadthcounts button.down',4049)
+    await page.fill('#detail input','000001.SZ')
+    await page.fill('#detail input','')
+    await click('#memberRows tr[data-member-code]')
+    await wait('#minuteDetail canvas')
+    assert.match(await text('#detail'),/11:00/)
+    await shot('minute-cutoff')
+    await closeList()
+    await click('nav a[href^="#sentiment?"]')
+    await wait('.matrix')
+    await wait('#rhythm canvas')
+    assert.match(page.url(),/until=11/)
+    assert.equal(await page.locator('.touch').count(),0)
+    page.off('request',track)
+    assert.ok(morningRequests.length>4)
+    for (const u of morningRequests){
+      if(!u.pathname.endsWith('calendar'))assert.equal(u.searchParams.get('until'),'11:00',u.href)
+    }
+    await inspect('market?date=20261208','#rhythm canvas')
+    assert.match(await text('.breadthcounts'),/5,235/)
+    await shot('broad-up')
+    await inspect('market?date=20261209','#rhythm canvas')
+    assert.match(await text('.breadthcounts'),/4,463/)
+    await loc('#rhythm canvas').hover({position:{x:125,y:39}})
+    await page.waitForFunction(()=>!document.querySelector('#rhythmInfo').innerText.startsWith('15:00'))
+    await shot('intraday')
+    const pointer=await text('#rhythmInfo')
+    await loc('#comparison canvas').hover({position:{x:305,y:60}})
+    await page.waitForFunction(previous=>document.querySelector('#rhythmInfo').innerText!==previous,pointer)
+    await inspect('market?date=20261204','#rhythm canvas')
+    assert.match(await text('.breadthcounts'),/5,096/)
+    await shot('broad-down')
+    await verifyMembers('.outcomes button[aria-label="昨涨停 → 跌停"]',14)
+    await shot('loss-list')
+    await closeList()
+    await verifyMembers('.cycle tr:nth-child(7) td:nth-last-child(2) button',57)
+    await closeList()
+    await click('a[href^="#sentiment?"]')
+    await wait('.matrix')
+    await wait('#rhythm canvas')
+    await loc('.matrix [data-xy="20261203-6"] button[data-path]').click()
+    await page.mouse.move(2,2)
+    assert.ok(await page.locator('.matrix td.traced').count()>=2)
+    await shot('trajectory')
+    await verifyMembers('[data-xy="20261203-1"] .matrixcount',74)
+    const selectedPath=await loc('#memberRows [data-tracepick]').getAttribute('data-tracepick')
+    await click('#memberRows [data-tracepick]')
+    await wait('.matrix [data-xy="20261203-1"].traced')
+    assert.ok(selectedPath)
+    await verifyMembers('[data-xy="20261203-6"] .matrixcount',1)
+    await click('#memberRows tr[data-member-code]')
+    await page.waitForURL(/stock.*20261203/)
+    await inspect('market?mode=live','.breadthcounts')
+    await verifyMembers('.poolsummary button[aria-label="触板未封"]',(await api('observe?mode=live')).emotion.zbCount)
+    await closeList()
+    await shot('snapshot')
+    await click('nav a[href^="#sentiment?"]')
+    await wait('.matrix')
+    assert.match(page.url(),/mode=live/)
+    for(const width of [1024,390]){
+      await page.setViewportSize({width,height:900})
+      await inspect('market?date=20261211','#rhythm canvas')
+      await shot('watch-'+width)
+      await verifyMembers('.rungs button[aria-label="昨日3板 · 今日表现"]',4)
+      await shot('list-'+width)
+      await closeList()
+    }
+    await page.setViewportSize({width:1440,height:960})
+    await inspect('market?date=20261211','#dist canvas')
     await click('button[data-step="1"]')
     await page.getByText('4,671', { exact: true }).first().waitFor()
     await click('button[data-step="-1"]')
@@ -77,7 +205,7 @@ async function run() {
     await click('#filters [type="submit"]')
     await page.waitForURL(/minpct=5/)
     await wait('tr[data-code]')
-    await open('sentiment', '.cards')
+    await open('sentiment', '.matrix')
     await shot('sentiment')
     for (const k of ['zb', 'dt', 'yzt', 'lhb']) {
       await tab(k)
@@ -125,7 +253,7 @@ async function run() {
     await wait('#book .split')
     await shot('stock')
     const orig = (await api('watch')).codes
-    if (!orig.includes('300750.SZ')) {
+    if (process.env.WEB_TEST_WATCH==='1' && !orig.includes('300750.SZ')) {
       await click('[data-star]')
       await wait('[data-star].gold')
       starred = true
@@ -177,7 +305,7 @@ async function run() {
     await shot('mobile')
     for (const [k, selector] of [
       ['sectors', '#relation canvas'],
-      ['sentiment', '.cards'],
+      ['sentiment', '.matrix'],
       ['stock', '#chart canvas'],
       ['screen', '#filters'],
       ['history', '#history canvas'],

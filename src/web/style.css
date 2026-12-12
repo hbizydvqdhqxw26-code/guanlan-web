@@ -356,7 +356,7 @@ strong {
 }
 .strip {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(var(--ticks,5), 1fr);
   padding: 0 4px;
 }
 .ticker {
@@ -493,34 +493,8 @@ strong {
   margin: 14px 0;
   border-top: 1px solid var(--line);
 }
-.ladder {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 9px;
-  max-height: 151px;
-  overflow: auto;
-}
-.ladder > div {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-.ladder small {
-  min-width: 32px;
-}
-.badge,
-.ladder button {
-  font-size: 12px;
-  border-radius: 4px;
-  background: #41272d;
-  color: #ff9b9d;
-  padding: 3px 7px;
-}
-.ladder button:hover {
-  background: #66303b;
-}
 .badge {
+  background:#41272d; color:#ff9b9d; border-radius:4px;
   padding: 1px 4px;
   white-space: nowrap;
 }
@@ -633,29 +607,6 @@ th[data-sort]:hover {
   gap: 13px;
   font-size: 12px;
   flex-wrap: wrap;
-}
-.cards {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 8px;
-}
-.cards button {
-  display: block;
-  text-align: left;
-  padding: 13px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-}
-.cards button.on {
-  background: #202c44;
-  border-color: #516d9f;
-}
-.cards button b {
-  display: block;
-  font-size: 23px;
-}
-.cards button:hover {
-  border-color: var(--blue);
 }
 #filters input[type='number'] {
   width: 88px;
@@ -812,9 +763,6 @@ pre {
   .aside {
     grid-template-columns: 240px minmax(0, 1fr);
   }
-  .cards {
-    grid-template-columns: repeat(3, 1fr);
-  }
   .compact td small {
     display: inline;
   }
@@ -901,12 +849,6 @@ pre {
   .values {
     grid-template-columns: repeat(3, 1fr);
   }
-  .cards button {
-    padding: 8px;
-  }
-  .cards button b {
-    font-size: 19px;
-  }
 }
 @media (max-width: 485px) {
   #date select {
@@ -930,9 +872,6 @@ pre {
   }
   #date {
     gap: 0;
-  }
-  .cards {
-    gap: 5px;
   }
   button {
     padding: 4px 6px;

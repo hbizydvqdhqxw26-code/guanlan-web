@@ -152,6 +152,9 @@ func ts(name string, p params, fields string, ttl time.Duration) (table, error) 
 		if name == "moneyflow_dc" || name == "dc_member" || name == "stk_mins" {
 			maxRows = 8000
 		}
+		if name == "limit_list_d" {
+			maxRows = 2500
+		}
 		if name == "dc_index" || name == "limit_list_ths" {
 			maxRows = 5000
 		}
