@@ -271,7 +271,7 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 }
 
 func cycle(v obj, dates []string, idx int) (obj, error) {
-	return memo(fmt.Sprint("cycle", v["date"], v["live"], v["replay"], v["at"], v["cutoff"], indices[idx][0]), 5*time.Minute, func() (obj, error) {
+	return memo(fmt.Sprint("cycle", v["date"], v["live"], v["replay"], v["at"], v["cutoff"], indices[idx][0]), postTTL(str(v["date"]), 5*time.Minute), func() (obj, error) {
 		return buildCycle(v, dates, idx)
 	})
 }
@@ -300,17 +300,20 @@ func buildCycle(v obj, dates []string, idx int) (obj, error) {
 		return nil, e
 	}
 	m, s := v["market"].(obj), v["emotion"].(obj)
-	current := maps.Clone(m)
-	for _, k := range []string{"height", "ztCount", "zbCount", "dtCount", "premium", "promotion", "seal", "atLimitPct"} {
-		current[k] = s[k]
+	current := comparisonFields(m)
+	// Independent published pools do not depend on the daily stock count.
+	if s["sampleOnly"] != true || priceCoverage(m) {
+		for _, k := range []string{"height", "ztCount", "zbCount", "dtCount", "premium", "promotion", "seal", "atLimitPct"} {
+			current[k] = s[k]
+		}
 	}
 	rows := []obj{current}
 	for _, x := range hist["rows"].([]obj) {
-		rows = append(rows, maps.Clone(x))
+		rows = append(rows, comparisonFields(x))
 	}
 	if !live {
 		if d, e := dayFor(prev); e == nil {
-			rows[1]["bins"] = d.Summary["bins"]
+			rows[1]["bins"] = comparisonFields(d.Summary)["bins"]
 			deltas := obj{}
 			for _, k := range []string{"up", "down", "ztCount", "zbCount", "dtCount", "premium", "promotion", "red", "height"} {
 				if rows[1][k] != nil && current[k] != nil {

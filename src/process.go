@@ -55,6 +55,7 @@ func aShare(code string) bool {
 type minutePoint struct {
 	Code                string
 	Close, High, Amount float64
+	MissingAmount       bool `json:",omitempty"`
 }
 type processResult struct {
 	Date                                         string
@@ -63,6 +64,7 @@ type processResult struct {
 	Rows                                         []obj
 	Last, Previous                               []minutePoint
 	Missing                                      []string
+	Partial                                      bool
 }
 
 func sessionKeys(step int, through string) []string {
@@ -77,6 +79,7 @@ func sessionKeys(step int, through string) []string {
 
 type minuteState struct {
 	ref, up, down, high, amount float64
+	missingAmount               bool
 	prior                       int
 }
 
@@ -100,12 +103,12 @@ func rebuild(day, prev, through string, step int, live bool) (processResult, err
 		period = 5 * time.Minute
 	}
 	id := fmt.Sprintf("intraday-v8-%s-%d-%s", day, step, through)
-	return memo(id, 10*time.Minute, func() (processResult, error) {
-		return cached(id, period, func() (processResult, error) {
-			bounds, e := priceBands(day)
-			if e != nil {
-				return processResult{}, e
-			}
+	return memo(id, postTTL(day, 10*time.Minute), func() (processResult, error) {
+		// An incomplete reconstruction is usable now, but must not become
+		// a permanent day file or a prefix for the next observation.
+		partial := errors.New("分钟局部覆盖")
+		data, err := cached(id, period, func() (processResult, error) {
+			bounds, _ := priceBands(day)
 			cohort, _ := limitList(prev)
 			var base processResult
 			if live {
@@ -116,6 +119,9 @@ func rebuild(day, prev, through string, step int, live bool) (processResult, err
 				prefix.Unlock()
 			}
 			r, err := marketProcess(day, through, step, bounds, cohort["zt"], live, base)
+			if r.Partial && err == nil {
+				return r, partial
+			}
 			if live && err == nil {
 				prefix.Lock()
 				if prefix.last.Date != day || prefix.last.Through < through {
@@ -125,6 +131,10 @@ func rebuild(day, prev, through string, step int, live bool) (processResult, err
 			}
 			return r, err
 		})
+		if err == partial {
+			return data, nil
+		}
+		return data, err
 	})
 }
 func marketProcess(day, through string, step int, bands table, prior []poolRow, live bool, base processResult) (processResult, error) {
@@ -140,7 +150,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 		if r[1] != day {
 			return processResult{}, fmt.Errorf("限价日不符")
 		}
-		if !u.listed[c] || num(r[2]) <= 0 {
+		if !u.listed[c] {
 			continue
 		}
 		if state[c] != nil {
@@ -151,7 +161,8 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	}
 	for c := range u.listed {
 		if !u.suspended[c] && state[c] == nil {
-			return processResult{}, fmt.Errorf("缺参考价 %s", c)
+			state[c] = &minuteState{}
+			codes = append(codes, c)
 		}
 	}
 	if len(codes) == 0 || len(slots) == 0 {
@@ -171,7 +182,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 			if q == nil {
 				return processResult{}, fmt.Errorf("限价范围变更，请重新读取")
 			}
-			q.amount, q.high = pt.Amount, pt.High
+			q.amount, q.high, q.missingAmount = pt.Amount, pt.High, pt.MissingAmount
 		}
 		slots = slots[slices.Index(slots, base.Through)+1:]
 		start = slots[0]
@@ -212,10 +223,12 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 		parallel(jobs...)
 		for j := i; j < min(i+4, len(batches)); j++ {
 			if errs[j] != nil {
-				return processResult{}, fmt.Errorf("分钟第 %d/%d 批未取齐，重试可复用已取批次", j+1, len(batches))
+				tables[j] = table{}
+				result.Partial = true
 			}
 		}
 	}
+	duplicates := map[string]bool{}
 	grid := map[string]map[string]minutePoint{}
 	for _, k := range slots {
 		grid[k] = map[string]minutePoint{}
@@ -225,21 +238,51 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 			c, stamp := str(bar[0]), str(bar[1])
 			_, inBatch := slices.BinarySearch(batches[i], c)
 			if !inBatch || len(stamp) != 19 || stamp[:10] != iso(day) || stamp[16:] != ":00" {
-				return processResult{}, fmt.Errorf("分钟代码或日期异常")
+				result.Partial = true
+				continue
 			}
 			g := grid[stamp[11:16]]
 			if g == nil || g[c].Code != "" {
-				return processResult{}, fmt.Errorf("分钟重复或越界 %s", stamp)
+				result.Partial = true
+				if g != nil {
+					duplicates[c] = true
+				}
+				continue
 			}
-			if !numberPresent(bar[4]) || num(bar[4]) < 0 || u.suspended[c] && num(bar[4]) > 0 || (num(bar[4]) > 0 && (num(bar[2]) <= 0 || num(bar[3]) < num(bar[2]))) {
-				return processResult{}, fmt.Errorf("分钟成交额异常")
+			missingAmount := !numberPresent(bar[4]) || num(bar[4]) < 0
+			if u.suspended[c] && (missingAmount || num(bar[4]) > 0) || (missingAmount || num(bar[4]) > 0) && (num(bar[2]) <= 0 || num(bar[3]) < num(bar[2])) {
+				continue
 			}
-			g[c] = minutePoint{c, num(bar[2]), num(bar[3]), num(bar[4])}
+			if missingAmount {
+				result.Partial = true
+			}
+			g[c] = minutePoint{Code: c, Close: num(bar[2]), High: num(bar[3]), Amount: num(bar[4]), MissingAmount: missingAmount}
 			result.BarCount++
 		}
 		tables[i] = table{}
 	}
+	// A gap invalidates this symbol's cumulative path, not its peers.
 	seen := map[string]int{}
+	for _, g := range grid {
+		for c := range g {
+			seen[c]++
+		}
+	}
+	for _, c := range codes {
+		if seen[c] == len(slots) && !duplicates[c] {
+			continue
+		}
+		if !u.suspended[c] {
+			result.Partial = true
+		}
+		for _, g := range grid {
+			if _, ok := g[c]; ok {
+				delete(g, c)
+				result.BarCount--
+			}
+		}
+		delete(seen, c)
+	}
 	if len(slots) == 1 {
 		result.Previous = base.Last
 	}
@@ -255,7 +298,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 				if !ok {
 					continue
 				}
-				x.Amount = state[c].amount
+				x.Amount, x.MissingAmount = state[c].amount, state[c].missingAmount
 				x.High = state[c].high
 				result.Previous = append(result.Previous, x)
 			}
@@ -263,19 +306,10 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 		if r != nil {
 			result.Rows = append(result.Rows, r)
 		}
-		for c := range grid[timeKey] {
-			seen[c]++
-		}
 	}
 	result.Returned = len(seen)
 	for _, c := range codes {
 		if seen[c] == 0 {
-			if !u.suspended[c] {
-				return processResult{}, fmt.Errorf("分钟缺少应有证券 %s", c)
-			}
-			if state[c].amount > 0 {
-				return processResult{}, fmt.Errorf("增量分钟缺少已有成交的证券")
-			}
 			result.Missing = append(result.Missing, c)
 			continue
 		}
@@ -287,7 +321,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 			return processResult{}, fmt.Errorf("缺截止分钟")
 		}
 		b.High = state[c].high
-		b.Amount = state[c].amount
+		b.Amount, b.MissingAmount = state[c].amount, state[c].missingAmount
 		result.Last = append(result.Last, b)
 	}
 	if result.BarCount-base.BarCount != len(slots)*result.Returned || len(result.Rows) != len(slots)+len(base.Rows) {
@@ -306,9 +340,19 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 	detail := map[string]obj{}
 	for c, b := range g {
 		q := state[c]
-		q.amount += b.Amount
+		// A missing interval makes only the cumulative value unknown.
+		q.missingAmount = q.missingAmount || b.MissingAmount
+		if q.missingAmount {
+			q.amount = 0
+		} else {
+			q.amount += b.Amount
+		}
 		q.high = max(q.high, b.High)
-		if q.amount <= 0 || b.Close <= 0 {
+		if q.amount <= 0 && !q.missingAmount || b.Close <= 0 {
+			continue
+		}
+		if q.ref <= 0 {
+			rows = append(rows, quote{NoPct: true, Amount: q.amount})
 			continue
 		}
 		pct := round(100*(b.Close/q.ref-1), 4)
@@ -318,7 +362,10 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 		}
 		denom++
 		if q.high == q.up || b.Close == q.down || q.prior > 0 {
-			detail[c] = obj{"pct": pct, "close": b.Close, "amount": round(q.amount, 0)}
+			detail[c] = obj{"pct": pct, "close": b.Close}
+			if !q.missingAmount {
+				detail[c]["amount"] = round(q.amount, 0)
+			}
 		}
 		if q.high == q.up {
 			touch++

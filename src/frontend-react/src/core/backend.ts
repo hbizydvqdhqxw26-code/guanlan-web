@@ -167,13 +167,15 @@ export interface Snapshot {
   estimated: boolean
   replay: boolean
   live: boolean
-  postPending?: boolean
+  sampleOnly?: boolean
   current?: boolean
   universe: number
   limitCoverage?: number
   market: {
+    error?: string
     traded?: number
-    coverage?: { comparable: number; noTrade: number; firstDayReferences: number }
+    amountCount?: number
+    coverage?: { expected: number; valid: number; comparable: number; noTrade: number; firstDayReferences: number }
     total: number
     up: number
     flat: number

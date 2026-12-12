@@ -205,7 +205,8 @@ func TestP0RealClose(t *testing.T) {
 		d, e := dayFor(day)
 		_, marketErr := query("market", url.Values{"date": {day}})
 		_, deskErr := query("desk", url.Values{"date": {day}, "view": {"stocks"}})
-		if ready != (n == 5579) || (e == nil) != ready || (marketErr == nil) != ready || (deskErr == nil) != ready {
+		// Incomplete coverage must not certify the market or suppress usable rows.
+		if ready != (n == 5579) || e != nil || marketErr != nil || deskErr != nil || len(d.Rows) != n || d.Summary["sampleOnly"] != (!ready) || d.Summary["coverage"].(coverage).Valid != n {
 			t.Fatalf("%d %v %v %v %v", n, ready, e, marketErr, deskErr)
 		}
 		t.Logf("real n=%d verified=%t dayFor=%v market=%v desk=%v status=%s", n, ready, e, marketErr, deskErr, toJSON(status))

@@ -15,7 +15,7 @@ import (
 )
 
 func live() (obj, error) {
-	snap, e := latest()
+	snap, e := frameAt("")
 	if e != nil {
 		return nil, e
 	}

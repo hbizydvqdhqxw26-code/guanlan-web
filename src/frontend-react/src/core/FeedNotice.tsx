@@ -6,6 +6,9 @@ type Notice = {
   version: number
   date?: string
   at?: string
+  sampleAt?: string
+  sampleReceived?: boolean
+  samplePublishedMs?: number
   phase?: string
   preferLive?: boolean
   publishedMs?: number
@@ -49,9 +52,10 @@ export function FeedNotice() {
           window.dispatchEvent(new Event('market-calendar'))
           return
         }
-        if (n.at && n.at !== last && n.at !== rendered.current) {
+        const at = n.sampleAt ?? n.at
+        if (at && at !== last && at !== rendered.current) {
           performance.clearMarks('quote-received')
-          performance.mark('quote-received', { detail: { at: n.at, published: n.publishedMs } })
+          performance.mark('quote-received', { detail: { at, published: n.sampleAt ? n.samplePublishedMs : n.publishedMs } })
           performance.clearMarks('quote-rendered')
           if (last || !feedStats().some((x) => x.key.startsWith('web:observe:') && x.inflight))
             wakeActiveFeeds((k) => k.startsWith('web:observe:'))
@@ -61,7 +65,7 @@ export function FeedNotice() {
           wakeActiveFeeds((k) => k.startsWith('web:pulse:') || k.includes('"group":"sw"'))
         }
         if (minute) closed = minute
-        last = n.at || ''
+        last = at || ''
       }
     }
     connect()
@@ -95,7 +99,7 @@ export function FeedNotice() {
       className={warning ? 'text-warn' : 'text-muted'}
       title={notice?.minute?.error || '行情版本由服务发布，分钟按实际返回时点更新'}
     >
-      {warning ? (notice?.at ? '保留上次结果 ' + (notice.end ?? '') : '市场行情尚不可用') + ' · ' + warning : notice?.at ? '行情 v' + notice.version : '等待首帧'}
+      {notice?.sampleAt ? (lost ? '部分行情 · 通知中断' : notice.sampleReceived ? '部分行情' : '更新失败 · 保留上次样本') : warning ? (notice?.at ? '保留上次结果 ' + (notice.end ?? '') : '市场行情尚不可用') + ' · ' + warning : notice?.at ? '行情 v' + notice.version : '等待首帧'}
       {!!notice?.level1Gaps && ' · 盘口缺项 ' + notice.level1Gaps + ' 家'}
       {!!notice?.staleCodes && ' · 滞后或异日 ' + notice.staleCodes + ' 家'}
       {notice?.minute?.error

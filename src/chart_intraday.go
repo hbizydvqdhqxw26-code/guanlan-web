@@ -23,7 +23,7 @@ func (c *chartWindow) bindFrame(f *frame) error {
 		if q.Code != c.code {
 			continue
 		}
-		if len(q.stamp) != 8 || q.stamp[:5] > c.until || q.stamp > f.end || q.stamp < "09:30:00" || (q.stamp > "11:30:00" && q.stamp < "13:00:00") || q.stamp > "15:00:00" {
+		if len(q.stamp) != 8 || (q.stamp[:5] > c.until && c.until != "15:00") || q.stamp > f.end || q.stamp < "09:30:00" || (q.stamp > "11:30:00" && q.stamp < "13:00:00") {
 			break
 		}
 		if t, e := time.Parse(time.DateTime, iso(c.day)+" "+q.stamp); e != nil || (len(f.at) >= 19 && t.Format(time.DateTime) > f.at[:19]) {
@@ -51,12 +51,21 @@ func (c chartWindow) developingBar() (studies.BarInput, string, error) {
 	if c.live && !c.index {
 		q := c.tick
 		b := studies.BarInput{Date: iso(c.day), RawOpen: q.Open, RawHigh: q.High, RawLow: q.Low, RawClose: q.Close, PrevClose: q.Prev, Volume: q.Vol, Amount: q.Amount, Turnover: math.NaN()}
-		_, units := CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
-		if len(q.stamp) != 8 || q.stamp[:5] != c.until {
-			return b, "", fmt.Errorf("当前分钟缺有效同帧报价")
+		if !(b.PrevClose > 0) {
+			b.PrevClose = math.NaN()
+			b.UnverifiedPrevClose = true
 		}
-		if !validCandle(b) || !units || q.Prev <= 0 {
-			return b, "", fmt.Errorf("该帧缺少可验证的日内高开低收或量额")
+		if !(b.Volume > 0) {
+			b.Volume = math.NaN()
+		}
+		if !(b.Amount > 0) {
+			b.Amount = math.NaN()
+		}
+		if len(q.stamp) != 8 || (q.stamp[:5] > c.until && c.until != "15:00") {
+			return b, "", fmt.Errorf("缺少截止时点以内的有效报价")
+		}
+		if !validCandle(b) {
+			return b, "", fmt.Errorf("该帧缺少可验证的日内高开低收")
 		}
 		return b, "rt_k " + q.stamp, nil
 	}
@@ -122,23 +131,28 @@ func (c chartWindow) aggregateMinutes(t table) (studies.BarInput, error) {
 		}
 		rows[stamp[11:16]] = r
 	}
+	started := false
 	for _, clock := range grid {
 		r := rows[clock]
 		if r == nil {
 			return b, fmt.Errorf("缺少 %s 分钟", clock)
 		}
 		vol, amount := missingNumber(r[6]), missingNumber(r[7])
-		if !finite(vol) || vol < 0 || !finite(amount) || amount < 0 {
-			return b, fmt.Errorf("%s 缺量额", clock)
-		}
 		if vol == 0 && amount == 0 {
 			continue
 		}
 		m := studies.BarInput{RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5])}
-		if !validCandle(m) || vol <= 0 || amount <= 0 {
-			return b, fmt.Errorf("%s 分钟价格或成交异常", clock)
+		if !validCandle(m) {
+			return b, fmt.Errorf("%s 分钟价格异常", clock)
 		}
-		if b.Volume == 0 {
+		if vol <= 0 {
+			vol = math.NaN()
+		}
+		if amount <= 0 {
+			amount = math.NaN()
+		}
+		if !started {
+			started = true
 			b.RawOpen = m.RawOpen
 			b.RawLow = m.RawLow
 		}
@@ -149,12 +163,10 @@ func (c chartWindow) aggregateMinutes(t table) (studies.BarInput, error) {
 		b.Amount += amount
 	}
 	b.Volume /= 100
-	if b.Volume <= 0 {
+	if !started {
 		return b, fmt.Errorf("截止前无成交")
 	}
-	if _, ok := CalcDailyVWAP(b.Amount, b.Volume, b.RawLow, b.RawHigh); !c.index && !ok {
-		return b, fmt.Errorf("分钟量额单位无法核实")
-	}
+
 	return b, nil
 }
 
@@ -173,7 +185,7 @@ func (c chartWindow) unfinished(last string) bool {
 	if c.minute() {
 		return false
 	}
-	if c.anchor != c.day && last == iso(c.day) {
+	if c.anchor != c.day && last == iso(c.day) && c.until < "15:00" {
 		return true
 	}
 	if c.period == "101" {

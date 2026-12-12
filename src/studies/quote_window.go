@@ -130,8 +130,9 @@ func populateQuoteWindowSummaries(rows []SourceIndicatorRow, series *Series, per
 		if priorAvg != nil && *priorAvg > 0 && series.Volume[i] >= 0 {
 			o.VolRatio = optFloatPtr(series.Volume[i] / *priorAvg)
 		}
-		if i > 0 && series.Close[i-1] > 0 {
-			o.PrevClose = optFloatPtr(series.Close[i-1])
+		// 和主图涨跌使用同口径的参考价。未知时不能用前一根收盘顶替。
+		if i > 0 && series.PrevClose[i] > 0 {
+			o.PrevClose = optFloatPtr(series.PrevClose[i])
 			if o.PrevClose != nil && close > 0 {
 				o.ChangeVal = optFloatPtr(close - *o.PrevClose)
 			}

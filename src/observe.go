@@ -195,7 +195,7 @@ func previousDay(dates []string, day string) string {
 func parseFrame(u *universe, t table, at string) (*frame, error) {
 	f := &frame{date: u.day, start: "23:59:59", total: len(u.listed), at: at}
 	for _, r := range t.Items {
-		if num(r[8]) <= 0 {
+		if num(r[7]) <= 0 || r[8] == 0.0 && num(r[9]) == 0 {
 			continue
 		}
 		stamp := str(r[2])
@@ -291,6 +291,11 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 	f.stats["source"] = "Tushare rt_k"
 	if f.depth != nil {
 		f.stats["coverage"] = f.coverage
+		f.stats["sampleOnly"] = f.coverage.err() != nil
+		if f.coverage.err() != nil {
+			f.sent["sampleOnly"] = true
+			f.sent["coverage"] = f.coverage
+		}
 	}
 	f.stats["missingPools"] = p.Missing
 }
@@ -338,12 +343,13 @@ func sampleMembers(rows []quote, group string) ([]obj, error) {
 }
 
 func replayFrame(day, prev, until string) (*frame, error) {
-	return memo("replay"+day+until, 15*time.Minute, func() (*frame, error) {
+	return memo("replay"+day+until, postTTL(day, 15*time.Minute), func() (*frame, error) {
 		a, e := rebuild(day, prev, until, observationStep, day == today())
 		if e != nil {
 			return nil, e
 		}
-		t, e := priceBands(day)
+		t, _ := priceBands(day)
+		u, e := identities(day)
 		if e != nil {
 			return nil, e
 		}
@@ -355,23 +361,29 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		}
 		f := &frame{date: day, total: a.Requested, replay: true, start: "09:30:00", end: until + ":00", at: iso(day) + " " + until + ":00"}
 		for _, x := range a.Last {
-			if x.Amount <= 0 || x.Close <= 0 {
+			if x.Amount <= 0 && !x.MissingAmount || x.Close <= 0 {
 				continue
 			}
-			ref := refs[x.Code]
-			if ref <= 0 {
-				return nil, fmt.Errorf("参考价缺失")
+			q := quote{Code: x.Code, Name: names[x.Code], Close: x.Close, High: x.High, Amount: x.Amount}
+			q.basis(u, nil, false)
+			if !q.FirstDay {
+				q.RefSource = ""
 			}
-			f.rows = append(f.rows, quote{Code: x.Code, Name: names[x.Code], Prev: ref, Close: x.Close, High: x.High, Amount: x.Amount, Pct: round((x.Close/ref-1)*100, 4)})
+			f.rows = append(f.rows, q)
 		}
 		f.enrich(prior["zt"], t)
+		if a.Partial {
+			f.stats["sampleOnly"] = true
+			f.stats["coverage"] = coverage{Listed: len(u.listed), Expected: len(u.listed) - len(u.suspended), Suspended: len(u.suspended), Returned: a.Returned, Valid: len(f.rows), State: "partial"}
+			f.sent["sampleOnly"] = true
+		}
 		f.sample = takeSample(f)
 		if n := len(a.Rows); n > 1 && len(a.Previous) > 0 {
 			k := str(a.Rows[n-2]["time"]) + ":00"
 			if clockSec(f.end)-clockSec(k) == 900 {
 				f.base = &sample{k, num(a.Rows[n-2]["median"]), map[string]tick{}}
 				for _, b := range a.Previous {
-					if b.Amount > 0 && b.Close > 0 && refs[b.Code] > 0 {
+					if (b.Amount > 0 || b.MissingAmount) && b.Close > 0 && refs[b.Code] > 0 {
 						f.base.rows[b.Code] = tick{sec: clockSec(k), pct: round(100*(b.Close/refs[b.Code]-1), 4), amount: b.Amount}
 					}
 				}
@@ -458,9 +470,13 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 	default:
 		d, e := dayFor(day)
 		if e != nil {
-			return nil, e
+			status, _ := closing(day)
+			cv := status["daily"].(coverage)
+			stats := summarize(nil)
+			stats["date"], stats["coverage"], stats["sampleOnly"], stats["error"] = day, cv, true, e.Error()
+			d = &dayData{Summary: stats}
 		}
-		f = &frame{date: day, rows: d.Rows, stats: d.Summary, sent: sentimentSummary(day), total: len(d.Rows)}
+		f = &frame{date: day, rows: d.Rows, stats: d.Summary, sent: sentimentSummary(day), total: d.Summary["coverage"].(coverage).Listed}
 	}
 	if g := p.Get("group"); g != "" {
 		if live && p.Get("asof") != f.at {
@@ -496,14 +512,21 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 				}
 			}
 		}
-		if x["pct"] != nil && f.stats["median"] != nil && (!live || strings.HasPrefix(str(x["time"]), f.end[:5])) {
+		if priceCoverage(f.stats) && f.stats["total"] == f.stats["traded"] && x["pct"] != nil && f.stats["median"] != nil && (!live || strings.HasPrefix(str(x["time"]), f.end[:5])) {
 			x["gap"] = round(num(x["pct"])-num(f.stats["median"]), 2)
 			x["opposite"] = num(x["pct"])*num(f.stats["median"]) < 0
 		}
 		aligned = append(aligned, x)
 	}
 	index = aligned
-	result := obj{"date": day, "live": live, "indexSource": indexSource, "replay": replay, "phase": phase, "cutoff": until, "estimated": live || replay, "postPending": live && phase == "已收盘", "previous": prev, "market": f.stats, "emotion": f.sent, "indices": index, "universe": f.total, "requested": now().Format(time.DateTime)}
+	result := obj{"date": day, "live": live, "indexSource": indexSource, "replay": replay, "phase": phase, "cutoff": until, "estimated": live || replay, "sampleOnly": f.stats["sampleOnly"] == true, "previous": prev, "market": f.stats, "emotion": f.sent, "indices": index, "universe": f.total, "requested": now().Format(time.DateTime)}
+	if !replay && phase == "已收盘" && live {
+		// The last quote and the closing pools are independent observations.
+		if pools := sentimentSummary(day); len(pools["missing"].([]string)) < 4 {
+			result["emotion"] = pools
+			result["estimated"] = false
+		}
+	}
 	if !replay && (!live || phase == "已收盘") {
 		status, _ := closing(day)
 		result["closeStatus"] = status
@@ -514,9 +537,10 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 		for _, q := range f.rows {
 			prices[q.Code] = q
 		}
-		mood := maps.Clone(f.sent)
+		sent := result["emotion"].(obj)
+		mood := maps.Clone(sent)
 		for _, k := range []string{"zt", "zb", "dt", "yzt"} {
-			group, ok := f.sent[k].([]obj)
+			group, ok := sent[k].([]obj)
 			if !ok {
 				continue
 			}
@@ -525,14 +549,18 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 				x := maps.Clone(r)
 				if q, found := prices[str(r["code"])]; found {
 					x["close"] = q.Close
-					x["amount"] = q.Amount
+					if q.Amount > 0 {
+						x["amount"] = q.Amount
+					} else {
+						delete(x, "amount")
+					}
 				}
 				rows = append(rows, x)
 			}
 			mood[k] = rows
 		}
 		result["emotion"] = mood
-		result["structure"] = sentimentDetails(f.sent, live || replay)
+		result["structure"] = sentimentDetails(sent, result["estimated"] == true)
 		trimmed := make([]obj, 0, len(index))
 		for _, x := range index {
 			item := obj{}
@@ -555,12 +583,23 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 		result["start"], result["end"], result["at"], result["limitCoverage"] = f.start, f.end, f.at, f.limitCoverage
 		result["feed"] = feedStatus()
 		result["publishedMs"] = f.published
-		result["current"] = day == today() && freshTime(day, f.start, now()) && result["feed"].(obj)["stale"] != true && result["feed"].(obj)["at"] == f.at
+		result["current"] = day == today() && freshTime(day, f.start, now()) && (result["feed"].(obj)["sampleAt"] == f.at && result["feed"].(obj)["sampleReceived"] == true || result["feed"].(obj)["stale"] != true && result["feed"].(obj)["at"] == f.at)
 	}
 	return result, nil
 }
 
 // Explicit cutoffs are always historical, including an earlier point today.
 func currentFeed(dates []string, day string, p url.Values) bool {
-	return !p.Has("until") && day == today() && day == dates[0] && (p.Get("asof") != "" || session(dates)["preferLive"] == true)
+	if p.Has("until") || day != today() || day != dates[0] {
+		return false
+	}
+	if p.Get("asof") != "" || cutoff(day, now()) < "15:00" {
+		return true
+	}
+	// At close retain the timestamped quote until daily observations arrive.
+	if f, e := frameAt(""); e == nil && f.date == day {
+		t, _, _ := observedDaily(day)
+		return len(t.Items) == 0
+	}
+	return false
 }

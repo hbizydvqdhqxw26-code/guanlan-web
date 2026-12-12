@@ -110,7 +110,9 @@ func (f *frame) changes(c string, r obj) {
 		r["deltaRelative"] = round((a.pct-b.pct)-(f.sample.median-f.base.median), 3)
 	}
 	r["deltaSeconds"] = a.sec - b.sec
-	r["deltaAmount"] = round(a.amount-b.amount, 2)
+	if a.amount > 0 && b.amount > 0 {
+		r["deltaAmount"] = round(a.amount-b.amount, 2)
+	}
 	if a.limitKnown && b.limitKnown && a.up != b.up {
 		r["previousAtLimit"], r["nowAtLimit"] = b.up, a.up
 	}
@@ -118,14 +120,17 @@ func (f *frame) changes(c string, r obj) {
 func groupSample(s *sample, set map[string]bool) obj {
 	var change []float64
 	var amt, big float64
-	var up, down, zt, known, traded int
+	var up, down, zt, known, traded, amounts int
 	for c := range set {
 		x, ok := s.rows[c]
 		if !ok {
 			continue
 		}
 		traded++
-		amt += x.amount
+		if x.amount > 0 {
+			amt += x.amount
+			amounts++
+		}
 		big = max(big, x.amount)
 		if x.noPct {
 			continue
@@ -146,8 +151,11 @@ func groupSample(s *sample, set map[string]bool) obj {
 	n := len(change)
 	r := obj{"count": n, "expected": len(set), "bandCount": known, "upCount": up, "downCount": down}
 	if traded > 0 {
-		r["amount"], r["traded"] = round(amt, 2), traded
-		if amt > 0 {
+		r["traded"], r["amountCount"] = traded, amounts
+		if amounts > 0 {
+			r["amount"] = round(amt, 2)
+		}
+		if amt > 0 && amounts == traded {
 			r["top1Share"] = round(big*100/amt, 2)
 		}
 	}
@@ -220,7 +228,9 @@ func aggregateBoards(f *frame, anchor, group string) ([]obj, error) {
 		}
 		q["deltaPct"] = round(num(q["changePct"])-num(old["changePct"]), 3)
 		q["deltaRelative"] = round(num(q["relative"])-num(old["relative"]), 3)
-		q["deltaAmount"] = round(num(q["amount"])-num(old["amount"]), 2)
+		if q["amount"] != nil && old["amount"] != nil && q["amountCount"] == q["traded"] && old["amountCount"] == old["traded"] {
+			q["deltaAmount"] = round(num(q["amount"])-num(old["amount"]), 2)
+		}
 	}
 	rankRows(rows)
 	// A rank delta also depends on the peers used in both rankings.

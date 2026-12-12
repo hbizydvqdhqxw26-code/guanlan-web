@@ -49,6 +49,12 @@ func stock(dates []string, day, code string, p url.Values) (obj, error) {
 			b["amp"] = round(100*(r.High-r.Low)/prev, 3)
 			b["openPct"] = round(100*(r.Open/prev-1), 3)
 		}
+		if i == 0 && period == "D" && b["prev"] != nil {
+			if cat, e := catalog(); e == nil && cat.Names[c.code].Listed == b["date"] {
+				b["referenceKind"], b["referencePrice"] = "listingDay", b["prev"]
+				delete(b, "prev")
+			}
+		}
 		bars[i] = b
 	}
 	if err := deskLines(s, bars); err != nil {

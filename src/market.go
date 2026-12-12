@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"slices"
@@ -21,7 +22,7 @@ type quote struct {
 	Open, High, Low, Close, Prev, Pct, Vol, Amount, VWAP float64
 	Level, Bin                                           int
 	Yesterday                                            bool
-	Turn, Ratio, Cap, PE, PB                             *float64
+	Turn, Ratio, Cap, TotalCap, PE, PB                   *float64
 }
 type dayData struct {
 	Rows    []quote
@@ -43,6 +44,12 @@ func (q *quote) basis(u *universe, raw any, rt bool) {
 	}
 }
 func (q quote) describeReference(r obj) {
+	if q.Amount <= 0 {
+		delete(r, "amount")
+	}
+	if q.Vol <= 0 {
+		delete(r, "vol")
+	}
 	if q.NoPct {
 		delete(r, "prev")
 		delete(r, "preClose")
@@ -68,7 +75,7 @@ func (q quote) describeReference(r obj) {
 	}
 }
 func (q quote) view() obj {
-	v := obj{"ret5": q.Ret5, "vol5": q.Vol5, "code": q.Code, "name": q.Name, "industry": q.Industry, "market": q.Venue, "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "pct": q.Pct, "prev": q.Prev, "amount": q.Amount, "vol": q.Vol, "level": q.Level, "pool": q.Pool, "turn": q.Turn, "cap": q.Cap, "ratio": q.Ratio, "pe": q.PE, "pb": q.PB, "reason": q.Reason, "yesterday": q.Yesterday}
+	v := obj{"ret5": q.Ret5, "vol5": q.Vol5, "code": q.Code, "name": q.Name, "industry": q.Industry, "market": q.Venue, "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "pct": q.Pct, "prev": q.Prev, "amount": q.Amount, "vol": q.Vol, "level": q.Level, "pool": q.Pool, "turn": q.Turn, "cap": q.Cap, "float_mv": q.Cap, "total_mv": q.TotalCap, "ratio": q.Ratio, "pe": q.PE, "pb": q.PB, "reason": q.Reason, "yesterday": q.Yesterday}
 	q.describeReference(v)
 	if q.Vol > 0 {
 		v["volumeShares"] = math.Round(q.Vol * 100)
@@ -91,7 +98,7 @@ func opt(v any, scale float64) *float64 {
 	return &n
 }
 func summarize(rows []quote) obj {
-	var up, down, above, valid int
+	var up, down, above, valid, amountCount int
 	var amount, mean float64
 	counts := make([]int, 11)
 	change := make([]float64, 0, len(rows))
@@ -102,7 +109,10 @@ func summarize(rows []quote) obj {
 				above++
 			}
 		}
-		amount += q.Amount
+		if q.Amount > 0 {
+			amount += q.Amount
+			amountCount++
+		}
 		if q.NoPct {
 			continue
 		}
@@ -117,6 +127,10 @@ func summarize(rows []quote) obj {
 	}
 	n := len(change)
 	v := obj{"traded": len(rows), "up": up, "down": down, "flat": n - up - down, "total": n, "amount": math.Round(amount), "above": above, "valid": valid, "bins": msBreadthBins(counts)}
+	v["amountCount"] = amountCount
+	if amountCount == 0 {
+		delete(v, "amount")
+	}
 	if n > 0 {
 		sort.Float64s(change)
 		v["median"] = round((change[(n-1)/2]+change[n/2])/2, 2)
@@ -128,6 +142,31 @@ func summarize(rows []quote) obj {
 	}
 	if down > 0 {
 		v["ratio"] = round(float64(up)/float64(down), 2)
+	}
+	return v
+}
+
+// Only compare like samples. The observation itself keeps every usable field.
+func priceCoverage(m obj) bool {
+	if m["sampleOnly"] != true {
+		return true
+	}
+	c, ok := m["coverage"].(coverage)
+	return ok && c.Expected > 0 && c.State != "pending" && len(c.WaitingVenues) == 0 && int(numeric(m["traded"]))+c.NoTrade == c.Expected
+}
+func comparisonFields(m obj) obj {
+	v := maps.Clone(m)
+	full := priceCoverage(m)
+	if !full || m["traded"] != nil && numeric(m["total"]) != numeric(m["traded"]) {
+		for _, k := range []string{"median", "mean", "red", "up", "down", "flat", "ratio", "bins"} {
+			delete(v, k)
+		}
+	}
+	if !full || m["amountCount"] != nil && numeric(m["amountCount"]) != numeric(m["traded"]) {
+		delete(v, "amount")
+	}
+	if !full || m["valid"] != nil && numeric(m["valid"]) != numeric(m["traded"]) {
+		delete(v, "abovePct")
 	}
 	return v
 }
@@ -187,7 +226,7 @@ func dayFor(day string) (*dayData, error) {
 		var p poolSet
 		var err, metaErr, basicErr error
 		parallel(func() {
-			daily, cv, err = checkedDaily(day)
+			daily, cv, err = observedDaily(day)
 			if err == nil {
 				u, err = identities(day)
 			}
@@ -212,12 +251,6 @@ func dayFor(day string) (*dayData, error) {
 			if _, ok := d.ByCode[c]; ok || len(c) != 9 || str(r[1]) != day {
 				return nil, fmt.Errorf("日线日期或代码异常 %s", c)
 			}
-			if num(r[8]) <= 0 || num(r[5]) <= 0 {
-				continue
-			}
-			if r[9] == nil {
-				return nil, fmt.Errorf("日线缺成交额 %s", c)
-			}
 			s := names.Names[c]
 			if s.Market == "" {
 				switch {
@@ -239,7 +272,7 @@ func dayFor(day string) (*dayData, error) {
 			}
 			q := quote{Code: c, Name: s.Name, Industry: s.Industry, Venue: s.Market, Spell: s.Spell, Open: num(r[2]), High: num(r[3]), Low: num(r[4]), Close: num(r[5]), Vol: num(r[8]), Amount: num(r[9]) * 1000}
 			q.basis(u, r[6], false)
-			if !q.NoPct && numberPresent(r[7]) {
+			if !q.NoPct && numberPresent(r[7]) && math.Abs(num(r[7])-q.Pct) < 0.0001 {
 				q.Pct = num(r[7])
 			}
 			q.VWAP, _ = CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
@@ -253,7 +286,12 @@ func dayFor(day string) (*dayData, error) {
 				q.Ratio = opt(r[3], 1)
 				q.PE = opt(r[4], 1)
 				q.PB = opt(r[5], 1)
-				q.Cap = opt(r[7], 1e4)
+				if num(r[6]) > 0 {
+					q.TotalCap = opt(r[6], 1e4)
+				}
+				if num(r[7]) > 0 {
+					q.Cap = opt(r[7], 1e4)
+				}
 			}
 		}
 		for k, list := range p.Rows {
@@ -283,6 +321,7 @@ func dayFor(day string) (*dayData, error) {
 		d.Summary["catalog"] = names.AsOf
 		d.Summary["missingPools"] = p.Missing
 		d.Summary["coverage"] = cv
+		d.Summary["sampleOnly"] = cv.err() != nil
 		d.Summary["basicCount"] = len(basic.Items)
 		d.Summary["dailyBasic"] = basicCoverage(day, d.ByCode, basic, basicErr)
 
@@ -318,7 +357,9 @@ func byField(x quote, k string) float64 {
 	case "close":
 		return x.Close
 	case "amount":
-		return x.Amount / 1e8
+		if x.Amount > 0 {
+			return x.Amount / 1e8
+		}
 	case "level":
 		return float64(x.Level)
 	case "turn":
@@ -404,8 +445,7 @@ func screen(day string, p url.Values) (obj, error) {
 	}
 	for _, x := range d.Rows {
 		if t, ok := trend[x.Code]; ok {
-			x.Vol5 = &t.Vol
-			x.Ret5 = &t.Return
+			x.Vol5, x.Ret5 = t.Vol, t.Return
 		}
 		if q != "" && !strings.Contains(strings.ToUpper(x.Name+" "+x.Code+" "+x.Spell), q) {
 			continue
@@ -437,7 +477,7 @@ func screen(day string, p url.Values) (obj, error) {
 		if p.Get("above") == "1" && (x.VWAP == 0 || x.Close <= x.VWAP) {
 			continue
 		}
-		if s := p.Get("bin"); s != "" && s != msBreadthBinDefs[x.Bin].key {
+		if s := p.Get("bin"); s != "" && (x.NoPct || s != msBreadthBinDefs[x.Bin].key) {
 			continue
 		}
 		ok := true
@@ -511,6 +551,9 @@ func history(days []string, code, industry string) (obj, error) {
 					}
 				}
 				r["sentimentSource"] = s["source"]
+				if r["sampleOnly"] == true {
+					return r, fmt.Errorf("日线为局部样本，不固定历史统计")
+				}
 				if len(d.Pools.Missing) > 0 {
 					return r, fmt.Errorf("部分涨跌停池缺失")
 				}
@@ -519,7 +562,7 @@ func history(days []string, code, industry string) (obj, error) {
 			var r obj
 			var e error
 			if code == "" && industry == "" {
-				r, e = memo("snapshot"+day, 30*time.Minute, func() (obj, error) { return cached("breadth-v1"+day, ttl(day), build) })
+				r, e = memo("snapshot"+day, postTTL(day, 30*time.Minute), func() (obj, error) { return cached("breadth-v1"+day, postTTL(day, ttl(day)), build) })
 			} else {
 				r, e = build()
 			}
@@ -534,9 +577,10 @@ func history(days []string, code, industry string) (obj, error) {
 	}
 	result := obj{"date": days[0], "rows": out}
 	if len(out) > 1 && out[0]["error"] == nil && out[1]["error"] == nil {
+		a0, a1 := comparisonFields(out[0]), comparisonFields(out[1])
 		diff := obj{}
 		for _, k := range []string{"up", "down", "flat", "median", "ztCount", "zbCount", "dtCount", "height", "seal"} {
-			if out[0][k] != nil && out[1][k] != nil {
+			if a0[k] != nil && a1[k] != nil {
 				a, _ := strconv.ParseFloat(fmt.Sprint(out[0][k]), 64)
 				b, _ := strconv.ParseFloat(fmt.Sprint(out[1][k]), 64)
 				diff[k] = round(a-b, 2)

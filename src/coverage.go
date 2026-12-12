@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"math"
 	"slices"
@@ -72,9 +73,10 @@ func identities(day string) (*universe, error) {
 			return nil, fmt.Errorf("无可核对的上市身份")
 		}
 		// A price-band file also contains B shares. Never union it into the directory.
-		bands, e := priceBands(day)
-		if e != nil {
-			return nil, e
+		// Band and reference data enrich prices; the listing interval defines membership.
+		bands, bandErr := priceBands(day)
+		if bandErr != nil {
+			bands = table{}
 		}
 		known := map[string]bool{}
 		for _, r := range bands.Items {
@@ -94,10 +96,10 @@ func identities(day string) (*universe, error) {
 				break
 			}
 		}
-		if unmapped {
+		if unmapped && bandErr == nil {
 			aliases, e := ts("bse_mapping", params{}, "o_code,n_code", 24*time.Hour)
 			if e != nil || len(aliases.Items) >= 1000 {
-				return nil, fmt.Errorf("北交所代码对照不可核实")
+				aliases = table{}
 			}
 			for _, r := range aliases.Items {
 				old, newCode := str(r[0]), str(r[1])
@@ -201,7 +203,10 @@ func numberPresent(a any) bool {
 	return ok && finite(x)
 }
 func validBar(o, h, l, c, vol, amount any) bool {
-	for _, x := range []any{o, h, l, c, vol, amount} {
+	return validOHLC(o, h, l, c) && numberPresent(vol) && num(vol) > 0 && numberPresent(amount) && num(amount) > 0
+}
+func validOHLC(o, h, l, c any) bool {
+	for _, x := range []any{o, h, l, c} {
 		if !numberPresent(x) || num(x) <= 0 {
 			return false
 		}
@@ -230,8 +235,15 @@ func (u *universe) check(t table, phase string, at time.Time) coverage {
 	return u.checkAgainst(t, phase, at, nil)
 }
 func (u *universe) checkAgainst(t table, phase string, at time.Time, prior *frame) coverage {
+	return u.inspect(t, phase, at, prior, nil)
+}
+
+// Coverage describes the whole response. Keep usable observations even when
+// another symbol or an optional measurement prevents full coverage.
+func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, usable *table) coverage {
 	v := coverage{Listed: len(u.listed), Suspended: len(u.suspended), Expected: len(u.listed) - len(u.suspended), State: "partial"}
 	seen := make(map[string]bool, len(t.Items))
+	duplicates := map[string]bool{}
 	issue := func(c string) {
 		if v.Example == "" || c < v.Example {
 			v.Example = c
@@ -256,6 +268,7 @@ func (u *universe) checkAgainst(t table, phase string, at time.Time, prior *fram
 			continue
 		}
 		if seen[c] {
+			duplicates[c] = true
 			v.Duplicate++
 			issue(c)
 			continue
@@ -272,6 +285,11 @@ func (u *universe) checkAgainst(t table, phase string, at time.Time, prior *fram
 		if rt {
 			o, h, l, close, ref = r[4], r[5], r[6], r[7], r[3]
 			book = activeBook(r[11], r[12], r[13], r[14])
+		}
+		if rt && prior != nil && str(r[2]) < prior.depth[c].Time {
+			v.BadTime++
+			issue(c)
+			continue
 		}
 		if book {
 			v.Quoted++
@@ -302,6 +320,9 @@ func (u *universe) checkAgainst(t table, phase string, at time.Time, prior *fram
 				continue
 			}
 			if rt && book {
+				if usable != nil {
+					usable.Items = append(usable.Items, r)
+				}
 				v.NoTrade++
 				quotedOnly[c[7:]] = true
 			} else if !rt && prior != nil && prior.closingNoTrade(c) {
@@ -311,6 +332,11 @@ func (u *universe) checkAgainst(t table, phase string, at time.Time, prior *fram
 				issue(c)
 			}
 			continue
+		}
+		// A null measurement is not evidence of zero trading. Reject explicit
+		// zero placeholders above, and never carry a malformed price into a bar.
+		if usable != nil && validOHLC(o, h, l, close) && (num(r[8]) > 0 || num(r[9]) > 0 || r[8] == nil && r[9] == nil) {
+			usable.Items = append(usable.Items, r)
 		}
 		if !validBar(o, h, l, close, r[8], r[9]) {
 			v.Invalid++
@@ -348,6 +374,9 @@ func (u *universe) checkAgainst(t table, phase string, at time.Time, prior *fram
 				issue(r.Code)
 			}
 		}
+	}
+	if usable != nil && len(duplicates) > 0 {
+		usable.Items = slices.DeleteFunc(usable.Items, func(r []any) bool { return duplicates[str(r[0])] })
 	}
 	for venue := range quotedOnly {
 		if !traded[venue] {
@@ -410,7 +439,7 @@ func idlePrice(o, h, l, c any, basis float64) bool {
 	}
 	return true
 }
-func checkedDaily(day string) (table, coverage, error) {
+func observedDaily(day string) (table, coverage, error) {
 	u, e := identities(day)
 	if e != nil {
 		return table{}, coverage{State: "unknown"}, e
@@ -420,12 +449,12 @@ func checkedDaily(day string) (table, coverage, error) {
 		return table{}, coverage{State: "unknown", Listed: len(u.listed), Expected: len(u.listed) - len(u.suspended), Suspended: len(u.suspended)}, e
 	}
 	prior, _ := latest()
-	v := u.checkAgainst(t, "", time.Time{}, prior)
-	if e = v.err(); e != nil {
-		return table{}, v, e
+	data := table{Fields: t.Fields}
+	v := u.inspect(t, "", time.Time{}, prior, &data)
+	if len(data.Items) == 0 && v.err() != nil {
+		return data, v, v.err()
 	}
-
-	return t, v, nil
+	return data, v, nil
 }
 
 func stockST(day string) (map[string]bool, error) {
@@ -446,27 +475,59 @@ func stockST(day string) (map[string]bool, error) {
 	})
 }
 
-type equity struct{ total, floating, upper, lower float64 }
+// Metadata is keyed by security and trading day. A duplicate makes that
+// identity ambiguous, without revoking other securities' valid fields.
+func uniqueDayRows(t table, day string, width int) table {
+	count := map[string]int{}
+	for _, r := range t.Items {
+		if len(r) == width && r[1] == day && aShare(str(r[0])) {
+			count[str(r[0])]++
+		}
+	}
+	rows := make([][]any, 0, len(count))
+	for _, r := range t.Items {
+		if len(r) == width && r[1] == day && count[str(r[0])] == 1 {
+			rows = append(rows, r)
+		}
+	}
+	t.Items = rows
+	return t
+}
 
-func premarket(day string) (map[string]equity, error) {
-	return memo("pre:"+day, time.Hour, func() (map[string]equity, error) {
+type equity struct{ total, floating, upper, lower float64 }
+type equityData struct {
+	rows   map[string]equity
+	digest [32]byte
+}
+
+func readEquity(day string, t table) equityData {
+	t = uniqueDayRows(t, day, 7)
+	m := map[string]equity{}
+	// Hash only consumed fields, once per metadata read. Ignore provider order.
+	fields := make(map[string][4]float64, len(t.Items))
+	for _, r := range t.Items {
+		c := str(r[0])
+		x := equity{upper: num(r[5]), lower: num(r[6])}
+		if numberPresent(r[2]) && num(r[2]) > 0 {
+			x.total = math.Round(num(r[2]) * 10000)
+		}
+		if numberPresent(r[3]) && num(r[3]) > 0 {
+			x.floating = math.Round(num(r[3]) * 10000)
+		}
+		if x.total > 0 && x.floating > x.total {
+			x.total, x.floating = 0, 0
+		}
+		m[c] = x
+		fields[c] = [4]float64{x.total, x.floating, x.upper, x.lower}
+	}
+	return equityData{m, sha256.Sum256(toJSON(fields))}
+}
+func premarket(day string) (equityData, error) {
+	return memo("pre:"+day, time.Hour, func() (equityData, error) {
 		t, e := ts("stk_premarket", params{"trade_date": day}, "ts_code,trade_date,total_share,float_share,pre_close,up_limit,down_limit", ttl(day))
 		if e != nil {
-			return nil, e
+			return equityData{}, e
 		}
-		m := map[string]equity{}
-		for _, r := range t.Items {
-			c := str(r[0])
-			if _, exists := m[c]; r[1] != day || !aShare(c) || exists {
-				return nil, fmt.Errorf("盘前股本身份异常 %s", c)
-			}
-			x := equity{upper: num(r[5]), lower: num(r[6])}
-			if num(r[2]) >= num(r[3]) && num(r[3]) > 0 {
-				x.total = math.Round(num(r[2]) * 10000)
-				x.floating = math.Round(num(r[3]) * 10000)
-			}
-			m[c] = x
-		}
-		return m, nil
+		return readEquity(day, t), nil
 	})
 }

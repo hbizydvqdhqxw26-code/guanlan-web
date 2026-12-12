@@ -58,7 +58,7 @@ func limitList(day string) (map[string][]poolRow, error) {
 	})
 }
 func dailyData(day string) (table, error) {
-	t, _, e := checkedDaily(day)
+	t, _, e := observedDaily(day)
 	return t, e
 }
 func pools(day string) poolSet {

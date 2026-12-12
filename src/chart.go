@@ -99,6 +99,12 @@ func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, er
 	return c, nil
 }
 func (c chartWindow) minute() bool { return len(c.period) < 3 }
+func positiveField(v any) float64 {
+	if n := missingNumber(v); finite(n) && n > 0 {
+		return n
+	}
+	return math.NaN()
+}
 func missingNumber(v any) float64 {
 	if x, ok := v.(float64); ok {
 		return x
@@ -118,13 +124,13 @@ func scaleBar(b *studies.BarInput, ratio float64) {
 	b.High = b.RawHigh * ratio
 	b.HasAvgPrice = true
 	b.AvgPrice = math.NaN()
-	if b.Amount > 0 && b.Volume > 0 {
-		b.AvgPrice = b.Amount / (100 * b.Volume) * ratio
+	if avg, ok := CalcDailyVWAP(b.Amount, b.Volume, b.RawLow, b.RawHigh); ok {
+		b.AvgPrice = avg * ratio
 	}
 }
 func chartTable(api string, p params, fields, anchor string) (table, error) {
-	return memo("chart-table:"+api+string(toJSON(p))+fields, 20*time.Minute, func() (table, error) {
-		return ts(api, p, fields, ttl(anchor))
+	return memo("chart-table:"+api+string(toJSON(p))+fields, postTTL(anchor, 20*time.Minute), func() (table, error) {
+		return ts(api, p, fields, postTTL(anchor, ttl(anchor)))
 	})
 }
 
@@ -141,7 +147,7 @@ func (c chartWindow) daily() (chartSeries, error) {
 	var dynamicFeed string
 	var intradayErr error
 	var raw, adj, basic table
-	var e, ae, be error
+	var e, ae error
 	parallel(func() {
 		if c.day != end {
 			dynamic, dynamicFeed, intradayErr = c.developingBar()
@@ -154,10 +160,10 @@ func (c chartWindow) daily() (chartSeries, error) {
 		}
 	}, func() {
 		if !c.index {
-			basic, be = chartTable("daily_basic", p, "ts_code,trade_date,turnover_rate", end)
+			basic, _ = chartTable("daily_basic", p, "ts_code,trade_date,turnover_rate", end)
 		}
 	})
-	if e != nil {
+	if e != nil && !(dynamicFeed != "" && strings.Contains(e.Error(), "暂无记录")) {
 		return out, e
 	}
 	if ae != nil && c.adjust != "none" {
@@ -176,10 +182,12 @@ func (c chartWindow) daily() (chartSeries, error) {
 	}
 	rows := slices.Clone(raw.Items)
 	slices.SortFunc(rows, func(a, b []any) int { return cmp.Compare(str(a[1]), str(b[1])) })
-	if len(rows) == 0 {
+	last := ""
+	if len(rows) > 0 {
+		last = str(rows[len(rows)-1][1])
+	} else if dynamicFeed == "" {
 		return out, fmt.Errorf("没有日线")
 	}
-	last := str(rows[len(rows)-1][1])
 	if c.day != end {
 		if intradayErr != nil {
 			out.note += "未合成当日柱：" + intradayErr.Error() + "。"
@@ -209,13 +217,14 @@ func (c chartWindow) daily() (chartSeries, error) {
 			return out, fmt.Errorf("日线标的、日期或顺序异常")
 		}
 		prev = d
-		if r[8] == nil {
-			return out, fmt.Errorf("%s 缺成交量，不能据此判为停牌", d)
-		}
-		if num(r[8]) <= 0 {
+		if r[8] == 0.0 && num(r[9]) == 0 {
 			continue
 		}
-		b := studies.BarInput{Date: iso(d), RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), PrevClose: missingNumber(r[6]), Volume: num(r[8]), Amount: missingNumber(r[9]) * 1000, Turnover: math.NaN()}
+		b := studies.BarInput{Date: iso(d), RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), PrevClose: missingNumber(r[6]), Volume: positiveField(r[8]), Amount: positiveField(r[9]) * 1000, Turnover: math.NaN()}
+		if !c.index && !(b.PrevClose > 0) {
+			b.PrevClose = math.NaN()
+			b.UnverifiedPrevClose = true
+		}
 		if !validCandle(b) {
 			return out, fmt.Errorf("%s 无效价格", d)
 		}
@@ -254,7 +263,15 @@ func (c chartWindow) daily() (chartSeries, error) {
 		}
 		out.bars = append(out.bars, dynamic)
 		out.source += " + " + dynamicFeed
-		out.note += "当日柱未定稿，未用盘后换手。"
+		if dynamic.UnverifiedPrevClose {
+			out.note += "缺交易参考价，涨跌幅留空。"
+		}
+		if !c.index && math.IsNaN(dynamic.Volume) {
+			out.note += "缺成交量，量指标留空。"
+		}
+		if math.IsNaN(dynamic.Amount) {
+			out.note += "缺成交额，成交均价留空。"
+		}
 	}
 	if len(out.bars) == 0 {
 		return out, fmt.Errorf("窗口无成交")
@@ -264,7 +281,7 @@ func (c chartWindow) daily() (chartSeries, error) {
 		out.note += "末笔成交日 " + iso(last) + "，观察日缺行情或停牌。"
 	}
 
-	if !c.index && (be != nil || missing > 0) {
+	if !c.index && missing > 0 {
 		out.note += fmt.Sprintf("%d 根缺换手，依赖项留空。", missing)
 	}
 	if c.period != "101" {
@@ -281,6 +298,8 @@ func aggregateChart(input []studies.BarInput, period string) []studies.BarInput 
 	for _, b := range input {
 		key := periodKey(b.Date, period)
 		if key != last {
+			// 周月涨跌取上一周期收盘，与首个交易日的参考价无关。
+			b.UnverifiedPrevClose = false
 			b.Turnover = math.NaN()
 			b.HasAvgPrice = true
 			b.AvgPrice = math.NaN()
@@ -358,10 +377,10 @@ func (c chartWindow) minutes() (chartSeries, error) {
 		if !closedSlot(d, step) {
 			continue
 		}
-		if num(r[6]) <= 0 || min(num(r[2]), num(r[3]), num(r[4]), num(r[5])) <= 0 {
+		if (r[6] == 0.0 && num(r[7]) == 0) || min(num(r[2]), num(r[3]), num(r[4]), num(r[5])) <= 0 {
 			continue
 		}
-		b := studies.BarInput{Date: d, RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), Volume: num(r[6]) / 100, Amount: missingNumber(r[7]), PrevClose: prev, Turnover: math.NaN()}
+		b := studies.BarInput{Date: d, RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), Volume: positiveField(r[6]) / 100, Amount: positiveField(r[7]), PrevClose: prev, Turnover: math.NaN()}
 		if !validCandle(b) {
 			return out, fmt.Errorf("分钟价格越界 %s", d)
 		}
@@ -394,7 +413,7 @@ func (c chartWindow) series() (chartSeries, error) {
 	if c.live {
 		age = 30 * time.Second
 	}
-	return memo(key, age, func() (chartSeries, error) {
+	return memo(key, postTTL(c.day, age), func() (chartSeries, error) {
 		var data chartSeries
 		var e error
 		if c.minute() {
@@ -477,6 +496,12 @@ func chartQuery(dates []string, day, code string, p url.Values) (obj, error) {
 			b["pct"] = round(100*(r.Close/prev-1), 3)
 			b["openPct"] = round(100*(r.Open/prev-1), 3)
 			b["amp"] = round(100*(r.High-r.Low)/prev, 3)
+		}
+		if c.period == "101" && i == 0 && !c.index && prev > 0 {
+			if cat, err := catalog(); err == nil && cat.Names[c.code].Listed == strings.ReplaceAll(r.Date, "-", "") {
+				delete(b, "preClose")
+				b["referenceKind"], b["referencePrice"] = "listingDay", prev
+			}
 		}
 		bars = append(bars, b)
 	}

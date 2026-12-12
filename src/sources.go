@@ -110,17 +110,13 @@ func cutoff(day string, at time.Time) string {
 	return min("15:00", hm)
 }
 
-// A verified daily cross-section can stand alone while optional feeds settle.
+// The exchange clock and the availability of each dataset are independent.
 func session(dates []string) obj {
 	t := now()
 	day := dates[0]
 	phase := sessionPhase(t, day, openDay(today()))
 	closeDay := day
-	snapshot := day == today()
-	if phase == "已收盘" {
-		_, _, e := checkedDaily(day)
-		snapshot = e != nil
-	}
+	snapshot := day == today() && phase != "已收盘"
 	if snapshot {
 		closeDay = previousDay(dates, day)
 	}

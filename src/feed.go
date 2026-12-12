@@ -24,6 +24,7 @@ type quoteFeed struct {
 	mu      sync.RWMutex
 	trial   int // Optional bounded comparison on an isolated acceptance run.
 	frames  []*frame
+	partial *frame // Latest usable subset. Never advances the market version or comparison window.
 	window  []*sample
 	tape    []obj
 	state   obj
@@ -87,8 +88,17 @@ func (q *quoteFeed) read(stamp string) (*frame, error) {
 	}
 	return nil, fmt.Errorf("尚无本时段实时快照，请查看交易日截面")
 }
-func latest() (*frame, error)              { return stream.read("") }
-func frameAt(stamp string) (*frame, error) { return stream.read(stamp) }
+func latest() (*frame, error) { return stream.read("") }
+func frameAt(stamp string) (*frame, error) {
+	stream.mu.RLock()
+	f := stream.partial
+	match := f != nil && (stamp == f.at || stamp == "" && f.date == stream.state["date"])
+	stream.mu.RUnlock()
+	if match {
+		return f, nil
+	}
+	return stream.read(stamp)
+}
 func (q *quoteFeed) status() (obj, <-chan struct{}) {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
@@ -99,6 +109,11 @@ func (q *quoteFeed) statusLocked() obj {
 	s["version"] = q.version
 	s["available"] = false
 	s["serverMs"] = time.Now().UnixMilli()
+	if f := q.partial; f != nil && f.date == s["date"] {
+		s["sampleAt"] = f.at
+		s["samplePublishedMs"] = f.published
+		s["sampleCount"] = len(f.rows)
+	}
 	if len(q.frames) > 0 && (s["date"] == nil || s["date"] == q.frames[0].date) {
 		f := q.frames[0]
 		s["at"], s["day"], s["end"], s["start"] = f.at, f.date, f.end, f.start
@@ -222,6 +237,18 @@ func (q *quoteFeed) finish(f *frame, err error, meta obj, elapsed time.Duration)
 			meta["duplicate"] = true
 		}
 	}
+	// Keep a labelled sample on a coverage failure, separate from the last
+	// complete result. No valid rows or a transport failure cannot replace it.
+	if err == nil {
+		q.partial = nil
+	} else if f != nil && f.coverage.err() != nil && f.stats != nil && len(f.rows) > 0 {
+		meta["sampleReceived"] = true
+		if q.partial == nil || q.partial.date != f.date || q.partial.digest != f.digest {
+			f.published = time.Now().UnixMilli()
+			f.sample = takeSample(f)
+			q.partial = f
+		}
+	}
 	// One outstanding fetch. Start-to-start interval adapts to measured network
 	// time. Repeated payloads and provider throttling back off independently.
 	floor := max(2*time.Second, elapsed+elapsed/3)
@@ -258,13 +285,14 @@ func (q *quoteFeed) finish(f *frame, err error, meta obj, elapsed time.Duration)
 }
 func fetchBatch(codes []string, read func(string, params, string) (table, error), suspended ...string) (table, error) {
 	var joined table
+	var missing error
 	for batch := range slices.Chunk(codes, 5800) {
 		v, e := read("rt_k", params{"ts_code": strings.Join(batch, ",")}, rtFields)
 		if e != nil {
-			return table{}, e
+			return joined, e
 		}
 		if strings.Join(v.Fields, ",") != rtFields || v.Has_more || len(v.Items) > len(batch) || len(v.Items) >= 6000 {
-			return table{}, fmt.Errorf("rt_k 返回 %d/%d 或字段、分页异常", len(v.Items), len(batch))
+			return joined, fmt.Errorf("rt_k 返回 %d/%d 或字段、分页异常", len(v.Items), len(batch))
 		}
 		want := map[string]bool{}
 		for _, c := range batch {
@@ -275,19 +303,24 @@ func fetchBatch(codes []string, read func(string, params, string) (table, error)
 		}
 		for _, r := range v.Items {
 			if len(r) != len(v.Fields) || !want[str(r[0])] {
-				return table{}, fmt.Errorf("rt_k 代码重复、越批或残行")
+				missing = fmt.Errorf("rt_k 代码重复、越批或残行")
+				if len(r) == len(v.Fields) && slices.Contains(batch, str(r[0])) {
+					joined.Items = append(joined.Items, r) // inspect excludes both duplicate rows
+				}
+				continue
 			}
+			joined.Items = append(joined.Items, r)
 			delete(want, str(r[0]))
 		}
 		for c := range want {
 			if !slices.Contains(suspended, c) {
-				return table{}, fmt.Errorf("rt_k 批次缺少应有代码 %s，返回 %d/%d", c, len(v.Items), len(batch))
+				missing = fmt.Errorf("rt_k 批次缺少应有代码 %s，返回 %d/%d", c, len(v.Items), len(batch))
+				break
 			}
 		}
-		joined.Items = append(joined.Items, v.Items...)
 	}
 	slices.SortFunc(joined.Items, func(a, b []any) int { return cmp.Compare(str(a[0]), str(b[0])) })
-	return joined, nil
+	return joined, missing
 }
 func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 	d, err := catalog()
@@ -299,7 +332,7 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 		return nil, err
 	}
 	codes := slices.Sorted(maps.Keys(u.listed))
-	var shares map[string]equity
+	var capital equityData
 	var stList map[string]bool
 	var capitalErr, stErr error
 	meta["requested"] = len(codes)
@@ -317,31 +350,34 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 			idx, idxErr = direct("rt_idx_k", params{"ts_code": idxCodes}, idxFields)
 			indexMs = time.Since(st).Milliseconds()
 		},
-		func() { shares, capitalErr = premarket(day) }, func() { stList, stErr = stockST(day) }, func() { bounds, bandErr = priceBands(day) }, func() { prior, errorPrior = limitList(prev) })
+		func() { capital, capitalErr = premarket(day) }, func() { stList, stErr = stockST(day) }, func() { bounds, bandErr = priceBands(day) }, func() { prior, errorPrior = limitList(prev) })
 	meta["stockMs"], meta["indexMs"] = stockMs, indexMs
-	if err != nil {
+	if err != nil && len(t.Items) == 0 {
 		return nil, err
 	}
 	st := now()
 	priorFrame, _ := latest()
-	cv := u.checkAgainst(t, phase, st, priorFrame)
+	usable := table{Fields: t.Fields}
+	cv := u.inspect(t, phase, st, priorFrame, &usable)
+	if err != nil && cv.err() == nil {
+		cv.State = "partial"
+		cv.Truncated = true
+	}
 	meta["attemptCoverage"] = cv
 	meta["staleCodes"] = cv.BadTime
-	if err := cv.err(); err != nil {
-		return nil, err
-	}
+	t = usable
 	f, e := parseFrame(u, t, st.Format("2006-01-02 15:04:05.000"))
 	if e != nil {
+		if cv.err() != nil {
+			return nil, cv.err()
+		}
 		return nil, e
-	}
-	if len(f.rows) != cv.Valid {
-		return nil, fmt.Errorf("有效报价与入选数量不符")
 	}
 	f.coverage = cv
 	f.total = cv.Listed
 	f.lagging = cv.BadTime
 	f.suspended = u.suspended
-	f.shares = shares
+	f.shares = capital.rows
 	f.limits = map[string][2]float64{}
 	f.st = stList
 	if stErr != nil {
@@ -378,7 +414,7 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 		if num(row[3]) > num(row[2]) && num(row[2]) > num(row[4]) && num(row[4]) > 0 {
 			f.limits[c] = [2]float64{num(row[3]), num(row[4])}
 		}
-		if x, ok := shares[c]; ok && x.total > 0 {
+		if x, ok := f.shares[c]; ok && x.upper > 0 && x.lower > 0 {
 			matched++
 			if x.upper != num(row[3]) || x.lower != num(row[4]) {
 				conflicts++
@@ -414,14 +450,16 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 		meta["priorError"] = errorPrior.Error()
 	}
 	f.enrich(prior["zt"], bounds)
-	f.digest = sha256.Sum256(toJSON([]any{t.Items, idx.Items, f.limitCoverage, len(prior["zt"]), shares != nil, stList != nil}))
+	// A corrected trading reference can change dependent statistics even
+	// when the raw tick has not changed.
+	f.digest = sha256.Sum256(toJSON([]any{t.Items, idx.Items, bounds.Items, f.limitCoverage, len(prior["zt"]), capital.digest, stList != nil}))
 	builds.Add(1)
 	meta["computeMs"] = time.Since(st).Milliseconds()
 	if tm, err := time.ParseInLocation(time.DateTime, iso(day)+" "+f.end, sh); err == nil {
 		meta["sourceAgeMs"] = st.Sub(tm).Milliseconds()
 		meta["spanSeconds"] = clockSec(f.end) - clockSec(f.start)
 	}
-	return f, nil
+	return f, cv.err()
 }
 func checkIndex(t table, day, phase string, at time.Time) error {
 	if strings.Join(t.Fields, ",") != idxFields || len(t.Items) != 5 || t.Has_more {
@@ -474,7 +512,14 @@ func (q *quoteFeed) step() time.Duration {
 	if old != nil && old.date == day {
 		end = old.end
 	}
-	if s["preferLive"] == true && due(phase, day, end, start) {
+	// Acquire the session-end observation even if the closing file is late.
+	// Once a closing print is available the clock no longer polls rt_k.
+	need := due(phase, day, end, start)
+	if need && phase == "已收盘" {
+		daily, _, _ := observedDaily(day)
+		need = len(daily.Items) == 0
+	}
+	if need {
 		f, e := loadQuotes(day, previousDay(days, day), phase, info)
 		if e == nil && phase != "盘中" && due(phase, day, f.end, start) {
 			e = fmt.Errorf("等待时段末快照，数据仅到 %s", f.end)
@@ -510,9 +555,18 @@ func (q *quoteFeed) run(ctx context.Context) {
 func feedReport(code string) obj {
 	stream.mu.RLock()
 	s := stream.statusLocked()
+	var f *frame
 	if len(stream.frames) > 0 && s["day"] != nil {
+		f = stream.frames[0]
+	}
+	if stream.partial != nil && s["sampleAt"] != nil && code != "" {
+		f = stream.partial
+		s["marketAt"] = s["at"]
+		s["at"], s["start"], s["end"], s["day"], s["coverage"], s["sampleOnly"] = f.at, f.start, f.end, f.date, f.coverage, true
+		s["publishedMs"] = f.published
+	}
+	if f != nil {
 		s["observed"] = slices.Clone(stream.tape)
-		f := stream.frames[0]
 		if f.base != nil {
 			s["compareFrom"] = f.base.clock
 		}
@@ -552,17 +606,26 @@ func (f *frame) dayBar(code string) obj {
 		}
 		bar := obj{"tsCode": code, "date": f.date, "asof": f.at, "tradeTime": f.depth[code].Time, "source": "rt_k", "period": "dayToDate", "final": false, "adjustment": "none", "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "preClose": q.Prev, "priceUnit": "CNY", "volumeShares": math.Round(q.Vol * 100), "amountYuan": q.Amount}
 		q.describeReference(bar)
+		if q.Vol <= 0 {
+			delete(bar, "volumeShares")
+		}
+		if q.Amount <= 0 {
+			delete(bar, "amountYuan")
+		}
 		if x, ok := f.shares[code]; ok {
 			if x.total > 0 {
 				bar["totalShares"] = x.total
+			}
+			if x.floating > 0 {
 				bar["floatShares"] = x.floating
+			}
+			if x.total > 0 || x.floating > 0 {
 				bar["shareSource"] = "stk_premarket"
 			}
-
 		}
 		if b, ok := f.limits[code]; ok {
 			bar["upLimit"], bar["downLimit"], bar["limitSource"] = b[0], b[1], "stk_limit"
-			if x, ok := f.shares[code]; ok {
+			if x, ok := f.shares[code]; ok && x.upper > 0 && x.lower > 0 {
 				bar["premarketBandsMatch"] = x.upper == b[0] && x.lower == b[1]
 			}
 		}

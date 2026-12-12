@@ -136,7 +136,7 @@ func query(route string, p url.Values) (any, error) {
 				key = "emotion"
 			}
 			r := maps.Clone(v[key].(obj))
-			for _, k := range []string{"live", "replay", "cutoff", "phase", "feed", "closeStatus", "postPending", "at", "start", "end", "requested"} {
+			for _, k := range []string{"live", "replay", "cutoff", "phase", "feed", "closeStatus", "sampleOnly", "at", "start", "end", "requested"} {
 				r[k] = v[k]
 			}
 			return r, nil
@@ -216,7 +216,7 @@ func query(route string, p url.Values) (any, error) {
 			if i, ok := d.ByCode[c]; ok {
 				rows = append(rows, d.Rows[i].view())
 			} else {
-				rows = append(rows, obj{"code": c, "name": "当日无成交"})
+				rows = append(rows, obj{"code": c, "name": "暂无当日行情"})
 			}
 		}
 		return obj{"date": day, "codes": codes, "rows": rows}, nil

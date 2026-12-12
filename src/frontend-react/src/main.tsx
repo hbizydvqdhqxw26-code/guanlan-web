@@ -58,9 +58,7 @@ function Workspace() {
           <>
             <b className="font-medium text-fg">
               {iso(s.date)} {s.live ? s.start + '–' + s.end : s.cutoff} ·{' '}
-              {s.postPending
-                ? '已收盘，盘后待齐'
-                : s.live && !s.current && s.phase==='盘中'
+              {s.live && !s.current && s.phase==='盘中'
                   ? '非当前报价'
                   : s.replay
                     ? '回放'
@@ -70,8 +68,11 @@ function Workspace() {
             </b>
             {snapshot.error && <span className="text-warn">更新失败 · 保留上次报价 {snapshot.error}</span>}
             <span>
+              {s.market.error ? <strong className="text-warn">当日日线未到　</strong> : s.sampleOnly && <strong className="text-warn">样本行情 · 非全市场　</strong>}
               {(s.market.traded ?? s.market.total).toLocaleString('zh-CN')} 家有效成交
+              {!!s.market.coverage?.expected && <span> / 应观察 {s.market.coverage.expected} 家</span>}
               {s.market.traded !== undefined && s.market.traded !== s.market.total && ' · 可算涨跌 ' + s.market.total}
+              {s.market.amountCount != null && s.market.traded != null && s.market.amountCount < s.market.traded && ' · 有成交额 ' + s.market.amountCount + ' 家'}
               {!!s.market.coverage?.noTrade && ' · 未成交 ' + s.market.coverage.noTrade}
               {!!s.market.coverage?.firstDayReferences && ' · 首日按参考价 ' + s.market.coverage.firstDayReferences + ' 家'}
             </span>
@@ -174,11 +175,13 @@ function App() {
         error('')
         if (
           calendar?.date === c.date &&
-          (calendar.preferLive !== c.preferLive || calendar.phase !== c.phase || JSON.stringify(calendar.closeStatus) !== JSON.stringify(c.closeStatus)) &&
+          (c.phase === '已收盘' || calendar.preferLive !== c.preferLive || calendar.phase !== c.phase || JSON.stringify(calendar.closeStatus) !== JSON.stringify(c.closeStatus)) &&
           !selected.until &&
           (!selected.date || selected.date === c.date)
         ) {
-          wakeActiveFeeds((key) => key.startsWith('web:observe:'))
+          wakeActiveFeeds((key) => key.startsWith('web:observe:') ||
+            (c.phase === '已收盘' && (key.startsWith('web:desk:') || key.startsWith('web:chart:') || key.startsWith('web:cycle:')) &&
+             !key.includes('"until":"') && !key.includes('"asof":"')))
         }
       } catch (e) {
         if (!disposed) error(String(e))

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"time"
 )
 
@@ -11,15 +10,7 @@ func basicData(day string) (table, error) {
 		if e != nil {
 			return table{}, e
 		}
-		seen := map[string]bool{}
-		for _, r := range t.Items {
-			c := str(r[0])
-			if r[1] != day || !aShare(c) || seen[c] {
-				return table{}, fmt.Errorf("每日指标身份或日期不符 %s", c)
-			}
-			seen[c] = true
-		}
-		return t, nil
+		return uniqueDayRows(t, day, 8), nil
 	})
 }
 func dataset(count, want int, e error) obj {
@@ -165,6 +156,9 @@ func closeDetails(day string, daily table, cv coverage, err error) obj {
 	return v
 }
 func closing(day string) (obj, bool) {
-	t, c, e := checkedDaily(day)
+	t, c, e := observedDaily(day)
+	if e == nil {
+		e = c.err()
+	}
 	return closeDetails(day, t, c, e), e == nil
 }

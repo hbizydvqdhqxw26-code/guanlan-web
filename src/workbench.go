@@ -53,6 +53,22 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 	// 15-minute replay slots. Do not build a whole-market frame to open one stock.
 	kind := p.Get("view")
 	code := full(strings.ToUpper(p.Get("code")))
+	if kind == "kline" && p.Get("board") == "" {
+		// Individual bars have their own cutoff. Never require a market-wide
+		// replay, a sector list, or today's cross-section for a single chart.
+		v, err := stock(dates, day, code, p)
+		if err != nil {
+			return nil, err
+		}
+		if p.Has("until") || v["live"] == true {
+			anchor = previousDay(dates, day)
+		}
+		v["anchor"], v["requested"] = anchor, now().Format(time.DateTime)
+		if v["live"] == true {
+			v["feed"] = feedStatus()
+		}
+		return v, nil
+	}
 	historicalMinute := kind == "minute" && !benchmarkCode(code) && !currentFeed(dates, day, p)
 	if kind == "chartSearch" || historicalMinute {
 		if p.Has("asof") {
@@ -122,11 +138,13 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			}
 			anchor = previousDay(dates, day)
 		}
+	} else if kind == "boards" || kind == "flow" || kind == "kline" || kind == "minute" {
+		f = &frame{date: day}
 	} else {
 		var d *dayData
 		d, err = dayFor(day)
 		if err == nil {
-			f = &frame{date: day, rows: d.Rows}
+			f = &frame{date: day, rows: d.Rows, stats: d.Summary}
 		}
 	}
 	if err != nil {
@@ -143,6 +161,10 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 	key := fmt.Sprint("desk|", day, "|", anchor, "|", until, "|", f.at, "|", p.Encode())
 	out, e := memo(key, postTTL(day, 5*time.Minute), func() (obj, error) {
 		out := obj{"date": day, "cutoff": until, "anchor": anchor, "requested": now().Format(time.DateTime)}
+		if cv, ok := f.stats["coverage"]; ok {
+			out["coverage"] = cv
+			out["sampleOnly"] = f.stats["sampleOnly"]
+		}
 		if f.sample != nil {
 			out["at"] = f.at
 			out["asOf"] = f.end
@@ -242,7 +264,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 					continue
 				}
 				seen[q.Code] = true
-				row := obj{"code": q.Code, "name": q.Name, "price": q.Close, "change_pct": q.Pct, "amount": q.Amount, "turnover_rate": q.Turn, "volume_ratio": q.Ratio, "total_mv": q.Cap, "pe": q.PE, "pb": q.PB, "limit_up": q.Pool == "zt"}
+				row := obj{"code": q.Code, "name": q.Name, "price": q.Close, "change_pct": q.Pct, "amount": q.Amount, "turnover_rate": q.Turn, "volume_ratio": q.Ratio, "total_mv": q.TotalCap, "float_mv": q.Cap, "pe": q.PE, "pb": q.PB, "limit_up": q.Pool == "zt"}
 				q.describeReference(row)
 				f.changes(q.Code, row)
 				if money := funds[q.Code]; money != nil {
@@ -332,31 +354,19 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			out["rows"], out["source"] = m["rows"], m["source"]
 			for _, q := range f.rows {
 				if q.Code == code {
-					out["prev"] = q.Prev
+					if q.Prev > 0 {
+						out["prev"] = q.Prev
+						q.describeReference(out)
+					}
 					break
 				}
 			}
 		case "kline":
-			if board != "" {
-				v, e := boardDaily(board, anchor)
-				if e != nil {
-					return nil, e
-				}
-				out["bars"], out["source"] = v, "dc_daily"
-			} else {
-				if !validCode.MatchString(code) {
-					return nil, fmt.Errorf("无效代码")
-				}
-				if f.at != "" && !p.Has("until") {
-					p.Set("asof", f.at)
-				}
-				v, e := stock(dates, day, code, p)
-				if e != nil {
-					return nil, e
-				}
-				out["bars"], out["source"], out["note"] = v["bars"], v["source"], v["note"]
-				out["unfinished"], out["at"], out["through"] = v["unfinished"], v["at"], v["through"]
+			v, e := boardDaily(board, anchor)
+			if e != nil {
+				return nil, e
 			}
+			out["bars"], out["source"] = v, "dc_daily"
 		default:
 			return nil, fmt.Errorf("未知工作台查询")
 		}
