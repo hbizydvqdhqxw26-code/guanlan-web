@@ -76,6 +76,7 @@ func request(name string, p params, fields string) (table, error) {
 	slots <- struct{}{}
 	defer func() { <-slots }()
 	netCalls.Add(1)
+	apiAttempts.add(name)
 	r, e := client.Post("https://api.tushare.pro", "application/json", bytes.NewReader(toJSON(obj{"api_name": name, "params": p, "fields": fields, "token": key})))
 	if e != nil {
 		return table{}, e

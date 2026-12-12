@@ -1,0 +1,139 @@
+@import "./theme.css";
+
+@layer base {
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+}
+
+@layer components {
+  .num { font-family: var(--font-num); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+
+  .quote-headline {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    gap: 8px;
+    color: var(--fg);
+    white-space: nowrap;
+  }
+  .quote-headline-price {
+    display: inline-flex;
+    align-items: center;
+    min-inline-size: 4.8ch;
+    font-size: var(--fs-count);
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: -.025em;
+  }
+  .quote-headline[data-precision="extended"] .quote-headline-price { min-inline-size: 6.5ch; }
+  .quote-headline[data-density="compact"] .quote-headline-price { font-size: calc(var(--fs-count-sm) + 2px); }
+  .quote-headline-change {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 20px;
+    min-inline-size: 54px;
+    padding: 0 7px;
+    border-radius: 5px;
+    background: var(--seg);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1;
+  }
+  .quote-headline-change[data-direction="up"] { background: var(--up-bg); color: var(--up); }
+  .quote-headline-change[data-direction="down"] { background: var(--down-bg); color: var(--down); }
+  .quote-headline-change[data-direction="unk"] { color: var(--faint); }
+  @container (max-width: 280px) {
+    .quote-headline[data-density] .quote-headline-price { font-size: var(--fs-count-sm); }
+  }
+
+  /* 无数据（src/views）：斜纹轨道，与真实的零区分开；深浅色都取 faint 的半透明，不另写色值 */
+  .wb-hatch { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--faint) 45%, transparent) 0 2px, transparent 2px 6px); }
+
+  /* 分段控件：选中块白底浅阴影。页签带删除 X 时按钮套一层定位槽（.seg-slot），规则一并匹配；
+     挂载 Segmented 组件（data-seg-fluid="true"）时由测量滑块 .seg-thumb 承接流体位移动画。 */
+  .seg { position: relative; isolation: isolate; display: inline-flex; align-items: center; padding: 2px; gap: 2px; border-radius: 9px; background: var(--seg); }
+  .seg > button, .seg > .seg-slot > button { position: relative; z-index: 1; height: 22px; padding: 0 9px; border-radius: 7px; color: var(--muted); font-weight: 500; white-space: nowrap; transition: color var(--duration-feedback) ease, transform var(--duration-feedback) var(--ease-snappy); }
+  .seg > button:enabled:hover:not([aria-pressed="true"]):not([aria-selected="true"]),
+  .seg > .seg-slot > button:enabled:hover:not([aria-selected="true"]) { color: var(--fg); }
+  .seg > button:disabled, .seg > .seg-slot > button:disabled { color: var(--faint); cursor: not-allowed; }
+  @media (prefers-reduced-motion: no-preference) {
+    .seg > button:enabled:active, .seg > .seg-slot > button:enabled:active { transform: scale(var(--control-press-scale)); }
+  }
+  /* 布局页签（R-WB-140）：左右留白对称、文字居中，右侧 22px 是删除 X 的预留位（X 18px + 右距 3px）。
+     三态——未选中 / 选中 / 悬停出 X——尺寸完全一样：选中不再加右侧内边距，切页签零位移。
+     `:not([data-wb-x])` 是必须的：X 自己也是 .seg-slot 里的 button，套上 22px 内边距会被撑到 44px 宽。 */
+  .seg > .seg-slot > button:not([data-wb-x]) { padding: 0 22px; text-align: center; }
+  .seg:not([data-seg-fluid="true"]) > button[aria-pressed="true"],
+  .seg:not([data-seg-fluid="true"]) > button[aria-selected="true"],
+  .seg:not([data-seg-fluid="true"]) > .seg-slot > button[aria-selected="true"] { background: var(--seg-on); color: var(--fg); box-shadow: var(--seg-shadow); }
+  .seg[data-seg-fluid="true"] > button[aria-pressed="true"],
+  .seg[data-seg-fluid="true"] > button[aria-selected="true"] { color: var(--fg); }
+  .seg-thumb {
+    position: absolute; top: 2px; bottom: 2px; left: 0; z-index: 0; pointer-events: none;
+    border-radius: 7px; background: var(--seg-on); box-shadow: var(--seg-shadow);
+  }
+  .seg-thumb[data-ready="true"] {
+    transition: transform var(--duration-indicator) var(--ease-fluid), width var(--duration-indicator) var(--ease-fluid);
+  }
+  .seg-slot { position: relative; display: flex; }
+  /* 紧凑分段（日K 周期切换，WB-PORT-12）：容器头 20px 一行内放得下，只收尺寸不收语义 */
+  .seg-sm { padding: 1px; gap: 1px; border-radius: 6px; }
+  .seg-sm > button { height: 16px; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 16px; }
+  .seg-sm > .seg-thumb { top: 1px; bottom: 1px; border-radius: 4px; }
+  /* 表格：自带 12.5px 基准字号，不依赖 base.css 的 body，保证独立组件示例页与正式工作台完全一致 */
+  .tbl { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; line-height: 1.45; }
+  /* 表格横向兜底（R-WB-167）：断点把该收的列收掉之后仍然放不下时，让表格按内容宽度铺开、
+     由外层滚动区横滑，而不是把列压扁——「操作」这类末列会被切掉半个，名称列会被压成 0
+     （用户 12:22「缩小的时候基金名称不显示」）。断点仍归各面板自己的 @min-[Npx] 管，
+     这里只负责「收到最后也放不下」这一档。 */
+  .tbl-x { width: auto; min-width: 100%; }
+  .tbl th { height: 30px; font-weight: 500; color: var(--faint); text-align: right; padding: 0 14px 0 4px; background: color-mix(in srgb, var(--hover) 62%, var(--panel)); border-bottom: 1px solid var(--inner-line); white-space: nowrap; font-size: 11.5px; letter-spacing: .01em; }
+  .tbl td { height: var(--row); padding: 0 14px 0 4px; text-align: right; white-space: nowrap; overflow: hidden; border-bottom: 1px solid var(--row-line); transition: background-color .12s ease; }
+  .tbl th:first-child, .tbl td:first-child { text-align: left; padding-left: 14px; }
+  /* 文本与分类列统一通过 data-align="left" 左对齐，确保表头与单元格同边对齐；数字列一律右对齐 */
+  .tbl th[data-align="left"], .tbl td[data-align="left"] { text-align: left; padding-left: 10px; padding-right: 8px; }
+  .tbl th:first-child[data-align="left"], .tbl td:first-child[data-align="left"] { padding-left: 14px; }
+  /* 自选表头可换序/隐藏：不再按「第一列」定对齐，改由列自己的 data-align 决定。
+     盘口等其它表格继续沿用上面的 first-child 规则。 */
+  .tbl.wl-table th:first-child, .tbl.wl-table td:first-child { text-align: right; padding-left: 4px; }
+  .tbl.wl-table th[data-align="left"], .tbl.wl-table td[data-align="left"] { text-align: left; padding-left: 14px; }
+  .tbl.wl-table th, .tbl.wl-table td { text-overflow: ellipsis; }
+  /* 数字列永不省略（前端视图层规范 §4.1 第 5 条）：列宽下限已按内容宽兜住（minColumnWidth），
+     这里再保险一次——省略号会把「1.23亿」显示成「1.2…」，等于把数字看错。 */
+  .tbl td.num { text-overflow: clip; }
+  /* 末行去掉底边，避免紧挨 PanelFoot border-t 时叠出双横线（BoardUI bui-table 同款处理） */
+  .tbl tbody tr:last-child td { border-bottom-color: transparent; }
+  .tbl tbody tr:hover td { background: var(--hover); }
+  /* 选中行：纯中性明度抬升 + 1px 柔和中性细边（暗底零叠彩不脏、不加侧边柱、不套粗黑框） */
+  .tbl tbody tr[aria-selected="true"] td {
+    background: var(--row-on);
+    box-shadow: inset 0 1px 0 0 var(--sel-line), inset 0 -1px 0 0 var(--sel-line);
+  }
+}
+
+/* 组件内横向滚动条（R-WB-126，用户原话「横向滑动条默认隐藏，鼠标挪到对应组件才出现」
+   「滑动不用悬停……有个轻微的淡入动画」）：
+   · 原生横向条收起（只收横向，纵向保持原样），滚动仍是原生的，触屏/触控板手势不受影响；
+   · 自绘滑道 [data-wb-hbar] 浮在内容底部，出现/消失不占布局，内容不会重排；
+   · 显隐是 ScrollArea 自己的契约：根节点 [data-wb-scroller] 悬停或键盘焦点进入时显形，
+     不再写死 section.panel——侧栏会话列表的壳是 aside，写死就永远不显（审计 L1-04）；
+   · 淡入淡出 0.16s，减少动效偏好下直接切换。 */
+/* 只收横向：::-webkit-scrollbar 的 height 管横条厚度、width 管纵条宽度（纵条保持 12px）。
+   单用 `:horizontal` 选择器在 Chromium 里不生效（实测横条照旧占 15px），所以按厚度收。 */
+.wb-scroll-x::-webkit-scrollbar { width: 12px; height: 0; }
+[data-wb-hbar] { opacity: 0; pointer-events: none; transition: opacity .16s ease; }
+[data-wb-scroller]:hover > [data-wb-hbar],
+[data-wb-scroller]:focus-within > [data-wb-hbar] { opacity: 1; pointer-events: auto; }
+@media (prefers-reduced-motion: reduce) {
+  [data-wb-hbar] { transition: none; }
+}
+
+@container (max-width: 340px) { .tbl td, .tbl th { padding-right: 8px; } .tbl td:first-child, .tbl th:first-child { padding-left: 10px; } }
+
+@keyframes menu-in { from { opacity: 0; transform: translateY(var(--menu-offset-y, -4px)) scale(.965); } to { opacity: 1; transform: translateY(0) scale(1); } }
+.anim-menu { animation: menu-in var(--duration-disclosure) var(--ease-fluid); transform-origin: var(--menu-origin, top left); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

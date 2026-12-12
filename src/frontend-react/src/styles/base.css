@@ -1,0 +1,255 @@
+@import "./components.css";
+@import "react-grid-layout/css/styles.css";
+
+@layer base {
+  html, body, #root { height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font: 12.5px/1.45 var(--font);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  button { cursor: default; }
+}
+
+@layer components {
+  .kbd { font: 500 10.5px var(--font-num); padding: 1px 5px; border-radius: 5px; background: var(--kbd); color: var(--muted); border: 1px solid var(--field-line); }
+  .ib { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 7px; color: var(--muted); transition: background-color .14s ease, color .14s ease, transform .1s ease; }
+  .ib:hover { background: var(--hover); color: var(--fg); }
+  .ib:active:not(:disabled) { transform: scale(.96); }
+  .field { height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--field-line); background: var(--field); color: var(--fg); font-size: 12.5px; }
+  .field:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .btn { height: 30px; padding: 0 12px; border-radius: 8px; font-size: 12.5px; white-space: nowrap; border: 1px solid var(--field-line); background: var(--panel); color: var(--fg); transition: background-color .14s ease, color .14s ease, transform .1s ease; }
+  .btn:hover { background: var(--hover); }
+  .btn:active:not(:disabled) { transform: scale(.97); }
+  .btn:disabled { opacity: .45; }
+  .btn-pri { background: var(--btn); color: var(--btn-fg); border: 0; box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
+  .btn-pri:hover { background: var(--btn); opacity: .9; }
+  .chip { height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11px; color: var(--muted); border: 1px solid var(--field-line); background: var(--panel); transition: background-color .14s ease, color .14s ease, transform .1s ease; }
+  .chip:hover { background: var(--hover); color: var(--fg); }
+  .chip:active:not(:disabled) { transform: scale(.97); }
+
+  /* 容器：白底 12px 圆角，描边极淡；声明命名容器 @container/panel 供内部纯 CSS 响应；
+     引用 1px 强调色边框，焦点 2px 环，两者不混用 */
+  .panel { position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; overflow: hidden;
+    container-type: inline-size; container-name: panel;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--panel-shadow);
+    transition: box-shadow .18s ease; }
+  .panel:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+  .panel[data-ref="true"] { border-color: var(--accent); }
+  .panel[data-peek="true"] { box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--peek-ring); }
+  /* 卡 1 的三层回应：选中格（填组件时先落这里）、落成闪一次、拖拽经过的落点 */
+  .panel[data-sel="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .panel[data-flash="true"] { box-shadow: 0 0 0 2px var(--accent), var(--panel-shadow); }
+  .panel[data-drop="fill"] { box-shadow: 0 0 0 2px var(--accent), var(--panel-shadow); }
+  .panel[data-drop="replace"] { box-shadow: 0 0 0 2px var(--warn), var(--panel-shadow); }
+  .panel > header .tools { opacity: 0; pointer-events: none; transition: opacity .12s; }
+  .panel > header:hover .tools, .panel > header:has(:focus-visible) .tools { opacity: 1; pointer-events: auto; }
+
+  .chg { display: inline-block; min-width: 52px; padding: 2px 5px; border-radius: 5px; text-align: right; }
+  .chg.text-up { background: var(--up-bg); }
+  .chg.text-down { background: var(--down-bg); }
+
+  /* 自绘窗口的三枚按钮（R-WB-175）：46×32，无圆角、无边框——贴着窗口右上角就是 Windows 的样子。
+     关闭是唯一一块红：其余悬停只给前景色 8%，和界面里其它状态提示同一档。 */
+  .win-btn { width: 46px; height: 32px; display: grid; place-items: center; color: var(--muted); }
+  .win-btn:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); }
+  .win-btn:active { background: color-mix(in srgb, var(--fg) 14%, transparent); }
+  .win-close:hover, .win-close:active { background: #c42b1c; color: #fff; }
+}
+
+/* 自绘窗口（R-WB-175，WB-WINDOW-CHROME）：只有 Wails reactui 构建才在根上挂 [data-wails-chrome]，
+   浏览器预览不挂——拖动区、描边、按钮全部不出现。
+
+   拖动由 Wails 的 HTCAPTION 做，它只看**鼠标目标元素自己**的 --wails-draggable（getComputedStyle(e.target)，
+   不往上找，但自定义属性会继承）。所以做法是把顶栏整块设成 drag，再让里面每个可点的东西逐个 no-drag——
+   反过来（每个可点元素单独设 drag）会漏掉后加的东西。
+
+   只认顶栏（[data-win-bar]）：容器头也是 <header>，不能把整个应用里所有 header 都变成拖动区，
+   否则拖组件标题栏会拖动整个窗口。
+
+   顶栏关掉选词（WB-WINDOW-DBLCLICK-SELECT）：双击顶栏空白是「最大化/还原」，可浏览器默认的双击还会
+   选中一格词/一段文字，双击之后顶栏整片反白、选区还留着。user-select 会继承，整条顶栏设一次就够；
+   输入类元素在下面显式放回可选——搜索框、命令面板里的字仍要能选、能编辑。 */
+[data-wails-chrome] [data-win-bar] {
+  --wails-draggable: drag;
+  -webkit-user-select: none;
+  user-select: none;
+}
+[data-wails-chrome] [data-win-bar] button,
+[data-wails-chrome] [data-win-bar] a,
+[data-wails-chrome] [data-win-bar] input,
+[data-wails-chrome] [data-win-bar] select,
+[data-wails-chrome] [data-win-bar] textarea,
+[data-wails-chrome] [data-win-bar] [role="tab"],
+[data-wails-chrome] [data-win-bar] [contenteditable="true"] { --wails-draggable: no-drag; }
+
+/* 拖动区里唯一还能选字的地方。跟上面那组分开写：那组管的是拖动热区，这组管的是选词。 */
+[data-wails-chrome] [data-win-bar] input,
+[data-wails-chrome] [data-win-bar] textarea,
+[data-wails-chrome] [data-win-bar] [contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* 正常态的 1px 描边：box-shadow inset 铺一层独立覆盖层——直接画在容器上会被子元素的底色盖住。
+   不占布局、不吃鼠标；层级 45 在整窗放大（35）之上、菜单弹窗（50）之下。 */
+.chrome-outline {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-chrome);
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+/* 网格：拖动与缩放直接跟手，不补间（v3 §7）。
+   库自带的 .react-grid-item 有 200ms 的 left/top/width/height 补间、容器有高度补间，
+   松手后容器还会从落点再飘一下——那正是「不补间」要禁掉的东西，所以整个关掉。 */
+.react-grid-layout, .react-grid-item { transition: none; }
+/* 缩放时预览块不能被盖到容器上面：RGL 默认占位块 z-index 2、被缩放的项只有 1，
+   结果整块浅紫铺在容器内容上（用户 2026-11-07 报「缩放时出现一大块蓝紫色」）。
+   现在容器本身按像素跟手（WB-031），预览块在它下面照常显示，交代松手会落在哪一格；
+   库默认给占位块加了 100ms 的过渡，照样关掉（v3 §7 不补间）。 */
+.react-grid-item.resizing { z-index: 3; }
+/* 拖动落点：规范没有「强调色色块」这种预览（v3 §5.1 只用描边、§7 拖动跟手不补间），
+   默认的 accent .12 大色块也不是规范的配色。改成极淡底 + 1px 描边；画布开了推开邻卡
+   （R-WB-122 追加）以后，被撞的卡在拖动中就已经让到下方，这块只标「松手落在哪一格」。 */
+.react-grid-item.react-grid-placeholder {
+  background: var(--hover);
+  border: 1px solid var(--field-line);
+  border-radius: 12px;
+  opacity: 1;
+  transition: none;
+}
+.drag-handle { cursor: grab; }
+/* 缩放时不让按住手柄变成「拖选文字」：浏览器对拖选的自滚动不写 scrollTop，
+   会绕过上面那条高度锁，边缩边滚、越缩越大（R-WB-212 实测 30 步长到 8100px）。 */
+.react-resizable-handle { -webkit-user-select: none; user-select: none; }
+.react-draggable-dragging .drag-handle { cursor: grabbing; }
+
+/* 拖动中锁住网格高度（R-WB-168）：RGL 会按被拖容器当前所在的行把网格高度撑大，
+   叠上它自己的「拖到容器底边就自动滚动」就成了正反馈——越滚越远，滚动范围一路长到几千像素。
+   网格高度只跟已提交的行数走（Canvas 把内容高度写在 --wb-canvas-h），溢出裁掉，
+   于是自动滚动停在内容底部；松手提交后行数变了，这个高度跟着更新。 */
+main .react-grid-layout:has(.react-draggable-dragging) {
+  height: var(--wb-canvas-h) !important;
+  overflow: hidden;
+}
+
+/* 整窗放大（WB-PORT-10）：同一个 .react-grid-item 原地 fixed，DOM 与图表实例不搬家；
+   画布布局仍保留这一格，所以关掉后位置、其他格都不变。
+   层级 35 / 遮罩 34：低于自选表头设置 40、布局中心与命令面板 50、确认框 60、toast 70，
+   菜单与弹窗才能盖在整窗上，Esc 也才按「菜单 → 弹窗 → 放大层」逐层退。 */
+.react-grid-item.wb-max-item {
+  position: fixed !important;
+  inset: 0 !important;
+  width: auto !important;
+  height: auto !important;
+  margin: 0 !important;
+  transform: none !important;
+  z-index: var(--z-maximize) !important;
+}
+.react-grid-item.wb-max-item .react-resizable-handle { display: none; }
+.panel[data-maximized="true"] { border: 0; border-radius: 0; box-shadow: none; }
+/* 放大后整窗只有这一格：「返回」等按钮常显（悬停才出现会让人找不到出口，Esc 不是人人知道） */
+.panel[data-maximized="true"] > header .tools { opacity: 1; pointer-events: auto; }
+
+@keyframes pop { from { opacity: 0; transform: scale(.92); } }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+@keyframes float-in { from { opacity: 0; transform: translateY(6px) scale(.97); } }
+@keyframes bar-rise { from { opacity: .35; transform: scaleY(0); } to { opacity: 1; transform: scaleY(1); } }
+@keyframes num-swap { from { opacity: .5; transform: translateY(2px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes status-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes step-sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+.anim-pop { animation: pop .2s cubic-bezier(.23, 1, .32, 1); }
+.anim-rise { animation: rise .24s cubic-bezier(.23, 1, .32, 1); }
+.anim-float { animation: float-in .18s cubic-bezier(.23, 1, .32, 1); }
+.anim-bar-rise { transform-origin: bottom; animation: bar-rise .28s var(--ease-fluid) both; }
+.anim-num-swap { animation: num-swap .16s var(--ease-fluid); }
+.anim-status-in { animation: status-in .2s var(--ease-fluid); }
+/* 最新步骤的推进反馈（R-WB-249）：状态条底边一条扫光，只动 transform、不改布局，也不接收指针事件。 */
+.anim-step-sweep { animation: step-sweep 1.6s ease-in-out infinite; }
+
+/* AI 回复的 Markdown：只在对话里用，按正文尺度收，标题不抢主数字。
+   标题要分得出层级（R-WB-200）：h1 带下划线、h2 带左侧强调条，h3/h4 逐级收小，别四级全一个样。 */
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md table, .md pre, .md blockquote { margin: 6px 0; }
+.md h1 { margin: 12px 0 6px; padding-bottom: 3px; border-bottom: 1px solid var(--line-soft); font-size: 15px; font-weight: 700; line-height: 1.3; letter-spacing: -.01em; }
+.md h2 { margin: 11px 0 5px; padding-left: 6px; border-left: 3px solid var(--accent); font-size: 13.5px; font-weight: 650; line-height: 1.35; }
+.md h3 { margin: 9px 0 4px; font-size: 12.5px; font-weight: 600; }
+.md h4 { margin: 8px 0 3px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.md ul, .md ol { padding-left: 18px; }
+.md li { margin: 2px 0; }
+.md li::marker { color: var(--faint); }
+.md code { font: 500 11.5px var(--font-num); padding: 1px 4px; border-radius: 4px; background: var(--kbd); }
+.md pre { padding: 8px 10px; border-radius: 8px; background: var(--tile); overflow: auto; }
+.md pre code { padding: 0; background: none; font-weight: 400; }
+.md table { border-collapse: collapse; width: 100%; font-size: 12px; }
+.md th, .md td { border: 1px solid var(--line-soft); padding: 3px 7px; text-align: left; }
+.md th { background: var(--tile); font-weight: 600; }
+.md blockquote { border-left: 2px solid var(--field-line); padding-left: 9px; color: var(--muted); }
+.md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.md hr { border: 0; border-top: 1px solid var(--line-soft); margin: 10px 0; }
+
+/* 复盘富渲染（R-WB-200）：代码胶囊 / KPI 网格 / 迷你图 / 窄栏卡片表。
+   这些类是 MarkdownWidgets.tsx 自己的结构名，不走 Tailwind——只在 .md 里出现。 */
+.md .md-ticker { display: inline-flex; align-items: center; gap: 3px; height: 19px; margin: 0 1px; padding: 0 7px 0 5px; vertical-align: 1px; color: var(--fg); font-weight: 500; }
+.md-ticker-icon { flex: none; color: var(--accent); }
+.md-ticker-name { color: var(--fg); font-size: 12px; }
+.md-ticker-code { color: var(--muted); font-family: var(--font-num); font-variant-numeric: tabular-nums; font-size: 10.5px; }
+/* 指数 / 板块名（R-WB-284 D5）：正文里的可点名字，用虚下划线告诉「这里能点」，不占胶囊宽度 */
+.md .md-name-link { display: inline; margin: 0 1px; padding: 0 2px; border: 0; border-radius: 4px; background: transparent; color: var(--accent); font: inherit; text-decoration: underline dotted; text-underline-offset: 2px; cursor: pointer; }
+.md .md-name-link:hover { background: var(--hover); color: var(--fg); }
+.md-kpi { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; margin: 6px 0; border: 1px solid var(--line-soft); border-radius: 8px; overflow: hidden; background: var(--line-soft); }
+.md-kpi-item { display: flex; flex-direction: column; gap: 1px; min-width: 0; padding: 6px 9px 5px; background: var(--panel); }
+.md-kpi-label { color: var(--faint); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.md-kpi-value { font-size: 14px; font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.md-kpi-note { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.md-kpi-note:not(.text-up):not(.text-down):not(.text-flat) { color: var(--muted); }
+.md-chart { margin: 6px 0; border: 1px solid var(--line-soft); border-radius: 8px; overflow: hidden; background: var(--panel); }
+.md-chart-bar { display: flex; align-items: center; justify-content: space-between; height: 22px; padding: 0 6px 0 9px; border-bottom: 1px solid var(--inner-line); }
+.md-chart-title { color: var(--faint); font-size: 10.5px; }
+.md-chart-swap, .md-table-swap { height: 18px; padding: 0 6px; border-radius: 5px; color: var(--muted); font-size: 10.5px; }
+.md-chart-swap:hover, .md-table-swap:hover { background: var(--hover); color: var(--fg); }
+.md-chart-box { height: 175px; }
+.md .md-widget-raw { margin: 0; border-radius: 0; }
+.md-table-wrap { margin: 6px 0; min-width: 0; max-width: 100%; }
+.md-table-wrap > table { margin: 0; }
+.md-wide { overflow-x: auto; }
+/* 宽表的表格视图不压扁列：按内容铺开、由外层横滑（和面板表格的 .tbl-x 同一判据） */
+.md-wide > table { width: max-content; min-width: 100%; }
+.md-table-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
+.md-table-count { color: var(--faint); font-size: 10.5px; }
+.md-cards { display: flex; flex-direction: column; gap: 4px; }
+.md-card { padding: 6px 9px 7px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--panel); }
+.md-card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.md-card-code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 11.5px var(--font-num); }
+.md-card-name { font-size: 12px; white-space: nowrap; }
+.md-card-chg { margin-left: auto; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.md-card-fields { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--inner-line); }
+.md-card-field { display: inline-flex; gap: 4px; font-size: 11px; }
+.md-card-key { color: var(--faint); }
+.md td.md-num, .md th.md-num { text-align: right; }
+
+/* 等待回复的三个点 */
+.dot { display: inline-block; width: 4px; height: 4px; border-radius: 2px; background: var(--faint); animation: dot 1s infinite ease-in-out; }
+.dot:nth-child(2) { animation-delay: .15s; }
+.dot:nth-child(3) { animation-delay: .3s; }
+@keyframes dot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-2px); } }
+
+/* 自选缩容：窄容器整列隐藏成交额，数字不省略（v2.1 §7.1、§8） */
+@container (max-width: 300px) { .wl-amt { display: none; } }
+@container (max-width: 260px) { .wl-code { display: none; } }
+
+/* 盘口缩容：窄时概览改两列、主数字降一档，不出横向滚动 */
+@container (max-width: 300px) {
+  .ob-kv { grid-template-columns: auto 1fr; }
+  .ob-big { font-size: 22px; }
+}
+
+.desk-tools {display:flex;align-items:center;flex-wrap:wrap;padding:3px 10px 5px;gap:4px;font-size:12px;flex:none}
+.desk-tools button {color:var(--muted);border-radius:6px;padding:3px 7px;white-space:nowrap}
+.desk-tools button[aria-pressed=true],.desk-tools button:hover {background:var(--tile);color:var(--fg)}
+.desk-tools button[aria-pressed=true] {font-weight:600}

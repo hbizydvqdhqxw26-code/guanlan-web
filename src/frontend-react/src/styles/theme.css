@@ -1,0 +1,316 @@
+@import "tailwindcss";
+
+/* 视觉方向 A 浅色瓷面（规范 v3 §5.1）。改任一颜色须重跑 shots/contrast-v3a.py。
+   原始值放在 :root / [data-theme=dark]，Tailwind 工具类经 @theme inline 直接引用变量，切主题不重建样式。 */
+:root {
+  color-scheme: light;
+  --font: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-num: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --row: 32px;
+  --ease-fluid: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snappy: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-feedback: 150ms;
+  --duration-indicator: 220ms;
+  --duration-disclosure: 150ms;
+  --control-press-scale: .97;
+  /* 核心数显示档（R-WB-070）：20 是基准，16 只作同一块的缩小变体，两者不同现，
+     不是第五个常规字号（规范 §3 第 3 条 2026-11-08 更正）。组件里读 token，不散写字号。 */
+  --fs-count: 20px;
+  --fs-count-sm: 16px;
+
+  --bg: #f3f3f1;
+  --panel: #ffffff;
+  --hover: #f6f6f4;
+  --row-on: #f3f6fb;
+  --sel-line: #d6e0ee;
+  --fg: #18181b;
+  --muted: #5f5f66;
+  --faint: #6a6a71;
+  --red: #c92a32;
+  --green: #0d7a4a;
+  --flat: #6b6b72;
+  --accent: #1e53e5;
+  /* 警示色：只给「出错了但要人动手」的提示（保存失败的重试），不参与涨跌与联动组（v3 §0、§5.1） */
+  --warn: #8f5600;
+  --warn-bg: #fbf2e3;
+
+  --line: #e7e6e2;
+  --line-soft: #ecebe7;
+  --inner-line: #efeeea;
+  --row-line: #f4f3f0;
+  /* 布局预览（R-WB-042）：网格线、实块边框、空白占位虚线各一个 token。浅色值与原值逐字相同
+     （--preview-grid = 原 inner-line、--preview-block = 原 line、--preview-blank = 原 line-soft），
+     所以浅色下与改动前逐像素一致；深色单独取值，见 [data-theme="dark"]。 */
+  --preview-grid: #efeeea;
+  --preview-block: #e7e6e2;
+  --preview-blank: #ecebe7;
+  --field: #ffffff;
+  --field-line: #e3e2de;
+  --kbd: #f3f3f1;
+  --btn: #18181b;
+  --btn-fg: #ffffff;
+  --seg: #f0f0ed;
+  --seg-on: #ffffff;
+  --live: #12804f;
+  --link-fg: #1e53e5;
+  --link-bg: #eef3fe;
+  --red-bg: #fdf0f0;
+  --green-bg: #eaf6f0;
+  /* 连板天梯色阶（R-WB-149 第 7 条 / WB-LADDER-COLOR，规则见视觉规范 v3 §5.5）：只用涨色一条色系，
+     3/4/5+ 板逐级加浓。比例与面板底混合，所以换主题、对调涨跌色都自动跟随；不写成固定红。
+     浅色 12/22/34%（深色底要更高比例才看得出，见 [data-theme=dark]）。2 板及以下不上色。 */
+  --ladder-lv3: color-mix(in srgb, var(--up) 12%, var(--panel));
+  --ladder-lv4: color-mix(in srgb, var(--up) 22%, var(--panel));
+  --ladder-lv5: color-mix(in srgb, var(--up) 34%, var(--panel));
+  --me: #f1f1ee;
+  --float: #ffffff;
+  --tile: #f7f7f5;
+  --panel-shadow: 0 1px 2px rgba(20, 20, 15, .04), 0 2px 8px -2px rgba(20, 20, 15, .05);
+  --seg-shadow: 0 1px 2px rgba(20, 20, 15, .08), 0 0 0 1px rgba(20, 20, 15, .04);
+  --float-shadow: 0 14px 36px -10px rgba(20, 20, 15, .22), 0 2px 6px rgba(20, 20, 15, .06);
+  --peek-ring: rgba(29, 95, 167, .12);
+
+  /* 涨跌色可在设置里对调；对调只改映射，不改原始色 */
+  --up: var(--red);
+  --down: var(--green);
+  --up-bg: var(--red-bg);
+  --down-bg: var(--green-bg);
+
+  /* 图表序列色（v2.1 §4.5/§9）：浅底价格线用蓝、均价琥珀、昨日灰；
+     MA5 跟主墨；MA10 黄、MA20 品红、MA30 绿、MA60 青（R-WB-072，照行情软件取色）——
+     浅底不能照抄纯白/纯黄/纯绿，同色相压暗（CIELAB 色相：黄 70°、品红 325°、绿 136°、青 235°）。
+     MA30 取 #008000 而不是 #15803D：后者色相 147°，与阴线绿 #0D7A4A 只差 ΔE2000 4.6，压在蜡烛上认不出；
+     #008000 与深色 #00E600 同一色相 136°（只降明度），对阴线绿 ΔE 11.5，对白底 5.14:1。
+     只在这里定义，业务代码读 chartPalette。 */
+  --chart-price: #1f6fc5;
+  --chart-avg: #a8600a;
+  --chart-prev: #73726c;
+  --chart-ma5: var(--fg);
+  --chart-ma10: #a16207;
+  --chart-ma20: #a21caf;
+  --chart-ma30: #008000;
+  --chart-ma60: #0e7490;
+  /* K 线通透双主题色卡（直接取样自用户选定的 AWSMCOLOR 蓝金卡 #f4a337/#6ec6de/#0492c0、
+     金红卡 #f5a41d、COLOURS.CAFE #50 珊瑚梅紫 #ea6c6d/#4f384c、绿橙卡 #ee7313）：
+     浅底零泥感暗棕边、零死灰暗蓝；YIQ>186 保证右轴黄标自动配清晰黑字。 */
+  --chart-k-ma5: var(--fg);
+  --chart-k-ma10: #c0482b;
+  --chart-k-ma20: #8e3b82;
+  --chart-k-ma30: #1b8053;
+  --chart-k-ma60: #0b7b8c;
+  --chart-k-bull-fill: #f7b82e;
+  --chart-k-bull-stroke: #d68708;
+  --chart-k-bull-ink: #a45f00;
+  --chart-k-bear-fill: #0492c0;
+  --chart-k-bear-stroke: #037398;
+  --chart-k-bear-ink: #037398;
+  --chart-k-sky: #6ec6de;
+  --chart-k-confirm: #b84f04;
+  --chart-k-exit: #be185d;
+  --chart-k-anomaly: #4f384c;
+  --chart-k-slow: #a35e08;
+  /* 超级图表通透色卡（与红/绿蜡烛零撞色：暖金/天蓝/明紫/深青/冷灰，独立于 klineTemplate 零回归） */
+  --chart-sc-red-fill: #e53946;
+  --chart-sc-green-fill: #0e9669;
+  --sc-candle-up: var(--chart-sc-red-fill);
+  --sc-candle-down: var(--chart-sc-green-fill);
+  --chart-sc-ma5: #a86408;
+  --chart-sc-ma10: #0273b5;
+  --chart-sc-ma20: #7c3aed;
+  --chart-sc-ma30: #0d7488;
+  --chart-sc-ma60: #57606f;
+
+  /* shadcn 体系别名，后续引入 shadcn/ui 组件时直接可用 */
+  --background: var(--bg);
+  --foreground: var(--fg);
+  --card: var(--panel);
+  --card-foreground: var(--fg);
+  --popover: var(--float);
+  --muted-foreground: var(--muted);
+  --primary: var(--accent);
+  --ring: var(--accent);
+  --border: var(--line);
+
+  /* 语义 z-index 梯队（局部层 0-60；全部 Body Portal 浮层统一 --z-floating 靠 DOM 顺序叠放） */
+  --z-sticky: 10;
+  --z-chart-hud: 20;
+  --z-maximize-backdrop: 39;
+  --z-maximize: 40;
+  --z-chrome: 45;
+  --z-stage: 50;
+  --z-modal: 1010;
+  --z-modal-stacked: 1020;
+  --z-floating: 1030;
+  --z-toast: 1050;
+  --z-drag: 1100;
+}
+
+/* 深色：同一套变量派生，深灰而非纯黑；容器只用描边 */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111113;
+  --panel: #19191c;
+  --hover: #202024;
+  --row-on: #27272b;
+  --sel-line: #3c3c44;
+  --fg: #ececee;
+  --muted: #a1a1a8;
+  --faint: #92929a;
+  /* 深色涨跌色：TradingView 倾向（正红去粉、清澈青绿去嫩草绿），并克制彩度防大面积柱图刺眼。
+     对 #27272b 选中行对比度 4.57 / 4.94，对 #19191c 5.39 / 5.84，配淡底 5.37 / 5.14，84 组全过 WCAG AA。 */
+  --red: #f05d63;
+  --green: #1ea884;
+  --flat: #9a9aa2;
+  --accent: #5b9cf6;
+  --warn: #e3b341;
+  --warn-bg: #33280f;
+
+  /* 边框 / 输入框边 / 行分隔与选中行 #27272b、内嵌区 #1f1f23 拉开明度（2026-11-26 实测：原 --line 与选中行对比仅 1.013，
+     原 --row-line 与 --tile 同值），只动线色，不动任何文字或底色，84 组对比度不受影响。 */
+  --line: #2d2d30;
+  --line-soft: #26262a;
+  --inner-line: #232327;
+  /* 布局预览深色（R-WB-042）：网格线 #232327 对预览底 #111113 只有 1.205:1，1px 线在深色下看不见。
+     网格单独取 #333338（对底 1.501:1，刚好达到可辨下限）；块比它更显眼——实块边框 #3f3f47
+     对底 1.808:1（对网格 1.205:1），空白占位虚线同值，浅色主题不受影响。 */
+  --preview-grid: #333338;
+  --preview-block: #3f3f47;
+  --preview-blank: #3f3f47;
+  --row-line: #212124;
+  --field: #19191c;
+  --field-line: #343437;
+  --kbd: #232327;
+  --btn: #ececee;
+  --btn-fg: #111113;
+  --seg: #111113;
+  --seg-on: #2a2a2f;
+  --live: #2fb877;
+  --link-fg: #5b9cf6;
+  --link-bg: #1b2434;
+  --red-bg: #281416;
+  --green-bg: #0f2922;
+  /* 连板天梯色阶（深色）：同一涨色，比例抬到 22/34/48%——深底上 12% 几乎看不出层级 */
+  --ladder-lv3: color-mix(in srgb, var(--up) 22%, var(--panel));
+  --ladder-lv4: color-mix(in srgb, var(--up) 34%, var(--panel));
+  --ladder-lv5: color-mix(in srgb, var(--up) 48%, var(--panel));
+  --me: #232327;
+  --float: #1e1e22;
+  --tile: #1f1f23;
+
+  /* 深色图表序列色：价格线近白、均价琥珀、昨日冷灰；MA5 跟主墨；
+     MA10 黄、MA20 品红、MA30 绿、MA60 青（R-WB-072，直接用行情软件取到的色相）。 */
+  --chart-price: #dfe4ea;
+  --chart-avg: #f5a524;
+  --chart-prev: #828d9c;
+  --chart-ma5: var(--fg);
+  --chart-ma10: #ffff0b;
+  --chart-ma20: #ff80ff;
+  --chart-ma30: #00e600;
+  --chart-ma60: #02e2f4;
+  /* K 线通透双主题色卡（深色暗底 #19191c 同源派生：明快暖金 × 清澈海蓝，高反差无荧光晕光） */
+  --chart-k-ma5: var(--fg);
+  --chart-k-ma10: #f28868;
+  --chart-k-ma20: #d482cc;
+  --chart-k-ma30: #4cc990;
+  --chart-k-ma60: #45c4d6;
+  --chart-k-bull-fill: #f5b038;
+  --chart-k-bull-stroke: #fbd07a;
+  --chart-k-bull-ink: #f6bd4f;
+  --chart-k-bear-fill: #1f9bc4;
+  --chart-k-bear-stroke: #6ec6de;
+  --chart-k-bear-ink: #5dc0dc;
+  --chart-k-sky: #237d9e;
+  --chart-k-confirm: #f69e57;
+  --chart-k-exit: #f472b6;
+  --chart-k-anomaly: #c096bc;
+  --chart-k-slow: #f3b44c;
+  /* 超级图表深色通透色卡（#19191c 底面高洁净度蜡烛 + 零撞色均线） */
+  --chart-sc-red-fill: #f2555a;
+  --chart-sc-green-fill: #16a374;
+  --chart-sc-ma5: #f4c150;
+  --chart-sc-ma10: #5bc0ff;
+  --chart-sc-ma20: #c78aff;
+  --chart-sc-ma30: #4fd1c5;
+  --chart-sc-ma60: #9aa4b6;
+
+  --panel-shadow: 0 1px 2px rgba(0, 0, 0, .3);
+  --seg-shadow: 0 0 0 1px rgba(255, 255, 255, .04);
+  --float-shadow: 0 18px 44px -10px rgba(0, 0, 0, .65), 0 0 0 1px rgba(255, 255, 255, .03);
+  --peek-ring: rgba(41, 98, 255, .18);
+}
+
+[data-updown="green-up"] {
+  --up: var(--green);
+  --down: var(--red);
+  --up-bg: var(--green-bg);
+  --down-bg: var(--red-bg);
+  --sc-candle-up: var(--chart-sc-green-fill);
+  --sc-candle-down: var(--chart-sc-red-fill);
+}
+
+[data-density="compact"] {
+  --row: 26px;
+}
+
+@theme inline {
+  --font-sans: var(--font);
+  --font-num: var(--font-num);
+
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-hover: var(--hover);
+  --color-row-on: var(--row-on);
+  --color-sel-line: var(--sel-line);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-up: var(--up);
+  --color-down: var(--down);
+  --color-flat: var(--flat);
+  --color-accent: var(--accent);
+  --color-warn: var(--warn);
+  --color-warn-bg: var(--warn-bg);
+  --color-up-bg: var(--up-bg);
+  --color-down-bg: var(--down-bg);
+  --color-ladder-lv3: var(--ladder-lv3);
+  --color-ladder-lv4: var(--ladder-lv4);
+  --color-ladder-lv5: var(--ladder-lv5);
+
+  --color-chart-price: var(--chart-price);
+  --color-chart-avg: var(--chart-avg);
+  --color-chart-prev: var(--chart-prev);
+  --color-chart-ma5: var(--chart-ma5);
+  --color-chart-ma10: var(--chart-ma10);
+  --color-chart-ma20: var(--chart-ma20);
+  --color-chart-ma30: var(--chart-ma30);
+  --color-chart-ma60: var(--chart-ma60);
+
+  --color-line: var(--line);
+  --color-line-soft: var(--line-soft);
+  --color-inner: var(--inner-line);
+  /* 布局预览专用（R-WB-042）：只给 LayoutCenter 的预览用，不参与卡片/表格描边 */
+  --color-preview-grid: var(--preview-grid);
+  --color-preview-block: var(--preview-block);
+  --color-preview-blank: var(--preview-blank);
+  --color-row-line: var(--row-line);
+  --color-field: var(--field);
+  --color-field-line: var(--field-line);
+  --color-kbd: var(--kbd);
+  --color-btn: var(--btn);
+  --color-btn-fg: var(--btn-fg);
+  --color-seg: var(--seg);
+  --color-seg-on: var(--seg-on);
+  --color-live: var(--live);
+  --color-link: var(--link-fg);
+  --color-link-bg: var(--link-bg);
+  --color-me: var(--me);
+  --color-float: var(--float);
+  --color-tile: var(--tile);
+
+  --radius-panel: 12px;
+  --radius-ctl: 8px;
+  --shadow-panel: var(--panel-shadow);
+  --shadow-seg: var(--seg-shadow);
+  --shadow-float: var(--float-shadow);
+  --spacing-row: var(--row);
+}

@@ -31,6 +31,8 @@ var help = `观澜 Web • 本机行情研究
   sectors group=theme  涨停原因分组，screen tag=人形机器人 精确匹配
   live 只看最新报价，不能指定日期
   observe [date=YYYYMMDD | mode=live] [group=up|down|flat|above|all|bin.gt7] 快照名单须带 asof=返回的at
+  desk view=stocks|boards|members|flow|minute|sparks|kline [date=YYYYMMDD] [until=11:00] [board=BK1033.DC] [code=300750.SZ]
+  trend 同时获取指数分时和沪深成交进度
   cycle | pulse [date=YYYYMMDD | mode=live] [idx=0..4] 十日对照及分钟重算；与 observe 均可指定 until=11:00 回放
   flow [direction=out] 盘后资金流
   papers code=300750.SZ kind=notice|report
@@ -43,18 +45,18 @@ var help = `观澜 Web • 本机行情研究
   金额、市值筛选单位为亿，返回值为元。涨跌幅为百分数，成交量为手。
 `
 
-//go:embed web/*
+//go:embed all:frontend-react/dist
 var assets embed.FS
 var validCode = regexp.MustCompile(`^[0-9]{6}\.(SH|SZ|BJ)$`)
 
 func query(route string, p url.Values) (any, error) {
-	if p.Has("until") && !slices.Contains([]string{"observe", "cycle", "pulse", "market", "indices", "sentiment", "minute"}, route) {
+	if p.Has("until") && !slices.Contains([]string{"observe", "cycle", "pulse", "trend", "market", "indices", "sentiment", "minute", "desk"}, route) {
 		return nil, fmt.Errorf("该接口不支持截止时点")
 	}
 	if route == "stats" {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
-		return obj{"pid": os.Getpid(), "heapMiB": round(float64(m.HeapAlloc)/1048576, 2), "external": netCalls.Load(), "diskHits": reads.Load(), "memoryHits": hits.Load(), "joined": joins.Load(), "computations": builds.Load(), "help": help}, nil
+		return obj{"httpReads": webReads.snapshot(), "datasets": datasetReads.snapshot(), "tushare": apiAttempts.snapshot(), "rawCache": rawHits.snapshot(), "pid": os.Getpid(), "heapMiB": round(float64(m.HeapAlloc)/1048576, 2), "external": netCalls.Load(), "diskHits": reads.Load(), "memoryHits": hits.Load(), "joined": joins.Load(), "computations": builds.Load(), "help": help}, nil
 	}
 	code := full(strings.ToUpper(p.Get("code")))
 	if code != "" && !validCode.MatchString(code) {
@@ -84,6 +86,9 @@ func query(route string, p url.Values) (any, error) {
 
 	}
 	day := strings.ReplaceAll(p.Get("date"), "-", "")
+	if route == "desk" {
+		return workQuery(dates, day, p)
+	}
 	if route == "market" || route == "indices" || route == "sentiment" {
 		if p.Has("group") {
 			return nil, fmt.Errorf("分组请使用 observe")
@@ -116,7 +121,9 @@ func query(route string, p url.Values) (any, error) {
 	if route == "observe" {
 		return observe(dates, day, p)
 	}
-	if route == "pulse" || route == "cycle" {
+	if route == "pulse" || route == "cycle" || route == "trend" {
+		detail := p.Get("panels") == "1"
+		p.Del("panels")
 		v, e := observe(dates, day, p)
 		if e != nil {
 			return nil, e
@@ -132,9 +139,29 @@ func query(route string, p url.Values) (any, error) {
 			return nil, fmt.Errorf("指数序号无效")
 		}
 		if route == "cycle" {
-			return cycle(v, dates, i)
+			c, err := cycle(v, dates, i)
+			if err == nil && detail {
+				return panelCycle(c), nil
+			}
+			return c, err
 		}
-		return pulse(v, i, p.Get("quick") == "1")
+		if route == "trend" {
+			return panelTrend(v)
+		}
+		q, err := pulse(v, i, p.Get("quick") == "1")
+		if detail && err == nil {
+			points := []obj{}
+			for _, x := range q["rows"].([]obj) {
+				if x["median"] != nil {
+					delete(x, "detail")
+					delete(x, "members")
+					points = append(points, x)
+				}
+			}
+			q["rows"] = points
+			delete(q, "last")
+		}
+		return q, err
 	}
 	if day == "" {
 		day = dates[0]
@@ -152,6 +179,9 @@ func query(route string, p url.Values) (any, error) {
 		codes, e := watchlist("")
 		if e != nil {
 			return nil, e
+		}
+		if p.Get("list") == "1" {
+			return obj{"codes": codes}, nil
 		}
 		d, e := dayFor(day)
 		if e != nil {
@@ -232,6 +262,19 @@ func api(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	path := strings.TrimPrefix(r.URL.Path, "/api/")
 	p := r.URL.Query()
+	if path != "stats" {
+		if path == "desk" {
+			view := p.Get("view")
+			if !slices.Contains([]string{"stocks", "members", "boards", "minute", "kline", "flow", "sparks"}, view) {
+				view = "unknown"
+			}
+			webReads.add("desk." + view)
+		} else {
+			if len(path) < 40 {
+				webReads.add(path)
+			}
+		}
+	}
 	v, e := query(path, p)
 	if e != nil {
 		w.WriteHeader(422)
@@ -248,7 +291,7 @@ func serve() error {
 	if e = os.MkdirAll(dir, 0700); e != nil {
 		return e
 	}
-	www, _ := fs.Sub(assets, "web")
+	www, _ := fs.Sub(assets, "frontend-react/dist")
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/", api)
 	mux.HandleFunc("POST /api/watch", toggleWatch)
@@ -260,8 +303,8 @@ func serve() error {
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if r.URL.Path == "/echarts.min.js" {
-			w.Header().Set("Cache-Control", "public,max-age=86400")
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public,max-age=31536000,immutable")
 		}
 		mux.ServeHTTP(w, r)
 	})}

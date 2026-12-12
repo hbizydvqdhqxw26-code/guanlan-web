@@ -1,0 +1,436 @@
+package main
+
+import (
+	"cmp"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+type counters struct {
+	sync.Mutex
+	values map[string]int64
+}
+
+func (c *counters) add(key string) {
+	c.Lock()
+	defer c.Unlock()
+	if c.values == nil {
+		c.values = map[string]int64{}
+	}
+	c.values[key]++
+}
+func (c *counters) snapshot() map[string]int64 {
+	c.Lock()
+	defer c.Unlock()
+	out := map[string]int64{}
+	for k, n := range c.values {
+		out[k] = n
+	}
+	return out
+}
+
+var webReads, datasetReads, apiAttempts, rawHits counters
+
+// A panel requesting live data must stay on the exact quote that was rendered.
+// Historical classification uses the preceding published membership in replay.
+func workQuery(dates []string, day string, p url.Values) (obj, error) {
+	if day == "" {
+		day = dates[0]
+	}
+	if !slices.Contains(dates, day) {
+		return nil, fmt.Errorf("无此交易日")
+	}
+	anchor := day
+	until := cutoff(day, now())
+	stamp := p.Get("asof")
+	var f *frame
+	var err error
+	if p.Has("until") {
+		if stamp != "" || !validEnd(p.Get("until"), until) {
+			return nil, fmt.Errorf("截止时点无效")
+		}
+		until = p.Get("until")
+		anchor = previousDay(dates, day)
+		if anchor == "" {
+			return nil, fmt.Errorf("缺少上一交易日")
+		}
+		f, err = replayFrame(day, anchor, until)
+	} else if stamp != "" || day == today() && session(dates)["preferLive"] == true {
+		f, err = frameAt(stamp)
+		if err == nil {
+			if f.date != day {
+				return nil, fmt.Errorf("报价日不符")
+			}
+			until = min(until, f.end[:5])
+			if until > "11:30" && until < "13:01" {
+				until = "11:30"
+			}
+			anchor = previousDay(dates, day)
+		}
+	} else {
+		var d *dayData
+		d, err = dayFor(day)
+		if err == nil {
+			f = &frame{date: day, rows: d.Rows}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if anchor == "" {
+		return nil, fmt.Errorf("缺少已完成交易日")
+	}
+	kind := p.Get("view")
+	board := strings.ToUpper(p.Get("board"))
+	code := full(strings.ToUpper(p.Get("code")))
+	// Include the actual market instant, never the time a component mounted.
+	key := fmt.Sprint("desk|", day, "|", anchor, "|", until, "|", f.at, "|", p.Encode())
+	return memo(key, 5*time.Minute, func() (obj, error) {
+		out := obj{"date": day, "cutoff": until, "anchor": anchor, "requested": now().Format(time.DateTime)}
+		switch kind {
+		case "stocks":
+			rows := make([]obj, 0, len(f.rows))
+			for _, q := range f.rows {
+				r := obj{"code": q.Code, "name": q.Name, "pct": q.Pct, "close": q.Close, "prev": q.Prev, "amount": q.Amount, "turn": q.Turn, "ratio": q.Ratio, "pool": q.Pool}
+				if q.High > 0 && q.Close > 0 {
+					r["fromHigh"] = round((q.Close/q.High-1)*100, 2)
+				}
+				if q.Prev > 0 && q.High > 0 {
+					r["peak"] = round((q.High/q.Prev-1)*100, 2)
+				}
+				if q.Spell != "" {
+					r["spell"] = q.Spell
+				}
+				rows = append(rows, r)
+			}
+			slices.SortFunc(rows, func(a, b obj) int { return cmp.Compare(num(b["amount"]), num(a["amount"])) })
+			out["rows"] = rows
+		case "boards":
+			v, e := boardQuotes(anchor, p.Get("group"))
+			if e != nil {
+				return nil, e
+			}
+			out["rows"] = v
+		case "flow":
+			v, e := flow(anchor, p.Get("direction"))
+			if e != nil {
+				return nil, e
+			}
+			out["rows"], out["coverage"] = v["rows"], v["coverage"]
+		case "members":
+			set, e := boardMembers(anchor, board)
+			if e != nil {
+				return nil, e
+			}
+			rows := []obj{}
+			var funds map[string]obj
+			if anchor == day {
+				funds, _ = stockFunds(day)
+			}
+			seen := map[string]bool{}
+			for _, q := range f.rows {
+				if !set[q.Code] {
+					continue
+				}
+				seen[q.Code] = true
+				row := obj{"code": q.Code, "name": q.Name, "price": q.Close, "change_pct": q.Pct, "amount": q.Amount, "turnover_rate": q.Turn, "volume_ratio": q.Ratio, "total_mv": q.Cap, "pe": q.PE, "pb": q.PB, "limit_up": q.Pool == "zt"}
+				if money := funds[q.Code]; money != nil {
+					row["main_net"], row["main_net_pct"] = money["net"], money["netRatio"]
+				}
+				if q.Prev > 0 {
+					row["change"] = round(q.Close-q.Prev, 4)
+				}
+				if q.Vol > 0 {
+					row["volume"] = q.Vol
+				}
+				rows = append(rows, row)
+			}
+			missing := []string{}
+			for c := range set {
+				if !seen[c] {
+					missing = append(missing, c)
+				}
+			}
+			slices.Sort(missing)
+			status := "ok"
+			if len(missing) > 0 {
+				status = "partial"
+			} else if len(set) == 0 {
+				status = "empty"
+			}
+			out["missing"] = missing
+			out["distribution"] = memberDistribution(rows)
+			out["packet"] = obj{"provider": "Tushare dc_member · " + iso(anchor) + " 成分", "layer": "frozen", "as_of": iso(day) + " " + until + ":00", "fetched_at": out["requested"], "status": status, "data": obj{"source_total": len(set), "fetched": len(rows), "rows": rows}}
+			if anchor == day {
+				for _, g := range []string{"industry", "concept", "primary", "detail"} {
+					b, e := boardList(day, g)
+					if e == nil {
+						for _, r := range b["rows"].([]obj) {
+							if r["code"] == board {
+								out["sectorPct"] = r["pct"]
+								return out, nil
+							}
+						}
+					}
+				}
+			}
+		case "sparks":
+			codes := strings.Split(strings.ToUpper(p.Get("codes")), ",")
+			if len(codes) > 40 {
+				return nil, fmt.Errorf("同组最多 40 只")
+			}
+			data, e := peerMinutes(f, until, codes)
+			if e != nil {
+				return nil, e
+			}
+			out["series"] = data
+		case "minute":
+			if benchmarkCode(code) {
+				refs, e := indexSeries(code, previousDay(dates, day))
+				if e != nil {
+					return nil, e
+				}
+				series, e := minuteIndex(code, day, until, stamp != "")
+				if e != nil {
+					return nil, e
+				}
+				rows := []obj{}
+				for _, k := range sessionKeys(1, until) {
+					if point := series[k]; point != nil {
+						rows = append(rows, obj{"time": k, "close": point["close"]})
+					}
+				}
+				out["rows"], out["prev"], out["source"] = rows, refs[len(refs)-1]["close"], "Tushare 指数分钟"
+				return out, nil
+			}
+			if !validCode.MatchString(code) {
+				return nil, fmt.Errorf("无效代码")
+			}
+			m, e := intraday(day, code, until)
+			if e != nil {
+				return nil, e
+			}
+			out["rows"], out["source"] = m["rows"], m["source"]
+			for _, q := range f.rows {
+				if q.Code == code {
+					out["prev"] = q.Prev
+					break
+				}
+			}
+		case "kline":
+			if board != "" {
+				v, e := boardDaily(board, anchor)
+				if e != nil {
+					return nil, e
+				}
+				out["bars"], out["source"] = v, "dc_daily"
+			} else {
+				if !validCode.MatchString(code) {
+					return nil, fmt.Errorf("无效代码")
+				}
+				v, e := stock(anchor, code, p.Get("period"), p.Get("adj"))
+				if e != nil {
+					return nil, e
+				}
+				out["bars"], out["source"], out["note"] = v["bars"], v["source"], v["note"]
+			}
+		default:
+			return nil, fmt.Errorf("未知工作台查询")
+		}
+		return out, nil
+	})
+}
+
+func boardQuotes(day, group string) ([]obj, error) {
+	return memo("deskBoards"+day+group, 15*time.Minute, func() ([]obj, error) {
+		var b obj
+		var err error
+		var flows map[string][]any
+		parallel(func() { b, err = boardList(day, group) }, func() {
+			flows, _ = memo("sectorFunds"+day, 15*time.Minute, func() (map[string][]any, error) {
+				t, e := ts("moneyflow_ind_dc", params{"trade_date": day}, "trade_date,ts_code,name,pct_change,net_amount,net_amount_rate", ttl(day))
+				if e != nil {
+					return nil, e
+				}
+				m := map[string][]any{}
+				for _, r := range t.Items {
+					if str(r[0]) != day || m[str(r[1])] != nil {
+						return nil, fmt.Errorf("板块资金日期或代码异常")
+					}
+					m[str(r[1])] = r
+				}
+				return m, nil
+			})
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := []obj{}
+		for _, r := range b["rows"].([]obj) {
+			code := str(r["code"])
+			v := obj{"changePct": r["pct"], "upCount": r["up"], "downCount": r["down"], "leader": r["leader"].(obj)["name"], "share": r["red"], "count": r["moving"]}
+			if m := flows[code]; m != nil && m[2] == r["name"] {
+				v["mainNet"], v["mainPct"] = m[4], m[5]
+			}
+			out = append(out, obj{"code": strings.TrimSuffix(code, ".DC"), "name": r["name"], "quote": v})
+		}
+		return out, nil
+	})
+}
+
+func benchmarkCode(code string) bool {
+	return slices.ContainsFunc(indices, func(i [2]string) bool { return i[0] == code })
+}
+
+func boardDaily(board, day string) ([]obj, error) {
+	if len(board) != 9 || !strings.HasPrefix(board, "BK") || !strings.HasSuffix(board, ".DC") {
+		return nil, fmt.Errorf("板块代码无效")
+	}
+	return memo("boardDaily"+board+day, 30*time.Minute, func() ([]obj, error) {
+		v, e := ts("dc_daily", params{"ts_code": board, "start_date": shift(day, -720), "end_date": day}, "ts_code,trade_date,close,open,high,low,change,pct_change,vol,amount,swing,turnover_rate", ttl(day))
+		if e != nil {
+			return nil, e
+		}
+		bars := []obj{}
+		for _, r := range v.Items {
+			if r[0] != board || len(str(r[1])) != 8 || str(r[1]) > day || num(r[2]) <= 0 || num(r[5]) <= 0 || num(r[4]) < num(r[2]) || num(r[5]) > num(r[2]) {
+				return nil, fmt.Errorf("板块日线日期或价格异常")
+			}
+			bars = append(bars, obj{"date": r[1], "close": r[2], "open": r[3], "high": r[4], "low": r[5], "pct": r[7], "vol": r[8], "amount": r[9], "amp": r[10], "turn": r[11]})
+		}
+		slices.SortFunc(bars, func(a, b obj) int { return cmp.Compare(str(a["date"]), str(b["date"])) })
+		for i := 1; i < len(bars); i++ {
+			if bars[i]["date"] == bars[i-1]["date"] {
+				return nil, fmt.Errorf("板块重复日线")
+			}
+		}
+		addStudies(bars)
+		return bars, nil
+	})
+}
+
+// Batch only the requested visible stocks and retain the source timestamps.
+// In-session fallback is bounded when the bulk archive has not been published.
+func peerMinutes(f *frame, until string, codes []string) (obj, error) {
+	day := f.date
+	quotes := map[string]float64{}
+	for _, q := range f.rows {
+		quotes[q.Code] = q.Prev
+	}
+	slices.Sort(codes)
+	if len(slices.Compact(slices.Clone(codes))) != len(codes) {
+		return nil, fmt.Errorf("重复证券")
+	}
+	grid := map[string]map[string]obj{}
+	for _, c := range codes {
+		if !validCode.MatchString(c) || quotes[c] <= 0 {
+			return nil, fmt.Errorf("无有效参考价 %s", c)
+		}
+		grid[c] = map[string]obj{}
+	}
+	times := sessionKeys(1, until)
+	if len(times) == 0 {
+		return nil, fmt.Errorf("未到首个交易分钟")
+	}
+	errs := map[string]string{}
+	for batch := range slices.Chunk(codes, batchSize(len(times))) {
+		t, e := ts("stk_mins", params{"ts_code": strings.Join(batch, ","), "freq": "1min", "start_date": iso(day) + " 09:30:00", "end_date": iso(day) + " " + until + ":00"}, "ts_code,trade_time,close", ttl(day))
+		if e != nil {
+			for _, c := range batch {
+				errs[c] = "该批未返回分钟"
+			}
+			continue
+		}
+		for _, r := range t.Items {
+			code, stamp := str(r[0]), str(r[1])
+			if len(stamp) != 19 || stamp[:10] != iso(day) || !slices.Contains(batch, code) || stamp[16:] != ":00" {
+				return nil, fmt.Errorf("同组分钟日期或证券不符")
+			}
+			k := stamp[11:16]
+			if !slices.Contains(times, k) || grid[code][k] != nil {
+				return nil, fmt.Errorf("同组分钟重复或越界")
+			}
+			if num(r[2]) > 0 {
+				grid[code][k] = obj{"time": k, "price": r[2], "pct": round(100*(num(r[2])/quotes[code]-1), 4)}
+			}
+		}
+	}
+	if day == today() {
+		n := 0
+		for _, c := range codes {
+			if len(grid[c]) > 0 || n >= 8 {
+				continue
+			}
+			n++
+			if v, e := intraday(day, c, until); e == nil {
+				for _, r := range v["rows"].([]obj) {
+					k := str(r["time"])
+					if num(r["close"]) > 0 && slices.Contains(times, k) {
+						grid[c][k] = obj{"time": k, "price": r["close"], "pct": round(100*(num(r["close"])/quotes[c]-1), 4)}
+					}
+				}
+			}
+		}
+	}
+	items := []obj{}
+	for _, c := range codes {
+		points := []obj{}
+		for _, k := range times {
+			if v := grid[c][k]; v != nil {
+				points = append(points, v)
+			}
+		}
+		if len(points) == 0 {
+			errs[c] = "分钟缺失"
+			continue
+		}
+		delete(errs, c)
+		if len(points) < len(times) {
+			errs[c] = fmt.Sprintf("%d/%d 分钟", len(points), len(times))
+		}
+		items = append(items, obj{"code": strings.ToLower(c[7:]) + c[:6], "date": iso(day), "pre_close": quotes[c], "points": points, "provider": "Tushare"})
+	}
+	return obj{"items": items, "errors": errs, "trade_date": iso(day), "fetched_at": now().Format(time.DateTime)}, nil
+}
+
+// Match the seven bands of the constituent view. Keep membership on the row
+// so that sorting the table cannot change the drill-down population.
+func memberDistribution(rows []obj) obj {
+	bins := [7]int{}
+	values := []float64{}
+	for _, r := range rows {
+		if r["change_pct"] == nil {
+			continue
+		}
+		v := num(r["change_pct"])
+		i := 6
+		switch {
+		case v < -7:
+			i = 0
+		case v < -3:
+			i = 1
+		case v < 0:
+			i = 2
+		case v == 0:
+			i = 3
+		case v <= 3:
+			i = 4
+		case v <= 7:
+			i = 5
+		}
+		bins[i]++
+		r["band"] = i
+		values = append(values, v)
+	}
+	n := len(values)
+	var median any
+	if n > 0 {
+		slices.Sort(values)
+		median = (values[(n-1)/2] + values[n/2]) / 2
+	}
+	return obj{"bins": bins, "known": n, "missing": len(rows) - n, "up": bins[4] + bins[5] + bins[6], "down": bins[0] + bins[1] + bins[2], "flat": bins[3], "median": median}
+}

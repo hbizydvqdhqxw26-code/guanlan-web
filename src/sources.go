@@ -127,7 +127,7 @@ func session(dates []string) obj {
 	if snapshot {
 		closeDay = previousDay(dates, day)
 	}
-	return obj{"date": day, "days": dates, "phase": phase, "cutoff": cutoff(day, t), "preferLive": snapshot, "closeDate": closeDay, "requested": t.Format(time.DateTime)}
+	return obj{"date": day, "days": dates, "phase": phase, "cutoff": cutoff(day, t), "preferLive": snapshot, "slots": sessionKeys(observationStep, "15:00"), "closeDate": closeDay, "requested": t.Format(time.DateTime)}
 }
 
 type security struct{ Name, Industry, Market, Spell, Listed string }

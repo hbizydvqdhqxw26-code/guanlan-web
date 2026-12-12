@@ -26,11 +26,30 @@ func live() (obj, error) {
 	}
 	return obj{"date": snap.date, "start": snap.start, "end": snap.end, "universe": snap.total, "stats": snap.stats, "leaders": leaders, "losers": losers, "source": "Tushare rt_k · 按最新报价日及有效成交筛选", "at": snap.at[11:], "requested": snap.at}, nil
 }
-func flow(day, direction string) (obj, error) {
-	return memo("flow"+day+direction, 10*time.Minute, func() (obj, error) {
+func stockFunds(day string) (map[string]obj, error) {
+	return memo("fundRows"+day, 15*time.Minute, func() (map[string]obj, error) {
 		t, e := memo("funds"+day, 15*time.Minute, func() (table, error) {
 			return ts("moneyflow_dc", params{"trade_date": day}, "trade_date,ts_code,name,pct_change,net_amount,net_amount_rate,buy_sm_amount", ttl(day))
 		})
+		if e != nil {
+			return nil, e
+		}
+		result := map[string]obj{}
+		for _, r := range t.Items {
+			c := str(r[1])
+			if r[0] != day || result[c] != nil {
+				return nil, fmt.Errorf("资金日期或身份不符")
+			}
+			if r[4] != nil {
+				result[c] = obj{"code": c, "name": r[2], "pct": r[3], "net": num(r[4]) * 10000, "netRatio": r[5], "small": opt(r[6], 10000)}
+			}
+		}
+		return result, nil
+	})
+}
+func flow(day, direction string) (obj, error) {
+	return memo("flow"+day+direction, 10*time.Minute, func() (obj, error) {
+		funds, e := stockFunds(day)
 		if e != nil {
 			return nil, e
 		}
@@ -39,20 +58,13 @@ func flow(day, direction string) (obj, error) {
 			return nil, e
 		}
 		rows := make([]obj, 0, len(d.Rows))
-		for _, r := range t.Items {
-			if r[0] != day {
-				return nil, fmt.Errorf("资金日期不符")
+		for _, q := range d.Rows {
+			if f, ok := funds[q.Code]; ok {
+				rows = append(rows, obj{"code": q.Code, "name": q.Name, "close": q.Close, "pct": q.Pct, "net": f["net"], "netRatio": f["netRatio"], "small": f["small"]})
 			}
-			if _, ok := d.ByCode[str(r[1])]; !ok {
-				continue
-			}
-			if r[4] == nil {
-				continue
-			}
-			rows = append(rows, obj{"code": r[1], "name": r[2], "pct": r[3], "net": num(r[4]) * 10000, "netRatio": r[5], "small": opt(r[6], 10000)})
 		}
 		slices.SortFunc(rows, func(a, b obj) int {
-			c := cmp.Compare(num(b["net"]), num(a["net"]))
+			c := cmp.Or(cmp.Compare(num(b["net"]), num(a["net"])), cmp.Compare(str(a["code"]), str(b["code"])))
 			if direction == "out" {
 				return -c
 			}

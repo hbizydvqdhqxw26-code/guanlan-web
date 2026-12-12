@@ -97,6 +97,7 @@ func watchlist(toggle string) ([]string, error) {
 	return codes, nil
 }
 func toggleWatch(w http.ResponseWriter, r *http.Request) {
+	webReads.add("watch.toggle")
 	code := r.URL.Query().Get("code")
 	if !validCode.MatchString(code) || r.Header.Get("X-Guanlan") != "watch" || r.Header.Get("Origin") != "http://"+r.Host {
 		http.Error(w, "invalid watch request", 403)

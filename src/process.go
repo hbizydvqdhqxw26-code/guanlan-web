@@ -21,15 +21,19 @@ func priceBands(day string) (table, error) {
 // Resolve labels as of the preceding session. A listing without such a
 // label remains a code. Names never decide eligibility in a replay.
 func priorNames(prev string) map[string]string {
-	names,_:=memo("historicalNames"+prev, time.Hour,func()(map[string]string,error){
-		t,e:=ts("bak_basic",params{"trade_date":prev},"ts_code,trade_date,name",ttl(prev))
-		if e!=nil{return nil,e}
-		out:=map[string]string{}
-		for _,r:=range t.Items {
-			if r[1]!=prev||!validCode.MatchString(str(r[0])){return nil,fmt.Errorf("历史简称日期或代码不符")}
-			out[str(r[0])]=str(r[2])
+	names, _ := memo("historicalNames"+prev, time.Hour, func() (map[string]string, error) {
+		t, e := ts("bak_basic", params{"trade_date": prev}, "ts_code,trade_date,name", ttl(prev))
+		if e != nil {
+			return nil, e
 		}
-		return out,nil
+		out := map[string]string{}
+		for _, r := range t.Items {
+			if r[1] != prev || !validCode.MatchString(str(r[0])) {
+				return nil, fmt.Errorf("历史简称日期或代码不符")
+			}
+			out[str(r[0])] = str(r[2])
+		}
+		return out, nil
 	})
 	return names
 }
@@ -95,14 +99,14 @@ func rebuild(day, prev, through string, step int, live bool) (processResult, err
 	if day == today() {
 		period = 5 * time.Minute
 	}
-	id := fmt.Sprintf("intraday-v4-%s-%d-%s", day, step, through)
+	id := fmt.Sprintf("intraday-v5-%s-%d-%s", day, step, through)
 	return memo(id, 10*time.Minute, func() (processResult, error) {
 		return cached(id, period, func() (processResult, error) {
 			bounds, e := priceBands(day)
 			if e != nil {
 				return processResult{}, e
 			}
-			cohort,_ := limitList(prev)
+			cohort, _ := limitList(prev)
 			var base processResult
 			if live {
 				prefix.Lock()
@@ -223,26 +227,31 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 		}
 		tables[i] = table{}
 	}
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	for _, timeKey := range slots {
-		size:=len(prior)
-		if prior==nil {size=-1}
+		size := len(prior)
+		if prior == nil {
+			size = -1
+		}
 		r := processMinute(timeKey, grid[timeKey], state, size)
 		if r != nil {
 			result.Rows = append(result.Rows, r)
 		}
 		for c := range grid[timeKey] {
-			seen[c] = true
+			seen[c]++
 		}
 	}
 	result.Returned = len(seen)
 	for _, c := range codes {
-		if !seen[c] {
+		if seen[c] == 0 {
 			if state[c].amount > 0 {
 				return processResult{}, fmt.Errorf("增量分钟缺少已有成交的证券")
 			}
 			result.Missing = append(result.Missing, c)
 			continue
+		}
+		if seen[c] != len(slots) {
+			return processResult{}, fmt.Errorf("分钟缺口 %s 有 %d/%d 点", c, seen[c], len(slots))
 		}
 		b := grid[through][c]
 		if b.Code == "" {
@@ -265,7 +274,7 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 	var sum float64
 	denom, touch, atUp, atDown, yCount, yUp, high := 0, 0, 0, 0, 0, 0, 0
 	sets := map[string][]string{"atUp": {}, "atDown": {}, "touched": {}, "offHigh": {}, "priorMatched": {}}
-	detail:=map[string]obj{}
+	detail := map[string]obj{}
 	for c, b := range g {
 		q := state[c]
 		q.amount += b.Amount
@@ -279,8 +288,8 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 			continue
 		}
 		denom++
-		if q.high==q.up||b.Close==q.down||q.prior>0 {
-			detail[c]=obj{"pct":pct,"close":b.Close,"amount":round(q.amount,0)}
+		if q.high == q.up || b.Close == q.down || q.prior > 0 {
+			detail[c] = obj{"pct": pct, "close": b.Close, "amount": round(q.amount, 0)}
 		}
 		if q.high == q.up {
 			touch++
@@ -312,7 +321,7 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 	}
 	m := summarize(rows)
 	r := obj{"time": key, "up": m["up"], "flat": m["flat"], "down": m["down"], "median": m["median"], "total": m["total"], "bandTotal": denom, "received": len(g), "priorMatched": yCount, "prior": prior, "members": sets}
-	r["detail"]=detail
+	r["detail"] = detail
 	for _, list := range sets {
 		slices.Sort(list)
 	}
@@ -321,12 +330,20 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 		r["atDown"] = atDown
 		r["touched"] = touch
 		r["offHigh"] = touch - atUp
+		if touch > 0 {
+			r["atLimitPct"] = round(100*float64(atUp)/float64(touch), 2)
+		}
 		r["height"] = high
 	}
 	if yCount > 0 {
 		r["premium"] = round(sum/float64(yCount), 2)
 		r["promotion"] = round(float64(yUp)*100/float64(yCount), 2)
 	}
-	if prior<0{delete(r,"prior");delete(r,"priorMatched");delete(r,"height");delete(sets,"priorMatched")}
+	if prior < 0 {
+		delete(r, "prior")
+		delete(r, "priorMatched")
+		delete(r, "height")
+		delete(sets, "priorMatched")
+	}
 	return r
 }

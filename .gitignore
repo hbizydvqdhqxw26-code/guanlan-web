@@ -20,3 +20,5 @@
 *.sqlite*
 node_modules/
 .gitkeep
+
+/src/frontend-react/dist/

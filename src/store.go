@@ -140,7 +140,10 @@ func cached[T any](key string, ttl time.Duration, f func() (T, error)) (T, error
 	return v, e
 }
 func ts(name string, p params, fields string, ttl time.Duration) (table, error) {
-	return cached("ts2"+name+string(toJSON(p))+fields, ttl, func() (table, error) {
+	datasetReads.add(name)
+	miss := false
+	result, err := cached("ts2"+name+string(toJSON(p))+fields, ttl, func() (table, error) {
+		miss = true
 		v, e := request(name, p, fields)
 		if e != nil {
 			return v, e
@@ -183,6 +186,10 @@ func ts(name string, p params, fields string, ttl time.Duration) (table, error) 
 		}
 		return v, nil
 	})
+	if !miss && err == nil {
+		rawHits.add(name)
+	}
+	return result, err
 }
 func ttl(d string) time.Duration {
 	if d >= today() {

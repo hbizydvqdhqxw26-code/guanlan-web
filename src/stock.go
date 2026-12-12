@@ -21,11 +21,21 @@ func stock(day, code, period, adj string) (obj, error) {
 	if !slices.Contains([]string{"D", "W", "M"}, period) || !slices.Contains([]string{"raw", "qfq", "hfq"}, adj) {
 		return nil, fmt.Errorf("无效周期或复权方式")
 	}
+	series := "daily"
+	if benchmarkCode(code) {
+		if adj != "raw" {
+			return nil, fmt.Errorf("指数不支持复权")
+		}
+		series = "index_daily"
+	}
 	return memo("k"+code+day+period+adj, 20*time.Minute, func() (obj, error) {
 		params := params{"ts_code": code, "start_date": shift(day, -1250), "end_date": day}
-		daily, e := memo("symbol"+day+code, 15*time.Minute, func() (table, error) { return ts("daily", params, dailyFields, ttl(day)) })
+		daily, e := memo("symbol"+day+code, 15*time.Minute, func() (table, error) { return ts(series, params, dailyFields, ttl(day)) })
 		if e != nil {
 			return nil, e
+		}
+		if len(daily.Items) == 0 {
+			return nil, fmt.Errorf("该标的没有可用日线")
 		}
 		data := slices.Clone(daily.Items)
 		slices.SortFunc(data, func(a, b []any) int { return cmp.Compare(str(a[1]), str(b[1])) })
@@ -87,20 +97,9 @@ func stock(day, code, period, adj string) (obj, error) {
 			}
 		}
 		builds.Add(1)
-		closes, highs, lows := []float64{}, []float64{}, []float64{}
-		for _, r := range bars {
-			closes = append(closes, num(r["close"]))
-			highs = append(highs, num(r["high"]))
-			lows = append(lows, num(r["low"]))
-		}
-		dif, dea, hist := calcMACD(closes, 12, 26, 9)
-		k, d, j := calcKDJ(highs, lows, closes, 9, 3, 3)
-		for key, values := range map[string][]float64{"ma5": fnSMA(closes, 5), "ma10": fnSMA(closes, 10), "ma20": fnSMA(closes, 20), "ma60": fnSMA(closes, 60), "dif": dif, "dea": dea, "macd": hist, "k": k, "d": d, "j": j, "rsi": calcRSI(closes, 14)} {
-			for i, n := range values {
-				if !math.IsNaN(n) {
-					bars[i][key] = round(n, 4)
-				}
-			}
+		addStudies(bars)
+		if series == "index_daily" {
+			return obj{"date": day, "asof": prevDay, "code": code, "bars": bars, "period": period, "adj": adj, "source": "Tushare index_daily"}, nil
 		}
 		info, e := dayFor(day)
 		if e != nil {
@@ -216,4 +215,33 @@ func limitDays(s string) int {
 		n = 10
 	}
 	return min(n, 30)
+}
+
+func addStudies(bars []obj) {
+	if len(bars) == 0 {
+		return
+	}
+	for _, r := range bars {
+		if prev := num(r["prev"]); prev > 0 {
+			r["amp"] = round((num(r["high"])-num(r["low"]))/prev*100, 2)
+			r["openPct"] = round((num(r["open"])/prev-1)*100, 2)
+		}
+	}
+	closes, highs, lows := []float64{}, []float64{}, []float64{}
+	volumes := make([]float64, 0, len(bars))
+	for _, r := range bars {
+		closes = append(closes, num(r["close"]))
+		volumes = append(volumes, num(r["vol"]))
+		highs = append(highs, num(r["high"]))
+		lows = append(lows, num(r["low"]))
+	}
+	dif, dea, hist := calcMACD(closes, 12, 26, 9)
+	k, d, j := calcKDJ(highs, lows, closes, 9, 3, 3)
+	for key, values := range map[string][]float64{"vol5": fnSMA(volumes, 5), "vol10": fnSMA(volumes, 10), "ma5": fnSMA(closes, 5), "ma10": fnSMA(closes, 10), "ma20": fnSMA(closes, 20), "ma30": fnSMA(closes, 30), "ma60": fnSMA(closes, 60), "dif": dif, "dea": dea, "macd": hist, "k": k, "d": d, "j": j, "rsi": calcRSI(closes, 14)} {
+		for i, n := range values {
+			if !math.IsNaN(n) {
+				bars[i][key] = round(n, 4)
+			}
+		}
+	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -378,6 +379,12 @@ func sampleMembers(rows []quote, group string) ([]obj, error) {
 			hit = q.Pct == 0
 		case "above":
 			hit = q.VWAP > 0 && q.Close > q.VWAP
+		case "bigUp":
+			hit = q.Pct > 5
+		case "bigDown":
+			hit = q.Pct < -5
+		case "主板", "科创板", "北交所", "创业板":
+			hit = boardFor(q.Code) == group
 		case "all":
 			hit = true
 		default:
@@ -406,7 +413,7 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		if e != nil {
 			return nil, e
 		}
-		prior,_ := limitList(prev)
+		prior, _ := limitList(prev)
 		refs := map[string]float64{}
 		names := priorNames(prev)
 		for _, r := range t.Items {
@@ -470,7 +477,7 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 	}
 	until := cutoff(day, now())
 	replay := p.Has("until")
-	live := explicit || !replay && day == today() && session(dates)["preferLive"] == true
+	live := explicit || !replay && day == today() && (p.Get("asof") != "" || session(dates)["preferLive"] == true)
 	indexSource := "Tushare index_daily"
 	switch {
 	case replay:
@@ -520,7 +527,7 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 		if e != nil {
 			return nil, e
 		}
-		return obj{"date": day, "group": g, "rows": list, "at": f.at}, nil
+		return obj{"date": day, "group": g, "cutoff": until, "rows": list, "at": f.at}, nil
 	}
 	prev := previousDay(dates, day)
 	if prev == "" {
@@ -543,7 +550,7 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 				}
 			}
 		}
-		if x["pct"] != nil && f.stats["median"] != nil && (!live || str(x["time"])[:5] == f.end[:5]) {
+		if x["pct"] != nil && f.stats["median"] != nil && (!live || strings.HasPrefix(str(x["time"]), f.end[:5])) {
 			x["gap"] = round(num(x["pct"])-num(f.stats["median"]), 2)
 			x["opposite"] = num(x["pct"])*num(f.stats["median"]) < 0
 		}
@@ -551,6 +558,43 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 	}
 	index = aligned
 	result := obj{"date": day, "live": live, "indexSource": indexSource, "replay": replay, "phase": phase, "cutoff": until, "estimated": live || replay, "postPending": live && phase == "已收盘", "previous": prev, "market": f.stats, "emotion": f.sent, "indices": index, "universe": f.total, "requested": now().Format(time.DateTime)}
+	if p.Get("panels") == "1" {
+		result["breadth"] = splitBreadth(f.rows)
+		prices := map[string]quote{}
+		for _, q := range f.rows {
+			prices[q.Code] = q
+		}
+		mood := maps.Clone(f.sent)
+		for _, k := range []string{"zt", "zb", "dt", "yzt"} {
+			group, ok := f.sent[k].([]obj)
+			if !ok {
+				continue
+			}
+			rows := []obj{}
+			for _, r := range group {
+				x := maps.Clone(r)
+				if q, found := prices[str(r["code"])]; found {
+					x["close"] = q.Close
+					x["amount"] = q.Amount
+				}
+				rows = append(rows, x)
+			}
+			mood[k] = rows
+		}
+		result["emotion"] = mood
+		result["structure"] = sentimentDetails(f.sent, live || replay)
+		trimmed := make([]obj, 0, len(index))
+		for _, x := range index {
+			item := obj{}
+			for _, k := range []string{"name", "code", "close", "pct", "gap", "time", "opposite"} {
+				if x[k] != nil {
+					item[k] = x[k]
+				}
+			}
+			trimmed = append(trimmed, item)
+		}
+		result["indices"] = trimmed
+	}
 	if replay {
 		result["at"], result["limitCoverage"] = f.at, f.limitCoverage
 	}

@@ -1,332 +1,200 @@
+// Requires a running candidate, Chrome and Playwright. No mocks or route interception.
 const { chromium } = require(process.env.PW || 'playwright')
-const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const root = (process.env.WEB_LIVE || 'http://127.0.0.1:17866') + '/'
-const dir = __dirname + '/../output/verify/phase1/'
-async function run() {
-  fs.mkdirSync(dir, { recursive: true })
+const path = require('node:path')
+const assert = require('node:assert/strict')
+const out = path.resolve(__dirname, '../output/verify')
+fs.mkdirSync(out, { recursive: true })
+const base = process.env.WEB_LIVE || 'http://127.0.0.1:17867'
+const report = { views: [], errors: [], drill: [] }
+
+;(async () => {
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
-  const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
-  const log = { errors: [], timing: [], calls: 0, externalBrowser: [] }
-  page.on('console', (m) => {
-    if (m.type() === 'error') log.errors.push(m.text())
+  const p = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1560, height: 1080 } })
+  const req = []
+  p.setDefaultTimeout(12000)
+  const status = async () => (await p.request.get(base + '/api/stats')).json()
+  const shot = async (name) => {
+    await p.mouse.move(4, 4)
+    await p.waitForTimeout(250)
+    await p.screenshot({ path: path.join(out, 'desk-' + name + '.png') })
+  }
+  const close = async () => {
+    await p.keyboard.press('Escape')
+    await p.locator('dialog').waitFor({ state: 'hidden' })
+  }
+  const dialog = p.locator('dialog')
+  const group = async (selector, count) => {
+    const before = await status()
+    await p.click(selector)
+    if (count) await dialog.locator('tbody tr').first().waitFor()
+    assert.equal(await dialog.locator('tbody tr').count(), Math.min(80, count))
+    const title = await dialog.locator('div').first().innerText()
+    assert.ok(title.includes(count + ' 家'), title)
+    const after = await status()
+    report.drill.push({ title, requests: req.splice(0), external: after.external - before.external })
+    stats = after
+  }
+  p.on('request', (r) => {
+    const u = new URL(r.url())
+    if (u.origin !== new URL(base).origin) report.errors.push('foreign origin ' + u.origin)
+    if (u.pathname.startsWith('/api/')) req.push(u.pathname.slice(5) + u.search)
   })
-  page.on('pageerror', (e) => log.errors.push(e.message))
-  page.on('request', (req) => {
-    if (!req.url().startsWith(root)) log.externalBrowser.push(req.url())
-    if (req.url().includes('/api/')) log.calls++
+  p.on('response', (r) => {
+    if (r.status() >= 400) report.errors.push(r.status() + ' ' + r.url())
   })
-  page.setDefaultTimeout(125000)
-  const loc = (s) => page.locator(s).first()
-  const wait = async (s) => loc(s).waitFor({ state: 'visible' })
-  const click = async (s) => loc(s).click()
-  const shot = async (n) => {
-    await page.screenshot({ path: dir + 'web-' + n + '.png' })
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-    assert.ok(overflow <= 1, n + ' horizontal overflow ' + overflow)
-    console.log(n, 'OK')
-  }
-  const open = async (k, sel) => {
-    const start = performance.now()
-    await click('nav a[href^="#' + k + '?"]')
-    await wait(sel)
-    log.timing.push([k, Math.round(performance.now() - start)])
-  }
-  const text = async (s) => loc(s).innerText()
-  const selected = async (k) => wait('[data-val="' + k + '"].on')
-  const tab = async (k) => {
-    await click('[data-val="' + k + '"]')
-    await selected(k)
-  }
-  const api = async (name) => await (await page.request.get(root + 'api/' + name)).json()
-  let starred = false
-  try {
-    const start = performance.now()
-    const calendar=await api('calendar')
-    if(calendar.date==='20261211'&&!calendar.preferLive){
-      await page.goto(root)
-      await wait('#dist canvas')
-      assert.equal(await page.locator('#date select').inputValue(),calendar.date)
-    }else await page.goto(root + '#market?date=20261211')
-    await wait('#dist canvas')
-    log.firstMarketMs = Math.round(performance.now() - start)
-    assert.match(await text('main'), /2,924/)
-    await shot('market')
-    const verifyMembers = async (selector, n) => {
-      if (selector) await click(selector)
-      await wait('#memberRows')
-      assert.match(await text('.memberinfo'), new RegExp(n.toLocaleString('en-US') + ' 家'))
-      assert.equal(await page.locator('#memberRows tbody tr').count(), Math.min(n,80))
-    }
-    const inspect = async (route, expected) => {
-      const start=performance.now()
-      await page.goto(root+'#'+route)
-      await wait('.cycle')
-      await wait('#pulseHost .hint')
-      await wait(expected)
-      log.timing.push([route,Math.round(performance.now()-start)])
-    }
-    const closeList=()=>click('dialog [data-close]')
-    await wait('#rhythm canvas')
-    await wait('.cycle')
-    await shot('divergence')
-    await verifyMembers('.rung button[aria-label="昨日3板 · 今日表现"]',4)
-    assert.equal(await page.locator('#memberRows tr[data-date="20261211"]').count(),4)
-    await shot('failed-rung')
-    await closeList()
-    await verifyMembers('.breadthcounts button.up',2924)
-    await click('#paging [data-more]')
-    assert.match(await text('#paging'),/81–160/)
-    await page.fill('#detail input','000721')
-    await page.locator('#memberRows [data-member-code="000721.SZ"]').waitFor()
-    await closeList()
-    await click('#pulseHost summary')
-    await verifyMembers('.touch button[aria-label="开盘–09:35 · 收盘炸板"]',4)
-    await closeList()
-    await click('#pulseHost summary')
-    await verifyMembers('#pulseHost button[aria-label="15:00 分钟末价与日线收盘价不同"]',263)
-    await closeList()
-    await page.evaluate(()=>window.scrollTo(0,0))
-    await loc('#dist canvas').scrollIntoViewIfNeeded()
-    const area=await loc('#dist canvas').boundingBox()
-    await page.mouse.click(area.x+area.width*6.5/11,area.y+area.height-33)
-    await verifyMembers('',1991)
-    await closeList()
-    const morningRequests=[]
-    const track=req=>{if(req.url().includes('/api/'))morningRequests.push(new URL(req.url()))}
-    page.on('request',track)
-    await click('.observebar a[href*="until=11"]')
-    await wait('#rhythm canvas')
-    await wait('.cycle')
-    assert.match(await text('.breadthcounts'),/1,332/)
-    assert.match(await text('#rhythmInfo'),/11:00/)
-    assert.match(await text('#volumeNote'),/-6.52%/)
-    assert.equal(await page.locator('#rankings').count(),0)
-    await shot('morning')
-    await verifyMembers('#rhythmInfo [data-point="touched"]',56)
-    await shot('touch-list')
-    await closeList()
-    await verifyMembers('.breadthcounts button.down',4049)
-    await page.fill('#detail input','000001.SZ')
-    await page.fill('#detail input','')
-    await click('#memberRows tr[data-member-code]')
-    await wait('#minuteDetail canvas')
-    assert.match(await text('#detail'),/11:00/)
-    await shot('minute-cutoff')
-    await closeList()
-    await click('nav a[href^="#sentiment?"]')
-    await wait('.matrix')
-    await wait('#rhythm canvas')
-    assert.match(page.url(),/until=11/)
-    assert.equal(await page.locator('.touch').count(),0)
-    page.off('request',track)
-    assert.ok(morningRequests.length>4)
-    for (const u of morningRequests){
-      if(!u.pathname.endsWith('calendar'))assert.equal(u.searchParams.get('until'),'11:00',u.href)
-    }
-    await inspect('market?date=20261208','#rhythm canvas')
-    assert.match(await text('.breadthcounts'),/5,235/)
-    await shot('broad-up')
-    await inspect('market?date=20261209','#rhythm canvas')
-    assert.match(await text('.breadthcounts'),/4,463/)
-    await loc('#rhythm canvas').hover({position:{x:125,y:39}})
-    await page.waitForFunction(()=>!document.querySelector('#rhythmInfo').innerText.startsWith('15:00'))
-    await shot('intraday')
-    const pointer=await text('#rhythmInfo')
-    await loc('#comparison canvas').hover({position:{x:305,y:60}})
-    await page.waitForFunction(previous=>document.querySelector('#rhythmInfo').innerText!==previous,pointer)
-    await inspect('market?date=20261204','#rhythm canvas')
-    assert.match(await text('.breadthcounts'),/5,096/)
-    await shot('broad-down')
-    await verifyMembers('.outcomes button[aria-label="昨涨停 → 跌停"]',14)
-    await shot('loss-list')
-    await closeList()
-    await verifyMembers('.cycle tr:nth-child(7) td:nth-last-child(2) button',57)
-    await closeList()
-    await click('a[href^="#sentiment?"]')
-    await wait('.matrix')
-    await wait('#rhythm canvas')
-    await loc('.matrix [data-xy="20261203-6"] button[data-path]').click()
-    await page.mouse.move(2,2)
-    assert.ok(await page.locator('.matrix td.traced').count()>=2)
-    await shot('trajectory')
-    await verifyMembers('[data-xy="20261203-1"] .matrixcount',74)
-    const selectedPath=await loc('#memberRows [data-tracepick]').getAttribute('data-tracepick')
-    await click('#memberRows [data-tracepick]')
-    await wait('.matrix [data-xy="20261203-1"].traced')
-    assert.ok(selectedPath)
-    await verifyMembers('[data-xy="20261203-6"] .matrixcount',1)
-    await click('#memberRows tr[data-member-code]')
-    await page.waitForURL(/stock.*20261203/)
-    await inspect('market?mode=live','.breadthcounts')
-    await verifyMembers('.poolsummary button[aria-label="触板未封"]',(await api('observe?mode=live')).emotion.zbCount)
-    await closeList()
-    await shot('snapshot')
-    await click('nav a[href^="#sentiment?"]')
-    await wait('.matrix')
-    assert.match(page.url(),/mode=live/)
-    for(const width of [1024,390]){
-      await page.setViewportSize({width,height:900})
-      await inspect('market?date=20261211','#rhythm canvas')
-      await shot('watch-'+width)
-      await verifyMembers('.rungs button[aria-label="昨日3板 · 今日表现"]',4)
-      await shot('list-'+width)
-      await closeList()
-    }
-    await page.setViewportSize({width:1440,height:960})
-    await inspect('market?date=20261211','#dist canvas')
-    await click('button[data-step="1"]')
-    await page.getByText('4,671', { exact: true }).first().waitFor()
-    await click('button[data-step="-1"]')
-    await page.getByText('2,924', { exact: true }).first().waitFor()
-    await click('.ticker:nth-child(2)')
-    await wait('.ticker:nth-child(2).active')
-    await tab(20)
-    await click('tr[data-sector="百货"]')
-    await wait('tr[data-sector="百货"].sel')
-    await open('screen', '#filters')
-    await shot('screen')
-    await click('[data-preset="1"]')
-    await wait('[data-preset="1"].on')
-    assert.match(await text('main'), /42 只命中/)
-    await shot('first')
-    await click('th[data-sort="pct"]')
-    await page.waitForURL(/sort=pct/)
-    await wait('#filters')
-    const downloading = page.waitForEvent('download')
-    await click('[data-export]')
-    const download = await downloading
-    const raw = fs.readFileSync(await download.path(), 'utf8')
-    assert.equal(raw.trim().split(/\r?\n/).length, 43)
-    await click('[data-preset="5"]')
-    await wait('[data-preset="5"].on')
-    await wait('tr[data-code]')
-    await page.fill('input[name="minpct"]', '5')
-    await click('#filters [type="submit"]')
-    await page.waitForURL(/minpct=5/)
-    await wait('tr[data-code]')
-    await open('sentiment', '.matrix')
-    await shot('sentiment')
-    for (const k of ['zb', 'dt', 'yzt', 'lhb']) {
-      await tab(k)
-      await wait('tbody tr')
-    }
-    await click('tr[data-seat="000530.SZ"]')
-    await wait('dialog tbody tr')
-    await shot('seats')
-    await click('[data-close]')
-    await open('sectors', '#relation canvas')
-    await page.fill('#findBoard', '电池')
-    await click('tr[data-sector="电池"]')
-    await wait('tr[data-sector="电池"].sel')
-    assert.match(await text('main'), /109 \/ 109/)
-    assert.match(await text('main'), /0\.28%/)
-    await shot('sectors')
-    await tab('bins')
-    await wait('#relation canvas')
-    await tab('concept')
-    await page.fill('#findBoard', '人形机器人')
-    await click('tr[data-sector="人形机器人"]')
-    await wait('tr[data-sector="人形机器人"].sel')
-    await shot('concept')
-    await click('a[href*="BK1184.DC"]')
-    await wait('#filters')
-    assert.match(await text('main'), /352 只命中/)
-    const exportReady = page.waitForEvent('download')
-    await click('[data-export]')
-    const members = await exportReady
-    assert.equal(
-      fs
-        .readFileSync(await members.path(), 'utf8')
-        .trim()
-        .split(/\r?\n/).length,
-      353,
+  p.on('pageerror', (e) => report.errors.push(e.message))
+  p.on('console', (m) => {
+    if (m.type() === 'error') report.errors.push(m.text())
+  })
+  let stats = await status()
+  report.pid = stats.pid
+  const cal = await (await p.request.get(base + '/api/calendar')).json()
+  report.defaultDay = cal.date
+  stats = await status()
+  const view = async (day, until, up, down, zt, action, name) => {
+    const start = Date.now()
+    await action()
+    await p.waitForFunction(
+      ([day, until]) =>
+        document.querySelector('[role=status]')?.innerText.includes('15 分钟重算') &&
+        document
+          .querySelector('[role=status]')
+          .innerText.replaceAll('-', '')
+          .includes(day + ' ' + until) &&
+        document.querySelectorAll('[data-panel="大盘温度"] canvas').length >= 2 &&
+        document.querySelector('[data-rung="2"]') &&
+        document.querySelector('[data-panel*=逐日] table tbody tr'),
+      [day, until || '15:00'],
+      { timeout: 155000 },
     )
-    await open('live', 'table tbody tr')
-    await wait('[data-val="out"]')
-    await shot('live')
-    await tab('out')
-    await shot('out')
-    await page.fill('#search input', '300750')
-    await click('#suggest [data-code="300750.SZ"]')
-    await wait('#chart canvas')
-    await wait('#book .split')
-    await shot('stock')
-    const orig = (await api('watch')).codes
-    if (process.env.WEB_TEST_WATCH==='1' && !orig.includes('300750.SZ')) {
-      await click('[data-star]')
-      await wait('[data-star].gold')
-      starred = true
-      await page.reload()
-      await wait('[data-star].gold')
-      await click('[data-star]')
-      await wait('[data-star]:not(.gold)')
-      starred = false
-      assert.deepEqual((await api('watch')).codes, orig)
+    const ms = Date.now() - start
+    await p.waitForTimeout(200)
+    const metric = async (id) =>
+      parseInt(
+        (
+          await p
+            .locator('[data-metric=' + id + '] b')
+            .first()
+            .innerText()
+        ).replaceAll(',', ''),
+        10,
+      )
+    const values = [await metric('up_count'), await metric('down_count'), await metric('zt_count')]
+    const calls = req.splice(0)
+    const now = await status()
+    const delta = (key) =>
+      Object.fromEntries(
+        Object.entries(now[key])
+          .map(([k, n]) => [k, n - (stats[key][k] || 0)])
+          .filter(([, n]) => n),
+      )
+    const record = {
+      httpReads: delta('httpReads'),
+      datasets: delta('datasets'),
+      tushare: delta('tushare'),
+      rawCache: delta('rawCache'),
+      memoryHits: now.memoryHits - stats.memoryHits,
+      name,
+      day,
+      until,
+      ms,
+      values,
+      calls,
+      external: now.external - stats.external,
+      joined: now.joined - stats.joined,
+      diskHits: now.diskHits - stats.diskHits,
     }
-    for (const k of ['qfq', 'hfq', 'raw', 'W', 'M', 'D', 'macd', 'kdj', 'rsi']) {
-      await tab(k)
-      await wait('#chart canvas')
+    stats = now
+    report.views.push(record)
+    console.log(JSON.stringify(record))
+    if (up != null) assert.equal(values[0], up)
+    if (down != null) assert.equal(values[1], down)
+    assert.equal(values[2], zt)
+    const marketCalls = calls.filter(
+      (c) => !c.startsWith('calendar') && !c.startsWith('desk') && !c.startsWith('watch'),
+    )
+    assert.deepEqual(marketCalls.map((c) => c.split('?')[0]).sort(), ['cycle', 'observe', 'pulse', 'trend'])
+    assert.equal(new Set(calls).size, calls.length)
+    for (const c of calls.filter((c) => !c.startsWith('calendar') && !c.startsWith('watch'))) {
+      const q = new URLSearchParams(c.split('?')[1])
+      assert.equal(q.get('date'), day)
+      assert.equal(q.get('until') || '', until)
     }
-    await shot('rsi')
-    for (const kind of ['notice', 'report']) {
-      await click('[data-paper="' + kind + '"]')
-      await wait('dialog a[target="_blank"]')
-      assert.match(await loc('dialog a').getAttribute('href'), /^https:\/\/data\.eastmoney\.com\//)
-      await shot(kind)
-      await click('[data-close]')
-    }
-    await tab('min')
-    await wait('#chart canvas')
-    assert.equal(await text('#replayTime'), '15:00')
-    assert.equal(await loc('#replay').inputValue(), '241')
-    await shot('minute')
-    await loc('#replay').press('Home')
-    assert.equal(await text('#replayTime'), '09:30')
-    await click('#play')
-    await page.waitForFunction(() => document.querySelector('#replay').value > 2)
-    await click('#play')
-    await loc('#replay').press('End')
-    assert.equal(await text('#replayTime'), '15:00')
-    await open('history', '#history canvas')
-    await shot('history')
-    await tab('30')
-    assert.equal(await page.locator('main tbody tr').count(), 30)
-    await tab('track')
-    await wait('#anchor')
-    await shot('track')
-    await open('market', '#dist canvas')
-    await click('button[data-name="西安饮食"]')
-    await wait('[data-star="000721.SZ"]')
-    await open('market', '#dist canvas')
-    await page.setViewportSize({ width: 390, height: 844 })
-    await page.reload()
-    await wait('#dist canvas')
-    await shot('mobile')
-    for (const [k, selector] of [
-      ['sectors', '#relation canvas'],
-      ['sentiment', '.matrix'],
-      ['stock', '#chart canvas'],
-      ['screen', '#filters'],
-      ['history', '#history canvas'],
-    ]) {
-      await open(k, selector)
-      await shot('narrow-' + k)
-    }
-    assert.deepEqual(log.errors, [])
-    assert.deepEqual(log.externalBrowser, [])
-    log.passed = true
+    if (name) await shot(name)
+  }
+  try {
+    await view(
+      '20261211',
+      '',
+      2924,
+      2479,
+      57,
+      () => p.goto(base + (cal.date === '20261211' ? '' : '/?date=20261211')),
+      'market',
+    )
+    assert.equal(await p.evaluate(() => !!(window.go || window.runtime || window.wails)), false)
+    const indexButtons = p.locator('[data-panel="大盘温度"] button[title^="切换到"]')
+    assert.equal(await indexButtons.count(), 5)
+    await indexButtons.nth(1).click()
+    await p
+      .locator('[aria-label*="深证成指"][role="img"] canvas')
+      .first()
+      .hover({ position: { x: 145, y: 60 } })
+    await indexButtons.nth(0).click()
+    await p.locator('[data-panel=大盘温度] header').first().hover()
+    await p.click('[aria-label="放大大盘温度"]')
+    await p.waitForTimeout(300)
+    const w = await p.locator('[data-maximized]').boundingBox()
+    assert.ok(w.width > 1400)
+    await p.click('[aria-label="还原"]')
+    await group('[data-rung="4"]', 4)
+    await dialog.locator('tbody tr').first().click()
+    assert.ok((await dialog.locator('[data-trail]').innerText()).includes('3 板'))
+    assert.equal(report.drill.at(-1).requests.length, 0)
+    await shot('failure')
+    await close()
+    await group('[data-view="distribution-strip"] button[aria-label*="1991"]', 1991)
+    await dialog.getByText('下一页').click()
+    assert.match(await dialog.innerText(), /81–160/)
+    assert.equal(report.drill.at(-1).requests.length, 1)
+    await close()
+    const time = (value) => p.selectOption('[aria-label=观察时点]', value)
+    const date = (value) => p.selectOption('[aria-label=交易日]', value)
+    await view('20261211', '11:00', 1332, 4049, 37, () => time('11:00'), 'morning')
+    const body = await p.locator('main').innerText()
+    assert.ok(body.includes('-6.52%') && body.includes('触板未封') && !body.includes('封单王'))
+    await group('[data-metric=down_count]', 4049)
+    assert.match(report.drill.at(-1).requests[0], /until=11%3A00/)
+    await close()
+    await view('20261211', '', 2924, 2479, 57, () => time(''), '')
+    await p.click('[aria-label=切换主题]')
+    await view('20261204', '', 460, 5096, 37, () => date('20261204'), 'down')
+    await group('[data-outcome="limit_down"]', 14)
+    await shot('loss-list')
+    await close()
+    await view('20261208', '', 5235, 312, 108, () => date('20261208'), 'up')
+    await view('20261209', '', 1024, 4463, 53, () => date('20261209'), 'reverse')
+    await p.setViewportSize({ width: 1366, height: 900 })
+    await p.waitForTimeout(350)
+    const sizes = await p.evaluate(() => [
+      document.documentElement.scrollWidth - innerWidth,
+      ...[...document.querySelectorAll('[data-panel]')].map((x) => x.clientWidth),
+    ])
+    assert.ok(sizes[0] === 0 && sizes.slice(1).every((w) => w > 290 && w <= 1366), sizes.join())
+    report.widths = sizes
+    assert.deepEqual(report.errors, [])
+    report.ok = true
+  } catch (e) {
+    console.error(e)
+    await shot('debug-react')
+    process.exitCode = 1
   } finally {
-    if (starred && ((await api('watch')).codes || []).includes('300750.SZ'))
-      await page.request.post(root + 'api/watch?code=300750.SZ', {
-        headers: { Origin: root.slice(0, -1), 'X-Guanlan': 'watch' },
-      })
-    fs.writeFileSync(dir + 'browser.json', JSON.stringify(log, null, 2))
-    if (log.errors.length) console.log(log.errors)
+    fs.writeFileSync(path.join(out, 'workbench-verification.json'), JSON.stringify(report, null, 2))
+    console.log(report.drill, report.errors)
     await browser.close()
   }
-}
-run().catch((e) => {
+})().catch((e) => {
   console.error(e)
   process.exitCode = 1
 })

@@ -218,16 +218,16 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 	out["source"] = "stk_mins × stk_limit · 含 ST"
 	// The last exchange minute and the official close can disagree. Keep both
 	// prices inspectable, never substitute a 15:01 tick for a 15:00 bar.
-	if !quick && !live && v["replay"]!=true && len(a.Last)>0 {
-		if d,e:=dayFor(day);e==nil{
-			diff:=[]obj{}
-			for _,b:=range a.Last{
-				if i,ok:=d.ByCode[b.Code];ok && b.Amount>0 && b.Close!=d.Rows[i].Close{
-					q:=d.Rows[i]
-					diff=append(diff,obj{"code":q.Code,"name":q.Name,"close":q.Close,"minuteClose":b.Close})
+	if !quick && !live && v["replay"] != true && len(a.Last) > 0 {
+		if d, e := dayFor(day); e == nil {
+			diff := []obj{}
+			for _, b := range a.Last {
+				if i, ok := d.ByCode[b.Code]; ok && b.Amount > 0 && b.Close != d.Rows[i].Close {
+					q := d.Rows[i]
+					diff = append(diff, obj{"code": q.Code, "name": q.Name, "close": q.Close, "minuteClose": b.Close})
 				}
 			}
-			out["differences"]=diff
+			out["differences"] = diff
 		}
 	}
 	out["bars"], out["requestedCodes"], out["returnedCodes"], out["batches"], out["missingCodes"] = a.BarCount, a.Requested, a.Returned, a.Batches, a.Missing
@@ -242,6 +242,7 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 			x["indexPct"] = round((price/prior-1)*100, 4)
 		}
 		x["today"] = pairAmount(sh0[key], sz0[key])
+		x["shAmount"], x["szAmount"] = sh0[key]["amount"], sz0[key]["amount"]
 		x["yesterday"] = pairAmount(sh1[key], sz1[key])
 		if x["today"] != nil {
 			x["change"] = amountChange(x["today"], x["yesterday"])
@@ -261,7 +262,7 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 }
 
 func cycle(v obj, dates []string, idx int) (obj, error) {
-	return memo("cycle"+str(v["date"])+str(v["at"])+indices[idx][0], 5*time.Minute, func() (obj, error) {
+	return memo(fmt.Sprint("cycle", v["date"], v["live"], v["replay"], v["at"], v["cutoff"], indices[idx][0]), 5*time.Minute, func() (obj, error) {
 		return buildCycle(v, dates, idx)
 	})
 }
@@ -291,7 +292,7 @@ func buildCycle(v obj, dates []string, idx int) (obj, error) {
 	}
 	m, s := v["market"].(obj), v["emotion"].(obj)
 	current := maps.Clone(m)
-	for _, k := range []string{"height", "ztCount", "zbCount", "dtCount", "premium", "promotion", "seal"} {
+	for _, k := range []string{"height", "ztCount", "zbCount", "dtCount", "premium", "promotion", "seal", "atLimitPct"} {
 		current[k] = s[k]
 	}
 	rows := []obj{current}
@@ -362,7 +363,7 @@ func buildCycle(v obj, dates []string, idx int) (obj, error) {
 			pos[k] = obj{"below": low, "n": total, "pct": round(float64(low)*100/float64(total), 1)}
 		}
 	}
-	return obj{"date": day, "rows": rows, "positions": pos, "index": code, "live": v["live"], "replay": v["replay"], "estimated": live, "cutoff": v["cutoff"], "previous": prev}, nil
+	return obj{"date": day, "rows": rows, "positions": pos, "index": code, "live": v["live"], "replay": v["replay"], "estimated": live, "phase": v["phase"], "cutoff": v["cutoff"], "previous": prev}, nil
 }
 func numeric(v any) float64 {
 	if i, ok := v.(int); ok {
