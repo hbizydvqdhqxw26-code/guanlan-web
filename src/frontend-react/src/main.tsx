@@ -31,20 +31,36 @@ import { wakeActiveFeeds } from './core/feed'
 import { queryClient } from './core/queryClient'
 import { Members, type Sample } from './views/Members'
 
+import { FeedNotice, CurrentSession } from './core/FeedNotice'
+function Settlement({ data }: { data: NonNullable<Calendar['closeStatus']> }) {
+  const label = (v: typeof data.dailyBasic) =>
+    v.state === 'observed' ? '已报' : v.state === 'pending' || v.state === 'unknown' ? '待核' : v.state === 'partial' ? '部分' : v.state === 'empty' ? '空' : v.state === 'reported' ? '已报' : '齐'
+  const pools = [data.pools.zt, data.pools.zb, data.pools.dt, data.pools.yzt]
+  const pending = pools.some((p) => p.state === 'unknown' || p.state === 'partial')
+  return (
+    <span title={'涨停 / 炸板 / 跌停 / 昨板反馈 ' + pools.map((p) => label(p) + (p.rows ?? '')).join(' / ') + '。炸板仅按正式源返回，无法从日线确认完整性。'}>
+      日线{label(data.daily)}{!!data.daily.unconfirmed && ' · 未证实 ' + data.daily.unconfirmed}{!!data.daily.conflicts && ' · 成交冲突 ' + data.daily.conflicts} · 停牌 {data.daily.suspended} · 指标{label(data.dailyBasic)} · 四池{pending ? '待核' : '已报'} · 资金{label(data.moneyflow)}
+    </span>
+  )
+}
 function Workspace() {
   const { snapshot, process, trend, pick } = useScene()
   const s = snapshot.data,
     p = process.data
   return (
     <>
-      <div className="num flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1 text-[11.5px] text-muted" role="status">
+      <div
+        className="num flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1 text-[11.5px] text-muted"
+        role="status"
+      >
+        <FeedNotice />
         {s ? (
           <>
             <b className="font-medium text-fg">
               {iso(s.date)} {s.live ? s.start + '–' + s.end : s.cutoff} ·{' '}
               {s.postPending
                 ? '已收盘，盘后待齐'
-                : s.live && !s.current
+                : s.live && !s.current && s.phase==='盘中'
                   ? '非当前报价'
                   : s.replay
                     ? '回放'
@@ -53,16 +69,22 @@ function Workspace() {
                       : s.phase}
             </b>
             {snapshot.error && <span className="text-warn">更新失败 · 保留上次报价 {snapshot.error}</span>}
-            <span>{s.market.total.toLocaleString('zh-CN')} 家有效成交</span>
+            <span>
+              {(s.market.traded ?? s.market.total).toLocaleString('zh-CN')} 家有效成交
+              {s.market.traded !== undefined && s.market.traded !== s.market.total && ' · 可算涨跌 ' + s.market.total}
+              {!!s.market.coverage?.noTrade && ' · 未成交 ' + s.market.coverage.noTrade}
+              {!!s.market.coverage?.firstDayReferences && ' · 首日按参考价 ' + s.market.coverage.firstDayReferences + ' 家'}
+            </span>
             <span>
               {s.estimated
                 ? '限价推算 ' + s.limitCoverage + ' 家 · ' + (s.replay ? '含 ST' : '不含 ST') + ' · 非正式池'
-                : '盘后正式池 · 不含 ST'}
+                : '盘后 · 池不含 ST'}
             </span>
+            {s.closeStatus && <Settlement data={s.closeStatus} />}
             <span>
-              {process.error ||
+              {s.live && p?.closedCount ? (p.closedCount+" 个闭合分钟 · "+(p.unavailable || "与历史序列合并")) : process.error ||
                 p?.unavailable ||
-                (p ? `15 分钟重算 · ${p.returnedCodes} / ${p.requestedCodes}` : '全市场分钟重算中，首次约需一分钟')}
+                (p ? `15 分钟重算 · ${p.returnedCodes} / ${p.requestedCodes}` : '正在恢复分钟过程')}
             </span>
             {!!p?.differences?.length && (
               <button
@@ -76,9 +98,7 @@ function Workspace() {
             <Search />
             <span title={'请求 ' + s.requested}>Tushare · 上海时间</span>
           </>
-        ) : (
-          snapshot.error || '读取交易日行情…'
-        )}
+        ) : null}
       </div>
       <div className="flex min-h-0 flex-1">
         <PanelLibrary />
@@ -89,7 +109,7 @@ function Workspace() {
       <LayoutCenter />
       <ToastHost />
       <footer className="flex flex-wrap items-center gap-x-5 border-t border-line px-4 py-1.5 text-[11px] text-muted">
-        <span>{trend.error || '指数、沪深成交每分钟 · 中位与触板按 15 分钟末，含 ST'}</span>
+        <span>{trend.error || '指数与成交按分钟 · 广度优先取 15 分钟，实时补闭合末价 · 含 ST'}</span>
         <span>触板未封按累计最高价与末价判断，与正式炸板池分列</span>
         <span className="ml-auto">连板基数取上日正式涨停池</span>
       </footer>
@@ -154,7 +174,7 @@ function App() {
         error('')
         if (
           calendar?.date === c.date &&
-          (c.preferLive || calendar.preferLive) &&
+          (calendar.preferLive !== c.preferLive || calendar.phase !== c.phase || JSON.stringify(calendar.closeStatus) !== JSON.stringify(c.closeStatus)) &&
           !selected.until &&
           (!selected.date || selected.date === c.date)
         ) {
@@ -166,14 +186,16 @@ function App() {
     }
     if (!calendar) void update()
     document.addEventListener('visibilitychange', update)
-    const timer = setInterval(update, calendar?.preferLive ? 35000 : 60000)
+    window.addEventListener('market-calendar',update)
+    const timer = setInterval(update,60000)
     return () => {
       disposed = true
       clearInterval(timer)
+      window.removeEventListener('market-calendar',update)
       document.removeEventListener('visibilitychange', update)
       window.removeEventListener('popstate', back)
     }
-  }, [selected.date, selected.until, calendar?.preferLive, calendar?.date])
+  }, [selected.date, selected.until, calendar?.preferLive, calendar?.date, calendar?.phase, calendar?.closeStatus])
   useLayoutEffect(() => {
     app.set((s) => ({ ...s, theme: dark ? 'dark' : 'light' }))
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
@@ -279,7 +301,9 @@ function App() {
         )}
       </header>
       {err && <div className="text-warn">{err}</div>}
-      <Market key={JSON.stringify(point) + version} point={point} change={(d) => change(d)} />
+      <CurrentSession.Provider value={!!calendar.preferLive && point.date === calendar.date && !point.until}>
+        <Market key={JSON.stringify(point) + version} point={point} change={(d) => change(d)} />
+      </CurrentSession.Provider>
     </div>
   )
 }

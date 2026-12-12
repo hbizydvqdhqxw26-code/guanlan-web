@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ var help = `观澜 Web • 本机行情研究
   guanlan-web                       启动 http://` + addr + `
   guanlan-web <查询> [字段=值] ...   直接输出同一服务的 JSON
   GET /api/<查询>?date=YYYYMMDD     省略日期按沪市日历与上海时钟取开盘后的最近交易日，显式日期严格校验
+  feed [code=300750.SZ] 实时状态、版本与快照变化
   calendar | market | indices | sectors | sentiment | watch | stats
   sectors group=industry|concept|region|primary|detail  对应日板块及排序，screen board=BK1033.DC 查成分
   sectors group=theme  涨停原因分组，screen tag=人形机器人 精确匹配
@@ -54,6 +56,7 @@ func query(route string, p url.Values) (any, error) {
 	if p.Has("until") && !slices.Contains([]string{"observe", "cycle", "pulse", "trend", "market", "indices", "sentiment", "minute", "desk", "chart", "stock"}, route) {
 		return nil, fmt.Errorf("该接口不支持截止时点")
 	}
+
 	if route == "stats" {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
@@ -65,6 +68,16 @@ func query(route string, p url.Values) (any, error) {
 	}
 	if (route == "stock" || route == "minute" || route == "papers" || route == "book") && code == "" {
 		return nil, fmt.Errorf("请指定证券 code")
+	}
+	if route == "feed" {
+		if p.Has("date") {
+			return nil, fmt.Errorf("共享行情只支持当前版本")
+		}
+		v := feedReport(code)
+		if p.Has("asof") && p.Get("asof") != v["at"] {
+			return nil, fmt.Errorf("共享行情版本已更新，请刷新")
+		}
+		return v, nil
 	}
 	if route == "live" {
 		if p.Get("date") != "" {
@@ -83,7 +96,11 @@ func query(route string, p url.Values) (any, error) {
 		return nil, e
 	}
 	if route == "calendar" {
-		return session(dates), nil
+		s := session(dates)
+		if s["phase"] == "已收盘" {
+			s["closeStatus"], _ = closing(dates[0])
+		}
+		return s, nil
 
 	}
 	day := strings.ReplaceAll(p.Get("date"), "-", "")
@@ -119,7 +136,7 @@ func query(route string, p url.Values) (any, error) {
 				key = "emotion"
 			}
 			r := maps.Clone(v[key].(obj))
-			for _, k := range []string{"live", "replay", "cutoff", "phase", "at", "start", "end", "requested"} {
+			for _, k := range []string{"live", "replay", "cutoff", "phase", "feed", "closeStatus", "postPending", "at", "start", "end", "requested"} {
 				r[k] = v[k]
 			}
 			return r, nil
@@ -212,7 +229,9 @@ func query(route string, p url.Values) (any, error) {
 			return nil, e
 		}
 		if route == "market" {
-			return d.Summary, nil
+			s := maps.Clone(d.Summary)
+			s["closeStatus"], _ = closing(day)
+			return s, nil
 		}
 		if p.Get("group") == "theme" {
 			if d.Pools.Rows["zt"] == nil || d.Pools.ReasonError != "" {
@@ -226,7 +245,8 @@ func query(route string, p url.Values) (any, error) {
 	case "indices":
 		return obj{"date": day, "rows": marketIndices(day), "source": "Tushare index_daily"}, nil
 	case "sentiment":
-		s := sentimentSummary(day)
+		s := maps.Clone(sentimentSummary(day))
+		s["closeStatus"], _ = closing(day)
 		if len(s["missing"].([]string)) == 4 {
 			return nil, fmt.Errorf("%s 四池未覆盖", day)
 		}
@@ -301,6 +321,7 @@ func serve() error {
 	www, _ := fs.Sub(assets, "frontend-react/dist")
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/", api)
+	mux.HandleFunc("GET /api/versions", versions)
 	mux.HandleFunc("POST /api/watch", toggleWatch)
 	mux.HandleFunc("POST /api/indicator", customAPI)
 	mux.Handle("GET /", http.FileServerFS(www))
@@ -322,6 +343,9 @@ func serve() error {
 	}
 	log.Printf("观澜 http://%s  PID %d", addr, os.Getpid())
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go stream.run(ctx)
 	go func() {
 		var done string
 		for {

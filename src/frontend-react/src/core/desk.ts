@@ -6,26 +6,31 @@ import { app, panelSymbol, type PanelInstance } from './appState'
 import { stage } from './stage'
 import { useStore } from './store'
 
-export type Envelope = { date: string; cutoff: string; anchor: string }
+import {useVersionedFeed} from './useVersionedFeed'
+export type Envelope = { date: string; cutoff: string; anchor: string; aggregate?: boolean; compareFrom?: string; asOf?: string }
 export type Quote = Stock & {
   prev: number
   ratio?: number
   turn?: number
   fromHigh?: number
+  relative?:number; deltaPct?:number; deltaAmount?:number; deltaRelative?:number
   peak?: number
   pool?: string
 }
 export function useDesk<T>(view: string, params: Record<string, string | undefined> = {}, active = true) {
   const { point, snapshot, blind } = useScene()
   const args = { ...point, view, ...params }
-  const key = active && (snapshot.data || (blind && view === 'minute')) ? 'web:desk:' + JSON.stringify(args) : null
-  const feed = useFeed<T & Envelope>(
-    key,
+  // Frozen datasets do not change with each quote. Minute series share the cutoff.
+  const keyArgs = point.asof ? {...args,asof:undefined,live:true} : args
+  const key = active && (snapshot.data || (blind && view === 'minute')) ? 'web:desk:' + JSON.stringify(keyArgs) : null
+  const version = !point.asof || view === 'flow' || (view === 'kline' && params.board) ? undefined :
+    ['minute','sparks'].includes(view) || params.group==='sw' ? snapshot.data?.cutoff : point.asof
+  const feed = useVersionedFeed<T & Envelope>(
+    key, version,
     async () => {
       const data = await get<T & Envelope>('desk', args)
-      return { data, asOf: iso(data.date) + ' ' + data.cutoff + ':00' }
+      return { data, asOf: iso(data.date) + ' ' + (data.asOf || data.cutoff + ':00') }
     },
-    () => 0,
     120000,
   )
   return feed

@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"sync"
 	"sync/atomic"
@@ -140,34 +141,56 @@ func cached[T any](key string, ttl time.Duration, f func() (T, error)) (T, error
 	return v, e
 }
 func ts(name string, p params, fields string, ttl time.Duration) (table, error) {
+	if strings.HasPrefix(name, "rt_") {
+		// The quote writer owns snapshots. Other realtime calls are closed-minute requests.
+		return memo("rt:"+name+string(toJSON(p))+fields+now().Format("200601021504"), time.Minute, func() (table, error) {
+			v, e := direct(name, p, fields)
+			if e != nil {
+				return table{}, e
+			}
+			if len(v.Items) == 0 || v.Has_more || strings.Join(v.Fields, ",") != fields {
+				return table{}, fmt.Errorf("%s 空结果、截断或字段异常", name)
+			}
+			for _, r := range v.Items {
+				if len(r) != len(v.Fields) {
+					return table{}, fmt.Errorf("%s 残行", name)
+				}
+			}
+			return v, nil
+		})
+	}
 	datasetReads.add(name)
 	miss := false
-	result, err := cached("ts2"+name+string(toJSON(p))+fields, ttl, func() (table, error) {
+	load := func() (table, error) {
 		miss = true
 		v, e := request(name, p, fields)
 		if e != nil {
 			return v, e
 		}
-		if len(v.Items) == 0 {
+		if len(v.Items) == 0 && name != "suspend_d" {
 			return v, fmt.Errorf("%s 暂无记录 %v", name, p)
 		}
 		maxRows := 6000
-		if name == "moneyflow_dc" || name == "dc_member" || name == "stk_mins" {
-			maxRows = 8000
-		}
-		if name == "limit_list_d" {
-			maxRows = 2500
-		}
-		if name == "dc_index" || name == "limit_list_ths" {
+		switch name {
+		case "stk_limit":
+			maxRows = 5800
+		case "suspend_d", "dc_index", "limit_list_ths":
 			maxRows = 5000
-		}
-		if name == "top_list" || name == "top_inst" {
+		case "stock_st", "bse_mapping":
+			maxRows = 1000
+		case "stk_premarket", "moneyflow_dc", "dc_member", "stk_mins":
+			maxRows = 8000
+		case "bak_basic":
+			maxRows = 7000
+		case "limit_list_d":
+			maxRows = 2500
+		case "top_list", "top_inst":
 			maxRows = 10000
 		}
 		if v.Has_more || len(v.Items) >= maxRows {
 			return v, fmt.Errorf("%s 命中条数限制，停止汇总", name)
 		}
-		if fields != "" {
+		if fields != "" && len(v.Items) > 0 {
 			var actual string
 			for i, k := range v.Fields {
 				if i > 0 {
@@ -185,7 +208,13 @@ func ts(name string, p params, fields string, ttl time.Duration) (table, error) 
 			}
 		}
 		return v, nil
-	})
+	}
+	// Today's cross-sections can still be incomplete. Cache only in the
+	// existing per-dataset memo, never as an immutable historical file.
+	if p["trade_date"] == today() && (name == "daily" || name == "daily_basic" || name == "limit_list_d" || name == "moneyflow_dc") {
+		return load()
+	}
+	result, err := cached("ts2"+name+string(toJSON(p))+fields, ttl, load)
 	if !miss && err == nil {
 		rawHits.add(name)
 	}

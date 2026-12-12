@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"fmt"
 	studies "guanlanweb/studies"
+	"maps"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -93,6 +95,9 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		return obj{"date": day, "cutoff": until, "anchor": anchor, "rows": matches}, nil
 	}
 	stamp := p.Get("asof")
+	if stamp != "" && day != today() {
+		return nil, fmt.Errorf("历史观察不接受实时版本")
+	}
 	var f *frame
 	var err error
 	if p.Has("until") {
@@ -127,14 +132,24 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 	if err != nil {
 		return nil, err
 	}
+	if stamp != "" && f.at != stamp {
+		return nil, fmt.Errorf("观察日与快照版本不匹配")
+	}
 	if anchor == "" {
 		return nil, fmt.Errorf("缺少已完成交易日")
 	}
 	board := strings.ToUpper(p.Get("board"))
 	// Include the actual market instant, never the time a component mounted.
 	key := fmt.Sprint("desk|", day, "|", anchor, "|", until, "|", f.at, "|", p.Encode())
-	return memo(key, 5*time.Minute, func() (obj, error) {
+	out, e := memo(key, postTTL(day, 5*time.Minute), func() (obj, error) {
 		out := obj{"date": day, "cutoff": until, "anchor": anchor, "requested": now().Format(time.DateTime)}
+		if f.sample != nil {
+			out["at"] = f.at
+			out["asOf"] = f.end
+			if f.base != nil {
+				out["compareFrom"] = f.base.clock
+			}
+		}
 		switch kind {
 		case "search":
 			q := strings.ToLower(strings.TrimSpace(p.Get("q")))
@@ -152,6 +167,8 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			rows := make([]obj, 0, len(f.rows))
 			for _, q := range f.rows {
 				r := obj{"code": q.Code, "name": q.Name, "pct": q.Pct, "close": q.Close, "prev": q.Prev, "amount": q.Amount, "turn": q.Turn, "ratio": q.Ratio, "pool": q.Pool}
+				q.describeReference(r)
+				f.changes(q.Code, r)
 				if q.High > 0 && q.Close > 0 {
 					r["fromHigh"] = round((q.Close/q.High-1)*100, 2)
 				}
@@ -166,6 +183,28 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			slices.SortFunc(rows, func(a, b obj) int { return cmp.Compare(num(b["amount"]), num(a["amount"])) })
 			out["rows"] = rows
 		case "boards":
+			if p.Get("group") == "sw" {
+				if f.replay || f.depth == nil {
+					return nil, fmt.Errorf("申万指数仅支持当前实时截面")
+				}
+				v, e := swAt(day, f.end)
+				if e != nil {
+					return nil, e
+				}
+				out["rows"] = v
+				out["source"] = "申万行业指数 rt_sw_k"
+				break
+			}
+			if anchor != day {
+				v, e := aggregateBoards(f, anchor, p.Get("group"))
+				if e != nil {
+					return nil, e
+				}
+				out["rows"] = v
+				out["aggregate"] = true
+				out["source"] = "dc_member " + anchor + " · 成分等权中位数，涨停按有效限价样本，成交集中度为第一大成交占比"
+				break
+			}
 			v, e := boardQuotes(anchor, p.Get("group"))
 			if e != nil {
 				return nil, e
@@ -176,9 +215,19 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			if e != nil {
 				return nil, e
 			}
-			out["rows"], out["coverage"] = v["rows"], v["coverage"]
+			out["rows"], out["coverage"], out["status"] = v["rows"], v["coverage"], v["status"]
 		case "members":
-			set, e := boardMembers(anchor, board)
+			var set map[string]bool
+			var e error
+			if anchor != day {
+				sets, err := memberSets(anchor)
+				if err == nil {
+					set = sets[board]
+				}
+			}
+			if len(set) == 0 {
+				set, e = boardMembers(anchor, board)
+			}
 			if e != nil {
 				return nil, e
 			}
@@ -194,6 +243,8 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				}
 				seen[q.Code] = true
 				row := obj{"code": q.Code, "name": q.Name, "price": q.Close, "change_pct": q.Pct, "amount": q.Amount, "turnover_rate": q.Turn, "volume_ratio": q.Ratio, "total_mv": q.Cap, "pe": q.PE, "pb": q.PB, "limit_up": q.Pool == "zt"}
+				q.describeReference(row)
+				f.changes(q.Code, row)
 				if money := funds[q.Code]; money != nil {
 					row["main_net"], row["main_net_pct"] = money["net"], money["netRatio"]
 				}
@@ -202,6 +253,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				}
 				if q.Vol > 0 {
 					row["volume"] = q.Vol
+					row["volumeShares"] = math.Round(q.Vol * 100)
 				}
 				rows = append(rows, row)
 			}
@@ -220,7 +272,14 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			}
 			out["missing"] = missing
 			out["distribution"] = memberDistribution(rows)
-			out["packet"] = obj{"provider": "Tushare dc_member · " + iso(anchor) + " 成分", "layer": "frozen", "as_of": iso(day) + " " + until + ":00", "fetched_at": out["requested"], "status": status, "data": obj{"source_total": len(set), "fetched": len(rows), "rows": rows}}
+			layer, stamp := "frozen", until+":00"
+			if f.sample != nil {
+				stamp = f.end
+				if !f.replay {
+					layer = "live"
+				}
+			}
+			out["packet"] = obj{"provider": "Tushare dc_member · " + iso(anchor) + " 成分", "layer": layer, "as_of": iso(day) + " " + stamp, "fetched_at": out["requested"], "status": status, "data": obj{"source_total": len(set), "fetched": len(rows), "rows": rows}}
 			if anchor == day {
 				for _, g := range []string{"industry", "concept", "primary", "detail"} {
 					b, e := boardList(day, g)
@@ -303,6 +362,11 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		}
 		return out, nil
 	})
+	if e == nil && f.depth != nil {
+		out = maps.Clone(out)
+		out["feed"] = feedStatus()
+	}
+	return out, e
 }
 
 func boardQuotes(day, group string) ([]obj, error) {

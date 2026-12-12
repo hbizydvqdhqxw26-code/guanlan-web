@@ -110,8 +110,7 @@ func cutoff(day string, at time.Time) string {
 	return min("15:00", hm)
 }
 
-// Release the post-close surface as soon as daily and the official pools are
-// available. A pending post-close feed must never move today's tape to yesterday.
+// A verified daily cross-section can stand alone while optional feeds settle.
 func session(dates []string) obj {
 	t := now()
 	day := dates[0]
@@ -119,10 +118,8 @@ func session(dates []string) obj {
 	closeDay := day
 	snapshot := day == today()
 	if phase == "已收盘" {
-		var daily table
-		var pools map[string][]poolRow
-		parallel(func() { daily, _ = dailyData(day) }, func() { pools, _ = limitList(day) })
-		snapshot = len(daily.Items) < 2000 || pools == nil
+		_, _, e := checkedDaily(day)
+		snapshot = e != nil
 	}
 	if snapshot {
 		closeDay = previousDay(dates, day)
@@ -130,26 +127,60 @@ func session(dates []string) obj {
 	return obj{"date": day, "days": dates, "phase": phase, "cutoff": cutoff(day, t), "preferLive": snapshot, "slots": sessionKeys(observationStep, "15:00"), "closeDate": closeDay, "requested": t.Format(time.DateTime)}
 }
 
-type security struct{ Name, Industry, Market, Spell, Listed string }
+type security struct{ Name, Industry, Market, Spell, Listed, Status, Exchange, Delisted string }
+
+const listingFields = "ts_code,name,industry,market,cnspell,list_date,list_status,exchange,delist_date"
+
+func listing(r []any) (string, security, error) {
+	if len(r) != 9 {
+		return "", security{}, fmt.Errorf("证券目录残行")
+	}
+	c := str(r[0])
+	s := security{Name: str(r[1]), Industry: str(r[2]), Market: str(r[3]), Spell: str(r[4]), Listed: str(r[5]), Status: str(r[6]), Exchange: str(r[7]), Delisted: str(r[8])}
+	if !aShare(c) || s.Status != "L" || s.Exchange == "" || s.Exchange != map[string]string{"SH": "SSE", "SZ": "SZSE", "BJ": "BSE"}[c[7:]] {
+		return "", security{}, fmt.Errorf("上市状态或交易所不符 %s", c)
+	}
+	if _, e := time.Parse("20060102", s.Listed); e != nil {
+		return "", security{}, fmt.Errorf("上市日缺失 %s", c)
+	}
+	return c, s, nil
+}
+
 type directory struct {
 	Names map[string]security
 	AsOf  string
 }
 
 func catalog() (directory, error) {
-	return memo("names", time.Hour, func() (directory, error) {
-		return cached("security-v1", 24*time.Hour, func() (directory, error) {
-			v, e := request("stock_basic", params{"list_status": "L"}, "ts_code,name,industry,market,cnspell,list_date")
-			if e != nil {
-				return directory{}, e
-			}
+	return memo("names"+today(), time.Hour, func() (directory, error) {
+		return cached("security-v3-"+today(), 24*time.Hour, func() (directory, error) {
 			m := map[string]security{}
-			for _, r := range v.Items {
-				if len(r) == 6 {
-					m[str(r[0])] = security{str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5])}
+			for off := 0; ; off += 5000 {
+				v, e := direct("stock_basic", params{"list_status": "L", "limit": "5000", "offset": strconv.Itoa(off)}, listingFields)
+				if e != nil {
+					return directory{}, e
+				}
+				if strings.Join(v.Fields, ",") != listingFields {
+					return directory{}, fmt.Errorf("证券目录字段不符")
+				}
+				for _, r := range v.Items {
+					c, s, err := listing(r)
+					if err != nil {
+						return directory{}, err
+					}
+					if _, ok := m[c]; ok {
+						return directory{}, fmt.Errorf("证券目录分页重复 %s", c)
+					}
+					m[c] = s
+				}
+				if len(v.Items) < 5000 && !v.Has_more {
+					break
+				}
+				if len(v.Items) != 5000 || off >= 20000 {
+					return directory{}, fmt.Errorf("证券目录分页异常")
 				}
 			}
-			if v.Has_more || len(m) < 5000 || len(m) >= 6000 {
+			if len(m) == 0 {
 				return directory{}, fmt.Errorf("证券目录不全")
 			}
 			return directory{m, today()}, nil

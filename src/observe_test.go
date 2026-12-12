@@ -77,6 +77,17 @@ func TestObservationData(t *testing.T) {
 	for _, d := range []string{"20261211", "20261209", "20261204", "20261208", "live"} {
 		p := url.Values{"date": {d}}
 		if d == "live" {
+			// Publish one real source frame, then exercise read-only consumers.
+			days, e := calendar()
+			if e != nil {
+				t.Fatal(e)
+			}
+			meta := obj{"phase": session(days)["phase"]}
+			f, e := loadQuotes(days[0], days[1], str(meta["phase"]), meta)
+			if e != nil {
+				t.Fatal(e)
+			}
+			stream.finish(f, nil, meta, time.Second)
 			p = url.Values{"mode": {"live"}}
 		}
 		for _, k := range []string{"observe", "cycle", "pulse"} {

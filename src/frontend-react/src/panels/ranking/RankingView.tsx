@@ -146,7 +146,8 @@ export function RankingView({ panel }: PanelProps) {
           show({ ...r,list:rows,origin:watch?'自选':flow?'资金流向':fall?'异动观察':'行情排行', x: e.clientX, y: e.clientY })
         }}
         decorateRow={(r) => ({
-          title: flow ? '主力净额 ' + fmtMoney(r.net ?? null) : fall ? '最高涨幅 ' + r.peak + '%' : r.code,
+          title: flow ? '主力净额 ' + fmtMoney(r.net ?? null) : fall ? '最高涨幅 ' + r.peak + '%' : r.code + (r.relative == null ? '' : ' · 相对市场 '+r.relative+'pp') +
+            (r.deltaPct == null ? '' : ' · 较 '+data.compareFrom+' 涨幅变化 '+r.deltaPct+'pp · 相对变化 '+r.deltaRelative+'pp · 增量 '+fmtMoney(r.deltaAmount??null)),
           beforeName: fall ? (
             <b className="num text-down">{r.fromHigh}%</b>
           ) : !watch && saved.has(r.code) ? (
@@ -162,7 +163,7 @@ export function RankingView({ panel }: PanelProps) {
               ? '相对日内最高价'
               : watch
                 ? '自选 ' + (saved.data?.codes?.length ?? 0) + ' · 仅列有行情标的'
-                : '右键打开行情或加入自选'
+                : data.compareFrom ? '悬停看相对变化 · 基准 '+data.compareFrom : '右键打开行情或加入自选'
         }
         right={
           <span className="flex gap-2">

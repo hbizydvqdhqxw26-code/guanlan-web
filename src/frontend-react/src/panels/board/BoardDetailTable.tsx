@@ -2,7 +2,7 @@ import {useState, type ReactNode} from 'react'
 import {ArrowDown, ChevronDown, ChevronRight} from 'lucide-react'
 import {usePanelContainerSize} from '../../core/panelBox'
 import {cn} from '../../lib/cn'
-import {dirClass, fmtMoney, fmtPct} from '../../lib/format'
+import {dirClass, fmtMoney, fmtPct, fmtSigned} from '../../lib/format'
 import {planColumns, type TableColSpec} from '../../lib/tableCols'
 import {fixedStyle} from '../../lib/tableColsUi'
 import {ScrollArea} from '../../ui/ScrollArea'
@@ -32,6 +32,21 @@ const FUND_COLUMNS = [
   {...RANK_COLUMNS[2], keep: 4},
   RANK_COLUMNS[5],
 ] as const
+const SAMPLE_COLUMNS = [
+  RANK_COLUMNS[0],
+  {key:'change', label:'中位', width:70, keep:1},
+  {key:'deltaPct',label:'变化 pp',width:74,keep:5},
+  {key:'rankChange',label:'名次变化',width:72,keep:2},
+  {key:'share',label:'上涨占比',width:78,keep:3},
+  {key:'count',label:'涨停',width:52,keep:4},
+  {key:'relative',label:'相对 pp',width:74,keep:7},
+  {key:'deltaRelative',label:'相对变化 pp',width:98,keep:8},
+  {key:'amount',label:'成交额',width:94,keep:9},
+  {key:'deltaAmount',label:'成交增量',width:94,keep:6},
+  {key:'top1Share',label:'首股占比',width:85,keep:10},
+  {key:'coverage',label:'有效 / 成分',width:90,keep:11},
+] as const
+const samplePlan=planColumns(SAMPLE_COLUMNS,{mainMin:100})
 const planOf = (columns: readonly TableColSpec[], mainMin: number, withCount: boolean) =>
   planColumns(columns.filter(column => column.key !== 'count' || withCount), {mainMin})
 const PLANS = {
@@ -40,6 +55,8 @@ const PLANS = {
 } as const
 
 interface BoardDetailTableProps {
+  aggregate?:boolean
+  detail?:(row:BoardDetailRow)=>string
   rows: readonly BoardDetailRow[]
   mode?: 'rank' | 'fund'
   title?: string
@@ -52,6 +69,19 @@ interface BoardDetailTableProps {
   rowSuffix?: (name: string) => ReactNode
   /** 在高度由工作台约束时使用统一滚动区。 */
   fill?: boolean
+}
+
+function sampleCell(key:string, q: BoardDetailRow['quote']) {
+  if(!q)return '—'
+  switch(key){
+    case 'coverage':return q.count+'/'+q.expected
+    case 'count':return q.ztCount??'—'
+    case 'share': case 'top1Share': return q[key]==null?'—':q[key]+'%'
+    case 'relative':case 'deltaRelative':case 'deltaPct':case 'rankChange':
+      return <span className={dirClass(q[key]??null)}>{fmtSigned(q[key]??null,key==='rankChange'?0:2)}</span>
+    case 'amount':case 'deltaAmount':return fmtMoney(q[key]??null)
+    default:return fmtPct(q.changePct)
+  }
 }
 
 function cellTone(key: string, q: BoardDetailRow['quote']): string {
@@ -82,14 +112,14 @@ function cellValue(key: string, row: BoardDetailRow): ReactNode {
 }
 
 export function BoardDetailTable({
-  rows, mode = 'rank', title = '板块', sort, hierarchy, selected, onSelect, onOpen, rowSuffix, fill = false,
+  rows, aggregate, detail, mode = 'rank', title = '板块', sort, hierarchy, selected, onSelect, onOpen, rowSuffix, fill = false,
 }: BoardDetailTableProps) {
   const {w: panelW} = usePanelContainerSize()
   const [scrollW, setScrollW] = useState(0)
   const tableW = scrollW > 0 ? scrollW : panelW || 640
-  const plan = PLANS[mode][hierarchy ? 'yes' : 'no']
+  const plan = aggregate?samplePlan:PLANS[mode][hierarchy ? 'yes' : 'no']
   const visible = plan.visibleAt(tableW)
-  const columns = (mode === 'rank' ? RANK_COLUMNS : FUND_COLUMNS).filter(column => visible.has(column.key))
+  const columns = (aggregate ? SAMPLE_COLUMNS : mode === 'rank' ? RANK_COLUMNS : FUND_COLUMNS).filter(column => visible.has(column.key))
   const countInline = hierarchy && !visible.has('count')
   const sortTitle = mode === 'fund' ? '切换流入/流出' : '切换涨幅升降序'
   const table = (
@@ -125,7 +155,7 @@ export function BoardDetailTable({
           <tr
             key={row.code}
             aria-selected={onSelect || selected !== undefined ? selected === row.code : undefined}
-            title={onSelect && onOpen ? `点击：成分股与同组日K/分时切到「${row.name}」\n双击：打开「${row.name}」板块看板` : undefined}
+            title={detail ? detail(row) : onSelect && onOpen ? `点击：成分股与同组日K/分时切到「${row.name}」\n双击：打开「${row.name}」板块看板` : undefined}
             onClick={onSelect && (() => onSelect(row.code, row.name))}
             onDoubleClick={onOpen && (() => onOpen(row.code, row.name))}
             data-row-code={row.code}
@@ -160,7 +190,7 @@ export function BoardDetailTable({
                 style={fixedStyle(plan, column.key)}
                 className={cn(column.key === 'leader' ? 'truncate text-left' : 'num', column.key === 'ud' && 'text-[11px]', cellTone(column.key, row.quote))}
               >
-                {cellValue(column.key, row)}
+                {aggregate ? sampleCell(column.key,row.quote) : cellValue(column.key,row)}
               </td>
             ))}
           </tr>

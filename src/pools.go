@@ -26,7 +26,7 @@ type poolSet struct {
 }
 
 func limitList(day string) (map[string][]poolRow, error) {
-	return memo("limits"+day, 30*time.Minute, func() (map[string][]poolRow, error) {
+	return memo("limits"+day, postTTL(day, 30*time.Minute), func() (map[string][]poolRow, error) {
 		v, e := ts("limit_list_d", params{"trade_date": day}, "trade_date,ts_code,name,pct_chg,turnover_ratio,fd_amount,first_time,last_time,open_times,limit_times,limit", ttl(day))
 		if e != nil {
 			return nil, e
@@ -58,10 +58,11 @@ func limitList(day string) (map[string][]poolRow, error) {
 	})
 }
 func dailyData(day string) (table, error) {
-	return memo("raw"+day, 2*time.Minute, func() (table, error) { return ts("daily", params{"trade_date": day}, dailyFields, ttl(day)) })
+	t, _, e := checkedDaily(day)
+	return t, e
 }
 func pools(day string) poolSet {
-	v, _ := memo("pools"+day, 20*time.Minute, func() (poolSet, error) {
+	v, _ := memo("pools"+day, postTTL(day, 20*time.Minute), func() (poolSet, error) {
 		p := poolSet{Rows: map[string][]poolRow{}, Names: map[string]string{}, Reasons: map[string]string{}}
 		days, _ := calendar()
 		var current, previous map[string][]poolRow
@@ -133,7 +134,7 @@ func clockLabel(n int) string {
 	return fmt.Sprintf("%02d:%02d", n/10000, n%10000/100)
 }
 func sentimentSummary(day string) obj {
-	v, _ := memo("summary"+day, 15*time.Minute, func() (obj, error) { return sentiment(day), nil })
+	v, _ := memo("summary"+day, postTTL(day, 15*time.Minute), func() (obj, error) { return sentiment(day), nil })
 	return v
 }
 func sentiment(day string) obj {

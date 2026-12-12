@@ -185,7 +185,7 @@ func TestSharedFrameCandle(t *testing.T) {
 	var prev, prevLine float64
 	for i, sec := range []string{"11:00:03", "11:00:18"} {
 		tickClose := b.RawClose + float64(i)*.05
-		f, e := parseFrame(table{Items: [][]any{{code, "宁德时代", "2026-12-11 " + sec, b.PrevClose, b.RawOpen, math.Max(b.RawHigh, tickClose), b.RawLow, tickClose, b.Volume*100 + float64(i*100), b.Amount + float64(i*100)*tickClose}}}, "2026-12-11 "+sec)
+		f, e := parseFrame(&universe{day: dates[0], listed: map[string]bool{code: true}}, table{Items: [][]any{{code, "宁德时代", "2026-12-11 " + sec, b.PrevClose, b.RawOpen, math.Max(b.RawHigh, tickClose), b.RawLow, tickClose, b.Volume*100 + float64(i*100), b.Amount + float64(i*100)*tickClose}}}, "2026-12-11 "+sec)
 		if e != nil {
 			t.Fatal(e)
 		}

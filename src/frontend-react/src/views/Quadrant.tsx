@@ -26,7 +26,7 @@ export function Quadrant({
   selected,
   onSelect,
   onOpen,
-  omitted = 0,
+  aggregate, omitted = 0,
   toolbarRight,
 }: {
   points: readonly QuadrantPoint[]
@@ -35,6 +35,7 @@ export function Quadrant({
   /** 双击气泡：打开这个点的详情（如板块看板）；不给就不响应双击 */
   onOpen?: (id: string, name: string) => void
   /** 缺坐标未上图的板块数 */
+  aggregate?:boolean
   omitted?: number
   /** 右侧附加控件槽（如重叠气泡定位选择菜单），与缩放按钮合并为单行控制条 */
   toolbarRight?: ReactNode
@@ -132,9 +133,9 @@ export function Quadrant({
 
     const ySpan = Math.max(0.01, w.y[1] - w.y[0])
     const baseGraphics: object[] = [
-      {type: 'text', left: 10, top: 6, silent: true, style: {text: '主力净占比 %', fill: p.text, fontSize: 10.5}},
+      {type: 'text', left: 10, top: 6, silent: true, style: {text: aggregate?'上涨占比 %':'主力净占比 %', fill: p.text, fontSize: 10.5}},
     ]
-    const quadrantGraphics = hasOrigin
+    const quadrantGraphics = !aggregate && hasOrigin
       ? [
           {type: 'text', right: 24, top: 30, silent: true, style: {text: '量价齐升', fill: p.faint, fontSize: 10, opacity: 0.48}},
           {type: 'text', left: 54, top: 30, silent: true, style: {text: '跌而资金进', fill: p.faint, fontSize: 10, opacity: 0.48}},
@@ -159,14 +160,14 @@ export function Quadrant({
           if (!d) return ''
           const lines = [
             d.name,
-            `涨幅 ${fmtRate(d.x)} · 主力净占比 ${fmtRate(d.y)}`,
-            `涨跌家数 ${d.count ?? '—'} · 上涨占比 ${fmtRate(d.share == null ? null : 100 * d.share, 1)}`,
+            aggregate ? `中位 ${fmtRate(d.x)} · 上涨 ${d.y}%` : `涨幅 ${fmtRate(d.x)} · 主力净占比 ${fmtRate(d.y)}`,
+            aggregate ? '有效成分 '+d.count : `涨跌家数 ${d.count ?? '—'} · 上涨占比 ${fmtRate(d.share == null ? null : 100 * d.share, 1)}`,
           ]
           if (d.ztCount && d.ztCount > 0) {
             lines.push(`涨停爆发 ${d.ztCount} 家${d.maxBoard && d.maxBoard >= 2 ? `（最高 ${d.maxBoard} 板）` : ''}`)
           }
           if (d.pulseText) {
-            lines.push(`盘面异动 ${d.pulseText}`)
+            lines.push(aggregate?d.pulseText:`盘面异动 ${d.pulseText}`)
           }
           lines.push('点击联动成分股 · 双击铺开板块看板')
           return lines.join('\n')
@@ -177,7 +178,7 @@ export function Quadrant({
         min: full.x[0],
         max: full.x[1],
         splitNumber: 4,
-        name: '涨幅 %',
+        name: aggregate?'中位 %':'涨幅 %',
         nameLocation: 'middle',
         nameGap: 22,
         nameTextStyle: {color: p.text, fontSize: 10.5},
@@ -259,7 +260,7 @@ export function Quadrant({
         }),
       }],
     }, true)
-  }, [chart, points, selected, paletteVersion])
+  }, [chart, points, selected, paletteVersion, aggregate])
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col" data-quadrant-count={points.length}>
@@ -298,7 +299,7 @@ export function Quadrant({
         ref={box}
         className="min-h-[156px] w-full flex-1 rounded-[9px] bg-tile/45"
         role="img"
-        aria-label={`板块涨幅与主力净占比关系，${points.length} 个板块；Ctrl 加滚轮缩放，拖动平移；可选择重叠板块查看成分股`}
+        aria-label={aggregate?`成分中位与上涨占比，${points.length} 个板块`:`板块涨幅与主力净占比关系，${points.length} 个板块；Ctrl 加滚轮缩放，拖动平移；可选择重叠板块查看成分股`}
       />
     </div>
   )
