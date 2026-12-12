@@ -147,7 +147,15 @@ export interface Mood {
   outcomes?: { advanced: number; red: number; flat: number; green: number; limitDown: number }
   rungs?: { level: number; count: number; base?: number; rate?: number; avg?: number; members: Stock[] }[]
 }
+type CloseState = { state: 'complete' | 'partial' | 'unknown' | 'reported' | 'empty'; valid?: number; expected?: number; rows?: number }
+type CloseStatus = {
+  daily: CloseState & { suspended: number; noTrade: number }
+  dailyBasic: CloseState
+  pools: Record<'zt' | 'dt' | 'zb' | 'yzt', CloseState>
+  moneyflow: CloseState
+}
 export interface Snapshot {
+  closeStatus?: CloseStatus
   date: string
   previous: string
   requested: string
@@ -246,6 +254,7 @@ export interface Process {
   differences?: Stock[]
 }
 export interface Calendar {
+  closeStatus?: CloseStatus
   date: string
   days: string[]
   phase: string

@@ -29,6 +29,17 @@ import { queryClient } from './core/queryClient'
 import { Members, type Sample } from './views/Members'
 
 import { FeedNotice, CurrentSession } from './core/FeedNotice'
+function Settlement({ data }: { data: NonNullable<Calendar['closeStatus']> }) {
+  const label = (v: typeof data.dailyBasic) =>
+    v.state === 'unknown' ? '待核' : v.state === 'partial' ? '部分' : v.state === 'empty' ? '空' : v.state === 'reported' ? '已报' : '齐'
+  const pools = [data.pools.zt, data.pools.zb, data.pools.dt, data.pools.yzt]
+  const pending = pools.some((p) => p.state === 'unknown' || p.state === 'partial')
+  return (
+    <span title={'涨停 / 炸板 / 跌停 / 昨板反馈 ' + pools.map((p) => label(p) + (p.rows ?? '')).join(' / ') + '。炸板仅按正式源返回，无法从日线确认完整性。'}>
+      日线{label(data.daily)} · 停牌 {data.daily.suspended} · 指标{label(data.dailyBasic)} · 四池{pending ? '待核' : '已报'} · 资金{label(data.moneyflow)}
+    </span>
+  )
+}
 function Workspace() {
   const { snapshot, process, trend, pick } = useScene()
   const s = snapshot.data,
@@ -59,8 +70,9 @@ function Workspace() {
             <span>
               {s.estimated
                 ? '限价推算 ' + s.limitCoverage + ' 家 · ' + (s.replay ? '含 ST' : '不含 ST') + ' · 非正式池'
-                : '盘后正式池 · 不含 ST'}
+                : '盘后 · 池不含 ST'}
             </span>
+            {s.closeStatus && <Settlement data={s.closeStatus} />}
             <span>
               {s.live && p?.closedCount ? (p.closedCount+" 个闭合分钟 · "+(p.unavailable || "与历史序列合并")) : process.error ||
                 p?.unavailable ||
@@ -137,7 +149,7 @@ function App() {
         error('')
         if (
           calendar?.date === c.date &&
-          (calendar.preferLive !== c.preferLive || calendar.phase !== c.phase) &&
+          (calendar.preferLive !== c.preferLive || calendar.phase !== c.phase || JSON.stringify(calendar.closeStatus) !== JSON.stringify(c.closeStatus)) &&
           !selected.until &&
           (!selected.date || selected.date === c.date)
         ) {
@@ -158,7 +170,7 @@ function App() {
       document.removeEventListener('visibilitychange', update)
       window.removeEventListener('popstate', back)
     }
-  }, [selected.date, selected.until, calendar?.preferLive, calendar?.date, calendar?.phase])
+  }, [selected.date, selected.until, calendar?.preferLive, calendar?.date, calendar?.phase, calendar?.closeStatus])
   useLayoutEffect(() => {
     app.set((s) => ({ ...s, theme: dark ? 'dark' : 'light' }))
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'

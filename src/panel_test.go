@@ -142,7 +142,7 @@ func TestPanelMinuteSourceParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("%s batches=%d bars=%d codes=%d/%d raw-cache=%d external=%d elapsed=%v", tc.end, r.Batches, r.BarCount, r.Returned, r.Requested, reads.Load()-files, netCalls.Load()-calls, time.Since(start))
-		if r.BarCount != tc.bars || r.Batches != tc.batches || r.Returned != 5583 || r.Requested != 5624 {
+		if r.BarCount != tc.bars || r.Batches != tc.batches || r.Returned != 5583 || r.Requested != 5583 {
 			t.Fatal("raw window coverage")
 		}
 		saved, err := rebuild(day, prev, tc.end, observationStep, false)

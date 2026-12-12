@@ -138,6 +138,10 @@ func deriveFeedback(s obj, p poolSet) {
 }
 
 type frame struct {
+	limits               map[string][2]float64
+	coverage             coverage
+	shares               map[string]equity
+	st, suspended        map[string]bool
 	digest               [32]byte
 	published            int64
 	depth                map[string]l1
@@ -244,7 +248,7 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 	for i := range f.rows {
 		q := &f.rows[i]
 		b, ok := limits[q.Code]
-		if ok && (f.replay || q.Name != "" && !strings.Contains(strings.ToUpper(q.Name), "ST")) && b[0] > q.Prev && b[1] < q.Prev && q.High >= q.Close && q.High <= b[0] && q.Close >= b[1] {
+		if ok && (f.replay || f.st != nil && !f.st[q.Code]) && b[0] > q.Prev && b[1] < q.Prev && q.High >= q.Close && q.High <= b[0] && q.Close >= b[1] {
 			f.limitCoverage++
 			f.banded[q.Code] = true
 			pct[q.Code] = q.Pct
@@ -295,6 +299,9 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 	f.stats = summarize(f.rows)
 	f.stats["date"] = f.date
 	f.stats["source"] = "Tushare rt_k"
+	if f.depth != nil {
+		f.stats["coverage"] = f.coverage
+	}
 	f.stats["missingPools"] = p.Missing
 }
 
@@ -370,7 +377,7 @@ func replayFrame(day, prev, until string) (*frame, error) {
 				f.base = &sample{k, num(a.Rows[n-2]["median"]), map[string]tick{}}
 				for _, b := range a.Previous {
 					if b.Amount > 0 && b.Close > 0 && refs[b.Code] > 0 {
-						f.base.rows[b.Code] = tick{pct: round(100*(b.Close/refs[b.Code]-1), 4), amount: b.Amount}
+						f.base.rows[b.Code] = tick{sec: clockSec(k), pct: round(100*(b.Close/refs[b.Code]-1), 4), amount: b.Amount}
 					}
 				}
 			}
@@ -502,6 +509,10 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 	}
 	index = aligned
 	result := obj{"date": day, "live": live, "indexSource": indexSource, "replay": replay, "phase": phase, "cutoff": until, "estimated": live || replay, "postPending": live && phase == "已收盘", "previous": prev, "market": f.stats, "emotion": f.sent, "indices": index, "universe": f.total, "requested": now().Format(time.DateTime)}
+	if !replay && (!live || phase == "已收盘") {
+		status, _ := closing(day)
+		result["closeStatus"] = status
+	}
 	if p.Get("panels") == "1" {
 		result["breadth"] = splitBreadth(f.rows)
 		prices := map[string]quote{}
@@ -549,7 +560,7 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 		result["start"], result["end"], result["at"], result["limitCoverage"] = f.start, f.end, f.at, f.limitCoverage
 		result["feed"] = feedStatus()
 		result["publishedMs"] = f.published
-		result["current"] = day == today() && freshTime(day, f.end, now())
+		result["current"] = day == today() && freshTime(day, f.start, now()) && result["feed"].(obj)["stale"] != true && result["feed"].(obj)["at"] == f.at
 	}
 	return result, nil
 }

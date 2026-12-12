@@ -109,7 +109,13 @@ func refreshMinute(f *frame, prev, until string) {
 }
 func closedBreadth(day, key string, f *frame, read func(string, params, string) (table, error)) (obj, error) {
 	codes := slices.Sorted(maps.Keys(f.depth))
-	if len(codes) == 0 || len(codes) != f.total {
+	received := len(codes)
+	for c := range f.suspended {
+		if _, ok := f.depth[c]; !ok {
+			received++
+		}
+	}
+	if len(codes) == 0 || received != f.total {
 		return nil, fmt.Errorf("当日身份覆盖 %d/%d", len(codes), f.total)
 	}
 	const fields = "ts_code,freq,time,close"
@@ -168,11 +174,15 @@ func closedBreadth(day, key string, f *frame, read func(string, params, string) 
 	up, dn, known := 0, 0, 0
 	for _, v := range parts {
 		for _, r := range v.Items {
-			b := refs[str(r[0])]
-			price := num(r[3])
-			if price <= 0 || len(b) != 5 || num(b[2]) <= 0 {
+			if f.suspended[str(r[0])] {
 				continue
 			}
+			b := refs[str(r[0])]
+			price := num(r[3])
+			if !numberPresent(r[3]) || price <= 0 || len(b) != 5 || num(b[2]) <= 0 {
+				return nil, fmt.Errorf("分钟末价或前收缺失 %s", r[0])
+			}
+
 			rows = append(rows, quote{Pct: round((price/num(b[2])-1)*100, 4)})
 			if num(b[3]) > num(b[2]) && num(b[4]) < num(b[2]) && num(b[4]) > 0 && price <= num(b[3]) && price >= num(b[4]) {
 				known++

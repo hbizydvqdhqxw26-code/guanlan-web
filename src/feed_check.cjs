@@ -4,7 +4,7 @@ const assert = require('node:assert/strict'),
   path = require('node:path'),
   fs = require('node:fs')
 const base = process.env.WEB_LIVE || 'http://127.0.0.1:17869'
-const out = path.join(__dirname, '../output/verify')
+const out = path.join(__dirname,process.env.P0_OUTPUT || '../output/verify')
 const live = process.argv[2] === 'session'
 const evidence = { requests: [], errors: [], measure: [], quotes: [] }
 ;(async () => {
@@ -147,6 +147,7 @@ const evidence = { requests: [], errors: [], measure: [], quotes: [] }
       await p.locator('[aria-label="还原"]').first().click()
       await p.locator('[aria-label="观察时点"]').selectOption('')
       await board.getByText(/资金覆盖/).waitFor()
+      await p.getByText(/日线齐.*停牌 4.*指标齐.*四池已报.*资金齐/).first().waitFor()
       await snap('feed-close')
       const prior = await api('stats')
       const frame = await api('feed')

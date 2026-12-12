@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,7 +17,7 @@ import (
 )
 
 func sampleFrame(at string, n byte) *frame {
-	return &frame{at: at, date: "20261211", end: at, stats: obj{"median": float64(n)}, rows: []quote{{Code: "300750.SZ", Pct: float64(n), Amount: float64(n) * 100}}, digest: [32]byte{n}}
+	return &frame{depth: map[string]l1{"300750.SZ": {Time: "2026-12-11 " + at}}, at: at, date: "20261211", end: at, stats: obj{"median": float64(n)}, rows: []quote{{Code: "300750.SZ", Pct: float64(n), Amount: float64(n) * 100}}, digest: [32]byte{n}}
 }
 func TestPublishAndRecovery(t *testing.T) {
 	q := quoteFeed{changed: make(chan struct{})}
@@ -236,7 +237,54 @@ func TestDirectClosedQuotes(t *testing.T) {
 			t.Fatal("not shared")
 		}
 	}
+	bar := first.dayBar("300750.SZ")
+	t.Logf("shared unadjusted bar %s", toJSON(bar))
+	if bar == nil || bar["tradeTime"] != first.depth["300750.SZ"].Time || bar["final"] != false || bar["asof"] != first.at || netCalls.Load() != before {
+		t.Fatal("shared raw bar")
+	}
+	if first.date == "20261211" && (bar["volumeShares"] != 55160311. || bar["amountYuan"] != 11233335270.52 || bar["close"] != 206.34 || bar["totalShares"] != 4627249686. || bar["floatShares"] != 4260617083. || bar["premarketBandsMatch"] != true) {
+		t.Fatal("source unit mismatch", bar)
+	}
 	t.Log("readers=160 extra external", netCalls.Load()-before)
+	if first.date == "20261211" {
+		rows, e := dailyData(first.date)
+		if e != nil {
+			t.Fatal(e)
+		}
+		raw := map[string][]any{}
+		for _, r := range rows.Items {
+			raw[str(r[0])] = r
+		}
+		var refDiff, closeDiff, volDiff, amountDiff, ohlcDiff int
+		for _, q := range first.rows {
+			r := raw[q.Code]
+			if r == nil {
+				t.Fatal("quote outside daily", q.Code)
+			}
+			if q.Prev != num(r[6]) {
+				refDiff++
+			}
+			if q.Close != num(r[5]) {
+				closeDiff++
+			}
+			if q.Open != num(r[2]) || q.High != num(r[3]) || q.Low != num(r[4]) {
+				ohlcDiff++
+			}
+			if math.Abs(q.Vol*100-num(r[8])*100) > 0.51 {
+				volDiff++
+				if volDiff < 5 {
+					t.Logf("source volume difference %s rt_k shares=%.0f yuan=%.2f daily shares=%.0f yuan=%.2f", q.Code, q.Vol*100, q.Amount, num(r[8])*100, num(r[9])*1000)
+				}
+			}
+			if math.Abs(q.Amount-num(r[9])*1000) > 0.051 {
+				amountDiff++
+				if amountDiff < 5 {
+					t.Logf("source amount difference %s rt_k=%.2f daily=%.2f", q.Code, q.Amount, num(r[9])*1000)
+				}
+			}
+		}
+		t.Logf("rt_k vs daily n=%d different references=%d OHL=%d closes=%d volumes=%d amounts=%d", len(raw), refDiff, ohlcDiff, closeDiff, volDiff, amountDiff)
+	}
 	st := time.Now()
 	point, e := closedBreadth(days[0], "15:00", first, direct)
 	if e != nil {

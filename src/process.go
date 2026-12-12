@@ -99,7 +99,7 @@ func rebuild(day, prev, through string, step int, live bool) (processResult, err
 	if day == today() {
 		period = 5 * time.Minute
 	}
-	id := fmt.Sprintf("intraday-v7-%s-%d-%s", day, step, through)
+	id := fmt.Sprintf("intraday-v8-%s-%d-%s", day, step, through)
 	return memo(id, 10*time.Minute, func() (processResult, error) {
 		return cached(id, period, func() (processResult, error) {
 			bounds, e := priceBands(day)
@@ -129,6 +129,10 @@ func rebuild(day, prev, through string, step int, live bool) (processResult, err
 }
 func marketProcess(day, through string, step int, bands table, prior []poolRow, live bool, base processResult) (processResult, error) {
 	slots := sessionKeys(step, through)
+	u, err := identities(day)
+	if err != nil {
+		return processResult{}, err
+	}
 	state := map[string]*minuteState{}
 	var codes []string
 	for _, r := range bands.Items {
@@ -136,7 +140,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 		if r[1] != day {
 			return processResult{}, fmt.Errorf("限价日不符")
 		}
-		if !aShare(c) || num(r[2]) <= 0 {
+		if !u.listed[c] || num(r[2]) <= 0 {
 			continue
 		}
 		if state[c] != nil {
@@ -145,7 +149,12 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 		state[c] = &minuteState{ref: num(r[2]), up: num(r[3]), down: num(r[4])}
 		codes = append(codes, c)
 	}
-	if len(codes) < 2000 || len(slots) == 0 {
+	for c := range u.listed {
+		if !u.suspended[c] && state[c] == nil {
+			return processResult{}, fmt.Errorf("缺参考价 %s", c)
+		}
+	}
+	if len(codes) == 0 || len(slots) == 0 {
 		return processResult{}, fmt.Errorf("交易时段或限价样本不足")
 	}
 	slices.Sort(codes)
@@ -222,7 +231,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 			if g == nil || g[c].Code != "" {
 				return processResult{}, fmt.Errorf("分钟重复或越界 %s", stamp)
 			}
-			if bar[4] == nil || num(bar[4]) < 0 || (num(bar[4]) > 0 && (num(bar[2]) <= 0 || num(bar[3]) < num(bar[2]))) {
+			if !numberPresent(bar[4]) || num(bar[4]) < 0 || u.suspended[c] && num(bar[4]) > 0 || (num(bar[4]) > 0 && (num(bar[2]) <= 0 || num(bar[3]) < num(bar[2]))) {
 				return processResult{}, fmt.Errorf("分钟成交额异常")
 			}
 			g[c] = minutePoint{c, num(bar[2]), num(bar[3]), num(bar[4])}
@@ -261,6 +270,9 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	result.Returned = len(seen)
 	for _, c := range codes {
 		if seen[c] == 0 {
+			if !u.suspended[c] {
+				return processResult{}, fmt.Errorf("分钟缺少应有证券 %s", c)
+			}
 			if state[c].amount > 0 {
 				return processResult{}, fmt.Errorf("增量分钟缺少已有成交的证券")
 			}
@@ -281,7 +293,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	if result.BarCount-base.BarCount != len(slots)*result.Returned || len(result.Rows) != len(slots)+len(base.Rows) {
 		return processResult{}, fmt.Errorf("分钟存在缺口，不汇总")
 	}
-	if result.Returned < 2000 || len(result.Rows) == 0 {
+	if result.Returned == 0 || len(result.Rows) == 0 {
 		return processResult{}, fmt.Errorf("分钟覆盖不足，不汇总")
 	}
 	return result, nil

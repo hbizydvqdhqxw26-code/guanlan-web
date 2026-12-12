@@ -69,7 +69,14 @@ func query(route string, p url.Values) (any, error) {
 		return nil, fmt.Errorf("请指定证券 code")
 	}
 	if route == "feed" {
-		return feedReport(code), nil
+		if p.Has("date") {
+			return nil, fmt.Errorf("共享行情只支持当前版本")
+		}
+		v := feedReport(code)
+		if p.Has("asof") && p.Get("asof") != v["at"] {
+			return nil, fmt.Errorf("共享行情版本已更新，请刷新")
+		}
+		return v, nil
 	}
 	if route == "live" {
 		if p.Get("date") != "" {
@@ -88,7 +95,11 @@ func query(route string, p url.Values) (any, error) {
 		return nil, e
 	}
 	if route == "calendar" {
-		return session(dates), nil
+		s := session(dates)
+		if s["phase"] == "已收盘" {
+			s["closeStatus"], _ = closing(dates[0])
+		}
+		return s, nil
 
 	}
 	day := strings.ReplaceAll(p.Get("date"), "-", "")
@@ -118,7 +129,7 @@ func query(route string, p url.Values) (any, error) {
 				key = "emotion"
 			}
 			r := maps.Clone(v[key].(obj))
-			for _, k := range []string{"live", "replay", "cutoff", "phase", "feed", "at", "start", "end", "requested"} {
+			for _, k := range []string{"live", "replay", "cutoff", "phase", "feed", "closeStatus", "postPending", "at", "start", "end", "requested"} {
 				r[k] = v[k]
 			}
 			return r, nil
@@ -211,7 +222,9 @@ func query(route string, p url.Values) (any, error) {
 			return nil, e
 		}
 		if route == "market" {
-			return d.Summary, nil
+			s := maps.Clone(d.Summary)
+			s["closeStatus"], _ = closing(day)
+			return s, nil
 		}
 		if p.Get("group") == "theme" {
 			if d.Pools.Rows["zt"] == nil || d.Pools.ReasonError != "" {
@@ -225,7 +238,8 @@ func query(route string, p url.Values) (any, error) {
 	case "indices":
 		return obj{"date": day, "rows": marketIndices(day), "source": "Tushare index_daily"}, nil
 	case "sentiment":
-		s := sentimentSummary(day)
+		s := maps.Clone(sentimentSummary(day))
+		s["closeStatus"], _ = closing(day)
 		if len(s["missing"].([]string)) == 4 {
 			return nil, fmt.Errorf("%s 四池未覆盖", day)
 		}

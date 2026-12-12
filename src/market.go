@@ -31,6 +31,9 @@ type dayData struct {
 
 func (q quote) view() obj {
 	v := obj{"ret5": q.Ret5, "vol5": q.Vol5, "code": q.Code, "name": q.Name, "industry": q.Industry, "market": q.Venue, "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "pct": q.Pct, "prev": q.Prev, "amount": q.Amount, "vol": q.Vol, "level": q.Level, "pool": q.Pool, "turn": q.Turn, "cap": q.Cap, "ratio": q.Ratio, "pe": q.PE, "pb": q.PB, "reason": q.Reason, "yesterday": q.Yesterday}
+	if q.Vol > 0 {
+		v["volumeShares"] = math.Round(q.Vol * 100)
+	}
 	if q.VWAP > 0 {
 		v["vwap"] = round(q.VWAP, 4)
 		v["above"] = q.Close > q.VWAP
@@ -123,14 +126,15 @@ func tags(reason string) []string {
 	return out
 }
 func dayFor(day string) (*dayData, error) {
-	return memo("day"+day, 25*time.Minute, func() (*dayData, error) {
+	return memo("day"+day, postTTL(day, 25*time.Minute), func() (*dayData, error) {
 		var daily, basic table
+		var cv coverage
 		var names directory
 		var p poolSet
 		var err, metaErr, basicErr error
-		parallel(func() { daily, err = dailyData(day) },
+		parallel(func() { daily, cv, err = checkedDaily(day) },
 			func() { names, metaErr = catalog() }, func() { p = pools(day) }, func() {
-				basic, basicErr = ts("daily_basic", params{"trade_date": day}, basicFields, ttl(day))
+				basic, basicErr = basicData(day)
 			})
 		if err != nil {
 			return nil, err
@@ -141,15 +145,12 @@ func dayFor(day string) (*dayData, error) {
 		if basicErr != nil {
 			basic = table{}
 		}
-		if len(daily.Items) < 2000 {
-			return nil, fmt.Errorf("日线不足 2000 只，停止全市场统计")
-		}
 		builds.Add(1)
 		d := &dayData{ByCode: map[string]int{}, Pools: p, Catalog: names.AsOf, Rows: make([]quote, 0, len(daily.Items))}
 
 		for _, r := range daily.Items {
 			c := str(r[0])
-			if _, ok := d.ByCode[c]; ok || len(c) != 9 || str(r[1]) != day || r[7] == nil {
+			if _, ok := d.ByCode[c]; ok || len(c) != 9 || str(r[1]) != day || (num(r[8]) > 0 && r[7] == nil) {
 				return nil, fmt.Errorf("日线日期、代码或涨跌幅异常 %s", c)
 			}
 			if num(r[8]) <= 0 || num(r[5]) <= 0 {
@@ -218,7 +219,9 @@ func dayFor(day string) (*dayData, error) {
 		d.Summary["source"] = "Tushare daily"
 		d.Summary["catalog"] = names.AsOf
 		d.Summary["missingPools"] = p.Missing
+		d.Summary["coverage"] = cv
 		d.Summary["basicCount"] = len(basic.Items)
+		d.Summary["dailyBasic"] = basicCoverage(day, d.ByCode, basic, basicErr)
 
 		if basicErr != nil {
 			d.Summary["basicError"] = basicErr.Error()

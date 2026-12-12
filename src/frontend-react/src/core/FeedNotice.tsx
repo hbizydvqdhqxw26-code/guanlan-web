@@ -10,6 +10,9 @@ type Notice = {
   preferLive?: boolean
   publishedMs?: number
   stale?: boolean
+  end?: string
+  stError?: string
+  level1Gaps?: number
   staleCodes?: number
   error?: string
   indexError?: string
@@ -81,7 +84,7 @@ export function FeedNotice() {
   const warning = lost
     ? '通知中断，正在重连'
     : notice?.error ||
-      (notice?.stale ? '源行情已过期' : notice?.indexError || notice?.limitError || notice?.priorError)
+      (notice?.stale ? '源行情已过期' : notice?.stError || notice?.indexError || notice?.limitError || notice?.priorError)
   return (
     <span
       data-quote-frame={snapshot.data?.at}
@@ -89,7 +92,8 @@ export function FeedNotice() {
       className={warning ? 'text-warn' : 'text-muted'}
       title={notice?.minute?.error || '行情版本由服务发布，分钟按实际返回时点更新'}
     >
-      {warning ? '保留上次结果 · ' + warning : notice?.at ? '行情 v' + notice.version : '等待首帧'}
+      {warning ? (notice?.at ? '保留上次结果 ' + (notice.end ?? '') : '尚无有效行情') + ' · ' + warning : notice?.at ? '行情 v' + notice.version : '等待首帧'}
+      {!!notice?.level1Gaps && ' · 盘口缺项 ' + notice.level1Gaps + ' 家'}
       {!!notice?.staleCodes && ' · 滞后或异日 ' + notice.staleCodes + ' 家'}
       {notice?.minute?.error
         ? ' · 闭合分钟缺失'

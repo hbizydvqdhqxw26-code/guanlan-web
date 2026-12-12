@@ -77,6 +77,16 @@ func memberSets(day string) (memberships, error) {
 
 // Current and reference ranks use the same dated constituents. A gap in
 // coverage never creates fictitious turnover or a rank comparison.
+func (f *frame) comparable(a, b tick) bool {
+	if a.sec < 0 || b.sec < 0 || a.amount < b.amount {
+		return false
+	}
+	delta := a.sec - b.sec
+	if f.replay {
+		return delta == 900
+	}
+	return delta >= 300 && delta <= 360 && a.sec <= 15*3600
+}
 func (f *frame) changes(c string, r obj) {
 	if f.sample == nil {
 		return
@@ -90,14 +100,13 @@ func (f *frame) changes(c string, r obj) {
 		return
 	}
 	b, ok := f.base.rows[c]
-	if !ok {
+	if !ok || !f.comparable(a, b) {
 		return
 	}
 	r["deltaPct"] = round(a.pct-b.pct, 3)
 	r["deltaRelative"] = round((a.pct-b.pct)-(f.sample.median-f.base.median), 3)
-	if a.amount >= b.amount {
-		r["deltaAmount"] = round(a.amount-b.amount, 2)
-	}
+	r["deltaSeconds"] = a.sec - b.sec
+	r["deltaAmount"] = round(a.amount-b.amount, 2)
 	if a.limitKnown && b.limitKnown && a.up != b.up {
 		r["previousAtLimit"], r["nowAtLimit"] = b.up, a.up
 	}
@@ -195,16 +204,7 @@ func aggregateBoards(f *frame, anchor, group string) ([]obj, error) {
 		if q["count"] != old["count"] || q["changePct"] == nil {
 			continue
 		}
-		same := true
-		for c := range set {
-			a, aok := f.sample.rows[c]
-			b, bok := f.base.rows[c]
-			if aok != bok || a.amount < b.amount {
-				same = false
-				break
-			}
-		}
-		if !same {
+		if !f.sameWindow(set) {
 			continue
 		}
 		q["deltaPct"] = round(num(q["changePct"])-num(old["changePct"]), 3)
@@ -212,6 +212,13 @@ func aggregateBoards(f *frame, anchor, group string) ([]obj, error) {
 		q["deltaAmount"] = round(num(q["amount"])-num(old["amount"]), 2)
 	}
 	rankRows(rows)
+	// A rank delta also depends on the peers used in both rankings.
+	for _, row := range before {
+		q, old := row["current"].(obj), row["quote"].(obj)
+		if q["deltaPct"] == nil && (q["changePct"] != nil || old["changePct"] != nil) {
+			return rows, nil
+		}
+	}
 	rankRows(before)
 	for _, row := range before {
 		q, old := row["current"].(obj), row["quote"].(obj)
@@ -220,4 +227,15 @@ func aggregateBoards(f *frame, anchor, group string) ([]obj, error) {
 		}
 	}
 	return rows, nil
+}
+
+func (f *frame) sameWindow(set map[string]bool) bool {
+	for c := range set {
+		a, aok := f.sample.rows[c]
+		b, bok := f.base.rows[c]
+		if aok != bok || aok && !f.comparable(a, b) {
+			return false
+		}
+	}
+	return true
 }

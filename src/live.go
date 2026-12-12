@@ -27,20 +27,22 @@ func live() (obj, error) {
 	return obj{"feed": feedStatus(), "date": snap.date, "start": snap.start, "end": snap.end, "universe": snap.total, "stats": snap.stats, "leaders": leaders, "losers": losers, "source": "Tushare rt_k · 按最新报价日及有效成交筛选", "at": snap.at[11:], "requested": snap.at}, nil
 }
 func stockFunds(day string) (map[string]obj, error) {
-	return memo("fundRows"+day, 15*time.Minute, func() (map[string]obj, error) {
-		t, e := memo("funds"+day, 15*time.Minute, func() (table, error) {
+	return memo("fundRows"+day, postTTL(day, 15*time.Minute), func() (map[string]obj, error) {
+		t, e := memo("funds"+day, postTTL(day, 15*time.Minute), func() (table, error) {
 			return ts("moneyflow_dc", params{"trade_date": day}, "trade_date,ts_code,name,pct_change,net_amount,net_amount_rate,buy_sm_amount", ttl(day))
 		})
 		if e != nil {
 			return nil, e
 		}
 		result := map[string]obj{}
+		seen := map[string]bool{}
 		for _, r := range t.Items {
 			c := str(r[1])
-			if r[0] != day || result[c] != nil {
+			if r[0] != day || c == "" || seen[c] {
 				return nil, fmt.Errorf("资金日期或身份不符")
 			}
-			if r[4] != nil {
+			seen[c] = true
+			if numberPresent(r[4]) {
 				result[c] = obj{"code": c, "name": r[2], "pct": r[3], "net": num(r[4]) * 10000, "netRatio": r[5], "small": opt(r[6], 10000)}
 			}
 		}
@@ -48,7 +50,7 @@ func stockFunds(day string) (map[string]obj, error) {
 	})
 }
 func flow(day, direction string) (obj, error) {
-	return memo("flow"+day+direction, 10*time.Minute, func() (obj, error) {
+	return memo("flow"+day+direction, postTTL(day, 10*time.Minute), func() (obj, error) {
 		funds, e := stockFunds(day)
 		if e != nil {
 			return nil, e
@@ -70,7 +72,7 @@ func flow(day, direction string) (obj, error) {
 			}
 			return c
 		})
-		return obj{"date": day, "rows": rows[:min(len(rows), 100)], "source": "Tushare moneyflow_dc · 盘后主力净额排名", "coverage": len(rows), "universe": len(d.Rows)}, nil
+		return obj{"date": day, "rows": rows[:min(len(rows), 100)], "source": "Tushare moneyflow_dc · 盘后主力净额排名", "status": dataset(len(rows), len(d.Rows), nil), "coverage": len(rows), "universe": len(d.Rows)}, nil
 	})
 }
 

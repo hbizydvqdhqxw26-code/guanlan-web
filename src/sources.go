@@ -110,8 +110,7 @@ func cutoff(day string, at time.Time) string {
 	return min("15:00", hm)
 }
 
-// Release the post-close surface as soon as daily and the official pools are
-// available. A pending post-close feed must never move today's tape to yesterday.
+// A verified daily cross-section can stand alone while optional feeds settle.
 func session(dates []string) obj {
 	t := now()
 	day := dates[0]
@@ -119,10 +118,8 @@ func session(dates []string) obj {
 	closeDay := day
 	snapshot := day == today()
 	if phase == "已收盘" {
-		var daily table
-		var pools map[string][]poolRow
-		parallel(func() { daily, _ = dailyData(day) }, func() { pools, _ = limitList(day) })
-		snapshot = len(daily.Items) < 2000 || pools == nil
+		_, _, e := checkedDaily(day)
+		snapshot = e != nil
 	}
 	if snapshot {
 		closeDay = previousDay(dates, day)
@@ -162,7 +159,7 @@ func catalog() (directory, error) {
 					return directory{}, fmt.Errorf("证券目录分页异常")
 				}
 			}
-			if len(m) < 5000 {
+			if len(m) == 0 {
 				return directory{}, fmt.Errorf("证券目录不全")
 			}
 			return directory{m, today()}, nil

@@ -3,6 +3,8 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"maps"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -95,7 +97,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 	code := full(strings.ToUpper(p.Get("code")))
 	// Include the actual market instant, never the time a component mounted.
 	key := fmt.Sprint("desk|", day, "|", anchor, "|", until, "|", f.at, "|", p.Encode())
-	return memo(key, 5*time.Minute, func() (obj, error) {
+	out, e := memo(key, postTTL(day, 5*time.Minute), func() (obj, error) {
 		out := obj{"date": day, "cutoff": until, "anchor": anchor, "requested": now().Format(time.DateTime)}
 		if f.sample != nil {
 			out["at"] = f.at
@@ -128,7 +130,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				if f.replay || f.depth == nil {
 					return nil, fmt.Errorf("申万指数仅支持当前实时截面")
 				}
-				v, e := swAt(day, f.at[11:19])
+				v, e := swAt(day, f.end)
 				if e != nil {
 					return nil, e
 				}
@@ -156,7 +158,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			if e != nil {
 				return nil, e
 			}
-			out["rows"], out["coverage"] = v["rows"], v["coverage"]
+			out["rows"], out["coverage"], out["status"] = v["rows"], v["coverage"], v["status"]
 		case "members":
 			var set map[string]bool
 			var e error
@@ -193,6 +195,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				}
 				if q.Vol > 0 {
 					row["volume"] = q.Vol
+					row["volumeShares"] = math.Round(q.Vol * 100)
 				}
 				rows = append(rows, row)
 			}
@@ -297,6 +300,11 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		}
 		return out, nil
 	})
+	if e == nil && f.depth != nil {
+		out = maps.Clone(out)
+		out["feed"] = feedStatus()
+	}
+	return out, e
 }
 
 func boardQuotes(day, group string) ([]obj, error) {
