@@ -1,10 +1,11 @@
-// Run against the isolated, embedded Go build. No response interception.
+// Run against the embedded Go service. No response interception.
 const { chromium } = require(process.env.PW || 'playwright')
 const assert = require('node:assert/strict'),
   path = require('node:path'),
   fs = require('node:fs')
-const base = process.env.WEB_LIVE || 'http://127.0.0.1:17869'
+const base = process.env.WEB_LIVE || 'http://127.0.0.1:17866'
 const out = path.join(__dirname,process.env.P0_OUTPUT || '../output/verify')
+fs.mkdirSync(out, { recursive: true })
 const live = process.argv[2] === 'session'
 const evidence = { requests: [], errors: [], measure: [], quotes: [] }
 ;(async () => {

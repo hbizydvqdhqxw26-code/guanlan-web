@@ -1,10 +1,10 @@
-// Real Chrome + candidate only. Run with no arguments for interaction checks.
-// Run save, restart the candidate, then restore to verify browser persistence.
+// Real Chrome + local service only. Run with no arguments for interaction checks.
+// Run save, restart the service, then restore to verify browser persistence.
 const { chromium } = require(process.env.PW || 'playwright')
 const fs = require('node:fs'),
   path = require('node:path'),
   assert = require('node:assert/strict')
-const url = process.env.WEB_LIVE || 'http://127.0.0.1:17867'
+const url = process.env.WEB_LIVE || 'http://127.0.0.1:17866'
 const root = path.resolve(__dirname, '../output/verify')
 const profile = path.join(root, 'chrome-workspace')
 const mode = process.argv[2] || 'interactions',

@@ -1,11 +1,11 @@
-// Requires a running candidate, Chrome and Playwright. No mocks or route interception.
+// Requires the local service, Chrome and Playwright. No mocks or route interception.
 const { chromium } = require(process.env.PW || 'playwright')
 const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
 const out = path.resolve(__dirname, '../output/verify')
 fs.mkdirSync(out, { recursive: true })
-const base = process.env.WEB_LIVE || 'http://127.0.0.1:17867'
+const base = process.env.WEB_LIVE || 'http://127.0.0.1:17866'
 const report = { views: [], errors: [], drill: [] }
 
 ;(async () => {

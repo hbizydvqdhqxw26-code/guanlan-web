@@ -1,7 +1,7 @@
 const { chromium } = require(process.env.PW || 'playwright'),
   fs = require('node:fs'),
   assert = require('node:assert/strict'),
-  base = process.env.WEB_LIVE || 'http://127.0.0.1:17867',
+  base = process.env.WEB_LIVE || 'http://127.0.0.1:17866',
   root = require('path').join(__dirname, '../output/verify/'),
   log = { errors: [], chart: [], requests: [] }
 ;(async () => {
@@ -130,7 +130,7 @@ const { chromium } = require(process.env.PW || 'playwright'),
         assert.equal(d.factorDate, '20260807')
         const direct = JSON.parse(
           require('node:child_process').execFileSync(
-            'output/guanlan-market.exe',
+            'output/guanlan-web.exe',
             [
               'chart',
               'date=20260807',
@@ -299,7 +299,7 @@ const { chromium } = require(process.env.PW || 'playwright'),
           const json = await res.json(),
             args = Array.from(q.entries(), ([k, v]) => k + '=' + v)
           const start = Date.now()
-          const cli = JSON.parse(exec('output/guanlan-market.exe', ['chart', ...args], { maxBuffer: 4000000 }))
+          const cli = JSON.parse(exec('output/guanlan-web.exe', ['chart', ...args], { maxBuffer: 4000000 }))
           assert.deepEqual(cli, json)
           log.equality.push({
             args,
@@ -362,7 +362,7 @@ const { chromium } = require(process.env.PW || 'playwright'),
         console.log(log.repeat)
         const suspended = await read('chart?code=000972.SZ&date=20261211&adj=raw')
         assert.equal(suspended.through, '2026-12-10')
-        const all = JSON.parse(exec('output/guanlan-market.exe', ['indicators'])).indicatorGlossary
+        const all = JSON.parse(exec('output/guanlan-web.exe', ['indicators'])).indicatorGlossary
         const config = Object.fromEntries(all.map((x) => [x.id, {}]))
         const real = await read(
           'chart?date=20261211&code=300750.SZ&studies=' + encodeURIComponent(JSON.stringify(config)),
