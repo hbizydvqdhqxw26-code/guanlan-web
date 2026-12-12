@@ -39,12 +39,12 @@ function useFeeds(point: Point, snapshot: FeedState<Snapshot>) {
   )
   return { snapshot, point: p, cycle, trend, process }
 }
-type Scene = ReturnType<typeof useFeeds> & { pick: Pick; change: (d: string) => void }
+type Scene = ReturnType<typeof useFeeds> & { blind: boolean; pick: Pick; change: (d: string) => void }
 export const Context = createContext<Scene | null>(null)
 export const useScene = () => useContext(Context)!
-export function useMarket(point: Point) {
+export function useMarket(point: Point, blind: boolean) {
   const snapshot = useFeed(
-    'web:observe:' + JSON.stringify(point),
+    blind ? null : 'web:observe:' + JSON.stringify(point),
     async () => ({ data: await backend().observe(point) }),
     () => 0,
     180000,

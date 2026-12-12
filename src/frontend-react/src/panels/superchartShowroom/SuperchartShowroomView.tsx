@@ -1,3 +1,4 @@
+import {blindRun, setBlind} from '../superchart/open'
 import {useScene} from '../../core/projection'
 import {
   useCallback,
@@ -168,7 +169,6 @@ import {
   replayIntervalMs,
   seekReplay,
   setReplaySpeed,
-  sliceForReplay,
   startReplayPicking,
   stepReplay,
   toggleReplayPlay,
@@ -280,7 +280,8 @@ export function SuperchartShowroomView({
   onOpenStockContext,
   jumpRequest = null,
 }: SuperchartShowroomViewProps) {
-  const {point:searchPoint}=useScene()
+  const {point:searchPoint, blind}=useScene()
+  const run=useStore(blindRun,s=>s)
   const customIndicators = useStore(indicatorRegistryStore, s => s.customIndicators)
   const customSpecsById = useMemo(
     () => new Map(customIndicators.map(c => [c.id, c])),
@@ -355,7 +356,7 @@ export function SuperchartShowroomView({
   const [pinnedTools, setPinnedTools] = useState<ReadonlySet<DrawingToolId>>(() => new Set())
   const [hideDrawings, setHideDrawings] = useState(false)
   const [drawingHistory, setDrawingHistory] = useState<DrawingHistory>(() => {
-    const saved = readStoredJson<DrawingObject[]>(STORAGE_DRAWINGS_KEY, [])
+    const saved = blind ? [] : readStoredJson<DrawingObject[]>(STORAGE_DRAWINGS_KEY, [])
     return {...EMPTY_DRAWING_HISTORY, present: Array.isArray(saved) ? saved : []}
   })
   const [defaultDrawingStyle, setDefaultDrawingStyle] = useState<DrawingStyle>({
@@ -372,7 +373,8 @@ export function SuperchartShowroomView({
   const [priceEditVal, setPriceEditVal] = useState<string>('')
 
   // 回放状态（点图选起点 / 随机起点 / 进度条 / 6 档倍速）
-  const [replay, setReplay] = useState<ReplayState>(INITIAL_REPLAY)
+  const [picking, setPicking]=useState<ReplayState>(INITIAL_REPLAY)
+  const replay=run?.state ?? picking
   const [pickHoverX, setPickHoverX] = useState<{x: number; day: string; idx: number} | null>(null)
 
   const [activeRange, setActiveRange] = useState<RangePresetId | null>(null)
@@ -423,8 +425,9 @@ export function SuperchartShowroomView({
     try { window.localStorage.setItem(STORAGE_DRAWING_COMBOS_KEY, JSON.stringify(drawingCombos)) } catch {}
   }, [drawingCombos])
   useEffect(() => {
+    if (blind) return
     try { window.localStorage.setItem(STORAGE_DRAWINGS_KEY, JSON.stringify(drawingHistory.present)) } catch {}
-  }, [drawingHistory.present])
+  }, [drawingHistory.present, blind])
 
   // 真实行情模式下的全市场搜索（顶部搜索 + 对比品种搜索，220ms 防抖）
   useEffect(() => {
@@ -434,14 +437,14 @@ export function SuperchartShowroomView({
     }
     let alive = true
     const id = window.setTimeout(() => {
-      void searchSuperchartSymbols(symbolQuery,searchPoint).then(list => {
+      void searchSuperchartSymbols(symbolQuery,searchPoint,blind).then(list => {
         if (alive) setLiveSearchItems(list)
       }).catch(() => {
         if (alive) setLiveSearchItems([])
       })
     }, 220)
     return () => { alive = false; window.clearTimeout(id) }
-  }, [liveMarket, symbolQuery])
+  }, [liveMarket, symbolQuery, blind, searchPoint.date, searchPoint.until, searchPoint.asof])
 
   useEffect(() => {
     if (!liveMarket || !compareQuery.trim()) {
@@ -450,14 +453,14 @@ export function SuperchartShowroomView({
     }
     let alive = true
     const id = window.setTimeout(() => {
-      void searchSuperchartSymbols(compareQuery,searchPoint).then(list => {
+      void searchSuperchartSymbols(compareQuery,searchPoint,blind).then(list => {
         if (alive) setCompareSearchItems(list)
       }).catch(() => {
         if (alive) setCompareSearchItems([])
       })
     }, 220)
     return () => { alive = false; window.clearTimeout(id) }
-  }, [liveMarket, compareQuery])
+  }, [liveMarket, compareQuery, blind, searchPoint.date, searchPoint.until, searchPoint.asof])
 
   // 同步当前标的/复权/周期给宿主用于 AI 快照读取
   useEffect(() => {
@@ -466,7 +469,7 @@ export function SuperchartShowroomView({
 
   // 切标的或周期时清理临时状态
   useEffect(() => {
-    setReplay(INITIAL_REPLAY)
+    setPicking(INITIAL_REPLAY)
     setActiveRange(null)
     setTextDraft(null)
     setBrushMenu(null)
@@ -484,25 +487,35 @@ export function SuperchartShowroomView({
   const activeIds=activeCustomIds.filter(id=>customSpecsById.has(id))
   const feed = useKlineTemplate(symbol, klt, reqAdjust,studies,activeIds,activeIds.map(id=>customSpecsById.get(id)?.updatedAt).join(','))
   const d = feed.data
-  const rawBars = d?.bars ?? EMPTY_RAW_BARS
-  const rawStd = d?.std ?? EMPTY_RAW_BARS
-  const rawRows = d?.rows ?? EMPTY_RAW_BARS
+  const bars = d?.bars ?? EMPTY_RAW_BARS
+  const std = d?.std ?? EMPTY_RAW_BARS
+  const rows = d?.rows ?? EMPTY_RAW_BARS
 
-  // 回放自动推进
-  useEffect(() => {
-    if (!replay.active || !replay.playing || rawBars.length === 0) return
-    const ms = replayIntervalMs(replay.speed)
-    const id = window.setInterval(() => {
-      setReplay(prev => stepReplay(prev, 1, rawBars.length))
-    }, ms)
-    return () => window.clearInterval(id)
-  }, [replay.active, replay.playing, replay.speed, rawBars.length])
-
-  // 严格按回放截断切片（进入「裁剪重选」态时临时展开全量 K 线以便重选后续起点）
-  const effectiveReplaySlice = replay.picking ? {...replay, active: false} : replay
-  const bars = useMemo(() => sliceForReplay(rawBars, effectiveReplaySlice), [rawBars, effectiveReplaySlice])
-  const std = useMemo(() => sliceForReplay(rawStd, effectiveReplaySlice), [rawStd, effectiveReplaySlice])
-  const rows = useMemo(() => sliceForReplay(rawRows, effectiveReplaySlice), [rawRows, effectiveReplaySlice])
+  // The replay cursor controls the server cutoff for every pane. Keep only
+  // timestamps for navigation, never slice adjusted prices from a later day.
+  const axis=useMemo(()=>run?.axis ?? bars.map(b=>{
+    if (b.time) return barKeyOf(b)
+    return b.day.replaceAll('-','')===searchPoint.date && (searchPoint.until || d?.live)
+      ? b.day+' '+d?.cutoff : b.day
+  }),[run?.axis,bars,searchPoint.date,searchPoint.until,d?.live,d?.cutoff])
+  const setReplay=useCallback((update: ReplayState | ((prev: ReplayState)=>ReplayState))=>{
+    const previous=blindRun.get()?.state ?? picking
+    const next=typeof update==='function' ? update(previous) : update
+    if (next.active || previous.active) setBlind(next,axis)
+    else setPicking(next)
+  },[axis,picking])
+  useEffect(()=>{
+    if (!d || !replay.active || !replay.playing) return
+    const id=window.setTimeout(()=>setReplay(prev=>stepReplay(prev,1,axis.length)),replayIntervalMs(replay.speed))
+    return ()=>window.clearTimeout(id)
+  },[d,replay,setReplay,axis.length])
+  useEffect(()=>{
+    setHoverCard(null)
+    setRangeDialog(null)
+    setChartMenu(null)
+    setLiveSearchItems([])
+    setCompareSearchItems([])
+  },[searchPoint.date,searchPoint.until])
 
   const displayName = cleanSymbolName(symbol.name, symbol.code)
   const titleLabel = displayName ?? symbol.code.toUpperCase()
@@ -573,9 +586,7 @@ export function SuperchartShowroomView({
   }, [layoutMode])
 
   const latestBar = bars.length > 0 ? bars[bars.length - 1]! : null
-  const replayDay = replay.active && !replay.picking && latestBar
-    ? (latestBar.time ? `${latestBar.day} ${latestBar.time}` : latestBar.day)
-    : null
+  const replayDay = run ? run.axis[run.state.cursorIdx!] ?? null : null
   const resolvedCompareSeries = useResolvedCompareSeries(compareTargets, klt, reqAdjust, replayDay)
 
   const effectiveStudies = useMemo(
@@ -857,14 +868,16 @@ export function SuperchartShowroomView({
     if (e.button !== 0) return
     const hit = locatePointer(e.clientX, e.clientY)
     if (!hit) return
-    const fullIdx = rawBars.findIndex(b => barKeyOf(b) === barKeyOf(hit.bar))
-    const targetIdx = fullIdx >= 0 ? fullIdx : hit.idx
-    const next = enterReplay(rawBars.length, targetIdx, replay.speed)
+    const next = enterReplayAtDate(axis,barKeyOf(hit.bar),replay.speed)
+    if (axis[next.cursorIdx ?? 0]!.slice(0,10) > hit.bar.day) {
+      showToast('该日早于可回放范围，请先加载更早历史')
+      return
+    }
     setReplay(next)
     setPickHoverX(null)
     zoomToTail((next.cursorIdx ?? 0) + 1)
     showToast(`回放已裁剪到 ${hit.bar.day}`)
-  }, [locatePointer, rawBars, replay.speed, zoomToTail])
+  }, [locatePointer, axis, setReplay, replay.speed, zoomToTail])
 
   // 选中水平线/射线/提醒线时同步精准价位输入框
   useEffect(() => {
@@ -899,20 +912,20 @@ export function SuperchartShowroomView({
         if (!onToggleFullscreen && fullscreen) { e.stopPropagation(); setFullscreen(false); return }
         return
       }
-      if (replay.active && rawBars.length > 1) {
+      if (replay.active && axis.length > 1) {
         if (e.key === 'ArrowLeft') {
           e.preventDefault()
-          setReplay(prev => stepReplay(prev, -1, rawBars.length))
+          setReplay(prev => stepReplay(prev, -1, axis.length))
           return
         }
         if (e.key === 'ArrowRight') {
           e.preventDefault()
-          setReplay(prev => stepReplay(prev, 1, rawBars.length))
+          setReplay(prev => stepReplay(prev, 1, axis.length))
           return
         }
         if (e.key === ' ') {
           e.preventDefault()
-          setReplay(prev => toggleReplayPlay(prev, rawBars.length))
+          setReplay(prev => toggleReplayPlay(prev, axis.length))
           return
         }
       }
@@ -973,7 +986,7 @@ export function SuperchartShowroomView({
     textDraft,
     replay.picking,
     replay.active,
-    rawBars.length,
+    axis.length, setReplay,
     tool,
     selectedDrawingId,
     selectedDrawing,
@@ -1631,7 +1644,7 @@ export function SuperchartShowroomView({
                   ref={ref}
                   active={open || replay.picking}
                   variant={replay.picking ? 'subtle' : 'quiet'}
-                  disabled={rawBars.length <= 1}
+                  disabled={axis.length <= 1}
                   onClick={toggle}
                   title="K 线历史回放（点图裁剪 / 随机盲训 / 双向步进）"
                 >
@@ -1663,7 +1676,7 @@ export function SuperchartShowroomView({
                     type="button"
                     onClick={() => {
                       close()
-                      const next = enterRandomReplay(rawBars.length)
+                      const next = enterRandomReplay(axis.length)
                       setReplay(next)
                       zoomToTail((next.cursorIdx ?? 0) + 1)
                       showToast('已随机切入历史盲训起点')
@@ -1680,7 +1693,7 @@ export function SuperchartShowroomView({
                     type="button"
                     onClick={() => {
                       close()
-                      const next = enterReplay(rawBars.length)
+                      const next = enterReplay(axis.length)
                       setReplay(next)
                       zoomToTail((next.cursorIdx ?? 0) + 1)
                     }}
@@ -1878,6 +1891,13 @@ export function SuperchartShowroomView({
         <PanelStatusBar tone="stale" asOf={asOfText(feed.asOf, feed.fetchedAt)}>
           本次刷新失败，保留上一次有效 K 线快照：{feed.error}
         </PanelStatusBar>
+      )}
+      {d && (d.unfinished || d.minuteStatus || d.quote) && (
+        <div className="num border-b border-line bg-tile px-3 py-1 text-xs" data-chart-through={d.through}>
+          {d.minuteStatus ? '已闭合至 '+d.through : d.unfinished ? '末柱未完成 · '+d.through+' '+d.cutoff : '末柱 '+d.through}
+          {d.quote && <b className="ml-4">现价 {fmtPrice(d.quote.price,digits)} · {d.quote.time}</b>}
+          {d.minuteStatus && d.live && '　未闭合分钟不参与计算'}
+        </div>
       )}
       {!stale && d?.partialNote && (
         <PanelStatusBar tone="partial">
@@ -2078,8 +2098,8 @@ export function SuperchartShowroomView({
                       replayActive={replay.active && !replay.picking}
                       onVisibleRangeChange={view => setVisibleRange(view)}
                       onManualScale={() => setAutoScale(false)}
-                      onLoadOlder={replay.active ? undefined : (feed as {loadOlder?: (cause?: 'gesture' | 'retry' | 'automatic') => void}).loadOlder}
-                      historyStatus={replay.active ? undefined : (feed as {historyStatus?: 'loading' | 'done' | 'retry'}).historyStatus}
+                      onLoadOlder={(feed as {loadOlder?: (cause?: 'gesture' | 'retry' | 'automatic') => void}).loadOlder}
+                      historyStatus={(feed as {historyStatus?: 'loading' | 'done' | 'retry'}).historyStatus}
                       onBrushSelect={sel => setBrushMenu(sel)}
                       onCoordApiReady={setCoordApi}
                       onToggleOverlayVisible={(id, visible) => {
@@ -2821,32 +2841,36 @@ export function SuperchartShowroomView({
           {replay.active && (
             <ReplayBar
               replay={replay}
-              totalBars={rawBars.length}
+              totalBars={axis.length}
               currentDay={replayDay}
-              minDay={rawBars[0]?.day.slice(0, 10)}
-              maxDay={rawBars[rawBars.length - 1]?.day.slice(0, 10)}
+              minDay={axis[0]?.slice(0, 10)}
+              maxDay={axis[axis.length - 1]?.slice(0, 10)}
               onStartPick={() => setReplay(prev => startReplayPicking(prev))}
               onJumpStart={() => {
-                const next = seekReplay(replay, MIN_REPLAY_BARS - 1, rawBars.length)
+                const next = seekReplay(replay, MIN_REPLAY_BARS - 1, axis.length)
                 setReplay(next)
                 zoomToTail((next.cursorIdx ?? 0) + 1)
               }}
               onJumpEnd={() => {
-                const next = seekReplay(replay, rawBars.length - 1, rawBars.length)
+                const next = seekReplay(replay, axis.length - 1, axis.length)
                 setReplay(next)
-                zoomToTail(rawBars.length)
+                zoomToTail(axis.length)
               }}
-              onStep={delta => setReplay(prev => stepReplay(prev, delta, rawBars.length))}
-              onTogglePlay={() => setReplay(prev => toggleReplayPlay(prev, rawBars.length))}
+              onStep={delta => setReplay(prev => stepReplay(prev, delta, axis.length))}
+              onTogglePlay={() => setReplay(prev => toggleReplayPlay(prev, axis.length))}
               onChangeSpeed={sp => setReplay(prev => setReplaySpeed(prev, sp))}
-              onSeekIndex={idx => setReplay(prev => seekReplay(prev, idx, rawBars.length))}
+              onSeekIndex={idx => setReplay(prev => seekReplay(prev, idx, axis.length))}
               onJumpDate={date => {
-                const next = enterReplayAtDate(rawBars.map(b => b.day), date, replay.speed)
+                const next = enterReplayAtDate(axis, date, replay.speed)
+                if (axis[next.cursorIdx ?? 0]!.slice(0,10) > date) {
+                  showToast('日期早于当前回放范围，可先退出盲训向左翻页')
+                  return
+                }
                 setReplay(next)
                 zoomToTail((next.cursorIdx ?? 0) + 1)
               }}
               onRandomStart={() => {
-                const next = enterRandomReplay(rawBars.length, Math.random, replay.speed)
+                const next = enterRandomReplay(axis.length, Math.random, replay.speed)
                 setReplay(next)
                 zoomToTail((next.cursorIdx ?? 0) + 1)
                 showToast('已切换到新的随机盲训起点')
@@ -2880,7 +2904,7 @@ export function SuperchartShowroomView({
             <div className="num flex flex-none items-center gap-1.5 text-[10.5px] text-faint">
               <span className="hidden xl:inline">
                 {adjLabel} · {periodTitle(klt)} · {bars.length} 根
-              {!replay.active && !!d?.prefix && <button className="text-link mx-1" onClick={feed.loadOlder} title="向左拖动到边界或点击加载前一页">更早</button>}
+              {!!d?.prefix && <button className="text-link mx-1" onClick={feed.loadOlder} title="向左拖动到边界或点击加载前一页">更早</button>}
                 {visiblePeriodDrawings.length > 0 ? ` · ${visiblePeriodDrawings.length} 线` : ''}
                 {d?.source ? ` · ${sourceLabel(d.source)}` : ''}
               </span>
@@ -2981,7 +3005,7 @@ export function SuperchartShowroomView({
           onApplyDrawingCombo={handleApplyDrawingCombo}
           onDeleteDrawingCombo={id => setDrawingCombos(prev => prev.filter(c => c.id !== id))}
           onOpenTableView={() => setTableOpen(true)}
-          drawerWidgets={replayDay ? drawerWidgets?.filter(w=>w.id==="overview"||w.id==="watchlist"):drawerWidgets}
+          drawerWidgets={replayDay ? drawerWidgets?.filter(w=>w.id==="overview"||w.id==="watchlist"||w.id==="intraday"):drawerWidgets}
           defaultTopWidgetId={defaultTopWidgetId}
           defaultBottomWidgetId={defaultBottomWidgetId}
         />
@@ -3131,7 +3155,11 @@ export function SuperchartShowroomView({
                   onClick={() => {
                     const targetKey = chartMenu.barKey ?? chartMenu.day!
                     setChartMenu(null)
-                    const next = enterReplayAtDate(rawBars.map(barKeyOf), targetKey, replay.speed)
+                    const next = enterReplayAtDate(axis, targetKey, replay.speed)
+                    if (axis[next.cursorIdx ?? 0]!.slice(0,10)>targetKey.slice(0,10)) {
+                      showToast('该日早于可回放范围，请先加载更早历史')
+                      return
+                    }
                     setReplay(next)
                     zoomToTail((next.cursorIdx ?? 0) + 1)
                     showToast(`已从 ${targetKey} 开启 K 线回放`)

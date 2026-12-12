@@ -19,6 +19,7 @@ const { chromium } = require(process.env.PW || 'playwright'),
     },
     tab = async (n) => p.locator('header').first().getByText(n, { exact: true }).first().click(),
     chart = at('[data-superchart]'),
+    backToDesk = chart.locator(':scope > div:first-child').getByRole('button', { name: '返回工作台', exact: true }),
     panel = (n) => at('[data-panel="' + n + '"]')
   p.on('pageerror', (err) => {
     console.error(err.message)
@@ -76,7 +77,212 @@ const { chromium } = require(process.env.PW || 'playwright'),
       pop = async (n) => {
         console.log(n, (await p.locator('body').innerText()).slice(-230))
       }
+
+    const dateInput = p.getByLabel('按日期跳到回放位'),
+      openBlind = async () => {
+        await head('K 线历史回放').click()
+        await txt('从近 70% 处直接回放').click()
+        await dateInput.waitFor({ timeout: 30000 })
+      },
+      check = async (day, period = '101', code = '300750.SZ') => {
+        const res = await p.waitForResponse(
+          (r) => {
+            const u = new URL(r.url())
+            return (
+              u.pathname === '/api/chart' &&
+              u.searchParams.get('date') === day &&
+              u.searchParams.get('code') === code &&
+              u.searchParams.get('period') === period
+            )
+          },
+          { timeout: 36000 },
+        )
+        assert(res.ok(), await res.text().then((a) => a.slice(0, 120)))
+        const d = await res.json()
+        await canvas()
+        assert(d.through.slice(0, 10).replaceAll('-', '') <= day)
+        log.proof ??= []
+        log.proof.push({
+          day,
+          code,
+          period,
+          price: d.bars.at(-1).close,
+          through: d.through,
+          cut: d.cutoff,
+          base: d.factorDate,
+          macd: d.series?.macd?.hist?.at(-1),
+          date: await dateInput.inputValue(),
+        })
+        return d
+      }
+    if (scenario.startsWith('trust')) p.setDefaultTimeout(32000)
     const cases = {
+      'trust-link': async () => {
+        await p.goto(base + '/?date=20261211&until=11:00&chart=300750.SZ')
+        await canvas()
+        await shot('trust-partial')
+        await openBlind()
+        await canvas()
+        const target = check('20260807')
+        await dateInput.fill('2026-08-07')
+        const d = await target
+        assert.equal(d.bars.at(-1).close, 388.07)
+        assert.equal(d.factorDate, '20260807')
+        const direct = JSON.parse(
+          require('node:child_process').execFileSync(
+            'output/guanlan-market.exe',
+            [
+              'chart',
+              'date=20260807',
+              'code=300750.SZ',
+              'studies=' + JSON.stringify({ ma: { p1: 5, p2: 10, p3: 20, p4: 30, p5: 60 }, vol: { ma1: 5, ma2: 10 } }),
+            ],
+            { maxBuffer: 3000000 },
+          ),
+        )
+        assert.deepEqual(d, direct)
+        log.directEquality = true
+        console.log('rerun', d.through, d.bars.at(-1).close, await at('[data-chart-position]').innerText())
+        await shot('trust-0807')
+        await head('切换单图').click()
+        await p.getByText('1×2', { exact: true }).last().click()
+        await p.keyboard.press('Escape')
+        await pause(930)
+        await shot('trust-dual')
+
+        await chart.locator('header button').first().click()
+        await p.getByLabel('搜索证券', { exact: true }).fill('000001')
+
+        const switched = check('20260807', '101', '000001.SZ')
+        await p.getByText('平安银行', { exact: true }).last().click()
+        await switched
+        assert.equal(await dateInput.inputValue(), '2026-08-07')
+        await pause(920)
+        await shot('trust-switch')
+        await btn('上一只').click()
+        await canvas()
+        assert.equal(await at('[data-chart-code]').getAttribute('data-chart-code'), 'sz300750')
+        const page = check('20260807')
+        await chart.getByText('更早', { exact: true }).first().click()
+        const ext = await page
+        assert(ext.bars.length > d.bars.length)
+        assert.deepEqual(ext.bars.slice(-d.bars.length), d.bars)
+        for (const [name, group] of Object.entries(d.series))
+          for (const [id, values] of Object.entries(group))
+            assert.deepEqual(ext.series[name][id].slice(-values.length), values)
+        log.page = ext.bars.length
+        const mon = check('20260807', '103')
+        await chart.locator('header').getByText('月', { exact: true }).first().click()
+        await mon
+        const mp = check('20260807', '5')
+        await head('切换分钟').click()
+        await p.getByText('5分钟', { exact: true }).last().click()
+        await mp
+        await shot('trust-minute')
+        const req = log.requests.slice(log.requests.findIndex((t) => t.includes('date=20260807')))
+        assert(req.every((t) => !t.includes('date=') || t.includes('date=20260807')))
+        assert(!req.some((t) => t.includes('asof=') || t.includes('boards') || t.includes('members')))
+        assert.equal(await dateInput.inputValue(), '2026-08-07')
+      },
+      'trust-ladder': async () => {
+        await start('?date=20261211&until=11:00')
+        await tab('盘后')
+        await panel('连板天梯').locator('[data-roster="20261211-2"]').first().click()
+        await at('dialog').getByText('超级图表').first().click()
+        await canvas()
+        await btn('下一只').click()
+        await canvas()
+        log.from = await at('[data-chart-position]').innerText()
+        console.log('origin', log.from)
+        await shot('trust-tier')
+        assert.equal(log.from, '2 / 7')
+        const code = (await at('[data-chart-code]').getAttribute('data-chart-code')).slice(2) + '.SZ'
+        const older = p.waitForResponse((r) => r.url().includes('/api/chart?') && r.url().includes('count=1020'))
+        await chart.getByText('更早', { exact: true }).first().click()
+        await older
+        await pause(620)
+        await openBlind()
+        await canvas()
+        const readDate = check('20240906', '101', code)
+        await dateInput.fill('2024-09-06')
+        await readDate
+        assert.equal(await dateInput.inputValue(), '2024-09-06')
+        await canvas()
+        log.into = await at('[data-chart-position]').innerText()
+        assert.equal(log.into, '1 / 1')
+        assert.equal(await p.locator('[data-panel]').count(), 0)
+        assert(await btn('下一只').isDisabled())
+        assert(!/二板|2 板|二连板/.test(await chart.innerText()))
+        await shot('trust-detach')
+        console.log('blind', await dateInput.inputValue(), log.into)
+        const st = log.requests.length
+        await btn('前进一根').click()
+        await pause(900)
+        await canvas()
+        assert.equal(await dateInput.inputValue(), '2024-09-09')
+        log.step = await dateInput.inputValue()
+        await shot('trust-step')
+        console.log(
+          log.step,
+          log.requests.slice(st).map((x) => x.slice(0, 71)),
+        )
+      },
+      'trust-intraday': async () => {
+        await p.goto(base + '/?date=20261211&until=10:30&chart=300750.SZ')
+        await canvas()
+        const atTime = async (t, px) => {
+          const r = await p.request.get(base + '/api/chart?code=300750.SZ&date=20261211&until=' + t)
+          const d = await r.json()
+          assert.equal(d.unfinished, true)
+          assert.equal(d.bars.at(-1).close, px)
+          assert.equal(d.bars.at(-1).turnover, null)
+          assert((await chart.innerText()).includes('末柱未完成'))
+          assert((await chart.innerText()).includes(px.toFixed(2)))
+          await shot('trust-' + t.replace(':', ''))
+        }
+        await atTime('10:30', 201.82)
+        await p.getByLabel('观察时点').selectOption('11:00')
+        await pause(620)
+        await canvas()
+        await atTime('11:00', 203.19)
+        await head('切换分钟').click()
+        await p.getByText('5分钟', { exact: true }).last().click()
+        await canvas()
+        await pause(500)
+        await openBlind()
+        await canvas()
+        const hm = (await at('[data-blind-point]').innerText()).match(/(\d{4}-\d{2}-\d{2}) (\d\d:\d\d)/)
+        assert(hm)
+        const n = log.requests.length
+        await chart.locator('header').getByText('日', { exact: true }).first().click()
+        await pause(700)
+        await canvas()
+        await shot('trust-to-day')
+        assert(
+          log.requests
+            .slice(n)
+            .filter((t) => t.includes('/chart?'))
+            .some((t) => t.includes(hm[1].replaceAll('-', '')) && decodeURIComponent(t).includes('until=' + hm[2])),
+        )
+        log.minuteCursor = hm[0]
+        const [minuteResponse] = await Promise.all([
+          p.waitForResponse((r) => new URL(r.url()).searchParams.get('view') === 'minute'),
+          chart.getByText('分时', { exact: true }).first().click(),
+        ])
+        const drawer = await minuteResponse.json()
+        assert.equal(drawer.date, hm[1].replaceAll('-', ''))
+        assert.equal(drawer.cutoff, hm[2])
+        assert(drawer.prev > 0 && drawer.rows.length)
+        assert(drawer.rows.every((x) => x.time <= hm[2]))
+        log.drawer = {
+          date: drawer.date,
+          cutoff: drawer.cutoff,
+          last: drawer.rows.at(-1).time,
+          points: drawer.rows.length,
+        }
+        await shot('trust-drawer')
+      },
+
       parity: async () => {
         const exec = require('node:child_process').execFileSync,
           read = async (route) => {
@@ -112,7 +318,10 @@ const { chromium } = require(process.env.PW || 'playwright'),
         await start('?date=20261211&until=11:00')
         const daily = await match(() => tab('超级图表'))
         await canvas()
-        assert.equal(daily.through, '2026-12-10')
+        assert.equal(daily.through, '2026-12-11')
+        assert.equal(daily.unfinished, true)
+        assert.equal(daily.bars.at(-1).close, 203.19)
+        assert.equal(daily.bars.at(-1).turnover, null)
         const exact = await match(async () => {
           await head('切换分钟').click()
           await p.getByText('5分钟', { exact: true }).last().click()
@@ -185,7 +394,7 @@ const { chromium } = require(process.env.PW || 'playwright'),
         await canvas()
         console.log('rank', await at('[data-chart-position]').innerText())
         await shot('ranking')
-        await btn('返回工作台').click()
+        await backToDesk.click()
         await tab('个股行情')
         const getWatch = async () => (await (await p.request.get(base + '/api/watch?list=1')).json()).codes,
           prev = await getWatch()
@@ -214,13 +423,15 @@ const { chromium } = require(process.env.PW || 'playwright'),
           await canvas()
           await shot('watch')
           assert.match(await chart.innerText(), /自选/)
-          await btn('返回工作台').click()
+          await backToDesk.click()
         } finally {
           if (added) {
             const fresh = await getWatch()
             const changed = fresh.filter((c) => !prev.includes(c))
             if (changed.length === 1 && changed[0] === expected && fresh.length === prev.length + 1)
-              await p.request.post(base + '/api/watch?code=' + changed[0], { headers: { Origin: base, 'X-Guanlan': 'watch' } })
+              await p.request.post(base + '/api/watch?code=' + changed[0], {
+                headers: { Origin: base, 'X-Guanlan': 'watch' },
+              })
           }
           assert.deepEqual(await getWatch(), prev)
         }
@@ -248,7 +459,7 @@ const { chromium } = require(process.env.PW || 'playwright'),
           await pause(350)
           console.log('arrow', await pos())
           assert.notEqual(await sym(), first)
-          await btn('返回工作台').click()
+          await backToDesk.click()
         }
         await open(panel('板块成分股').locator('tbody tr').first(), 'board')
         await tab('盘后')
@@ -259,7 +470,7 @@ const { chromium } = require(process.env.PW || 'playwright'),
         console.log('ladder', await pos())
         assert.match(await pos(), /11$/)
         await shot('ladder')
-        await btn('返回工作台').click()
+        await backToDesk.click()
         await tab('看盘')
         await panel('板块成分股').locator('[aria-label*="57 只"]').first().click()
         await at('dialog').getByText('超级图表').first().click()
@@ -275,7 +486,7 @@ const { chromium } = require(process.env.PW || 'playwright'),
         console.log('after cutoff', log.afterCutoff)
         assert.equal(await sym(), selected)
         assert.equal(await pos(), '1 / 1')
-        assert.ok(log.afterCutoff.last <= '2026-12-10')
+        assert.equal(log.afterCutoff.last, '2026-12-11')
         await shot('cutoff-list')
       },
       actions: async () => {
@@ -420,14 +631,10 @@ const { chromium } = require(process.env.PW || 'playwright'),
         await canvas()
         await shot('restore-combo')
         console.log(
-          await p.evaluate(
-            () => JSON.parse(localStorage.getItem('guanlan.chart.prefs')).studies.overlays[0].params,
-          ),
+          await p.evaluate(() => JSON.parse(localStorage.getItem('guanlan.chart.prefs')).studies.overlays[0].params),
         )
         assert.equal(
-          await p.evaluate(
-            () => JSON.parse(localStorage.getItem('guanlan.chart.prefs')).studies.overlays[0].params.p1,
-          ),
+          await p.evaluate(() => JSON.parse(localStorage.getItem('guanlan.chart.prefs')).studies.overlays[0].params.p1),
           7,
         )
         await head('叠加大盘').click()

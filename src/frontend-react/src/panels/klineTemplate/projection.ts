@@ -51,6 +51,10 @@ interface ChartResult {
   cutoff: string
   live: boolean
   through: string
+  unfinished: boolean
+  at?: string
+  quote?: { price: number; time: string }
+  minuteStatus?: string
   first: string
   prefix: number
   bars: DayKBar[]
@@ -104,15 +108,13 @@ export function useKlineTemplate(
   custom: string[] = [],
   revision = '',
 ) {
-  const { point, snapshot } = useScene()
+  const { point, snapshot, blind } = useScene()
   const code = sym?.code || ''
   const index = /^(sh000|sz399|bj899)/i.test(code)
   const key = code + klt + point.date + (point.until || '')
   const [page, setPage] = useState({ key, count: 420 })
   const count = page.key === key ? page.count : 420
-  const params = studies
-    ? Object.fromEntries([...studies.overlays, ...studies.panes].map((x) => [x.id, x.params]))
-    : {}
+  const params = studies ? Object.fromEntries([...studies.overlays, ...studies.panes].map((x) => [x.id, x.params])) : {}
   const args = {
     ...point,
     code: code ? tsCode(code) : '',
@@ -123,9 +125,10 @@ export function useKlineTemplate(
     custom: custom.join(','),
   }
   const feed = useFeed<ReturnType<typeof adapt>>(
-    code && snapshot.data ? 'web:chart:' + JSON.stringify(args) + revision : null,
+    code && (blind || snapshot.data) ? 'web:chart:' + JSON.stringify(args) + revision : null,
     async () => {
       const data = await get<ChartResult>('chart', args)
+      if (point.asof && data.at !== point.asof) throw new Error('图表行情版本不符')
       return { data: adapt(data, index), asOf: iso(data.date) + ' ' + data.cutoff + ':00' }
     },
     () => 0,

@@ -86,16 +86,20 @@ function Book({ code }: { code: string }) {
 }
 export default function ChartHost() {
   const sel = useStore(chartSelection, (s) => s)!
-  const { point, snapshot } = useScene()
-  const watch = useWatch(),
-    stocks = useStocks()
+  const { point, snapshot, blind } = useScene()
+  const watch = useWatch(!blind),
+    stocks = useStocks(!blind)
   const theme = useStore(app, (s) => s.theme + '-' + s.upDown)
   const quotes = useMemo(() => new Map(stocks.data?.rows.map((r) => [normalizeCode(r.code), r])), [stocks.data])
   const from = (item: Target): WatchItem => {
     const q = quotes.get(item.code)
     return { ...item, name: q?.name || item.name, kind: '个股', price: q?.close ?? null, pct: q?.pct ?? null }
   }
-  const list = useMemo(() => sel.list.map(from), [sel.list, quotes])
+  const detached = (sel.day && sel.day !== point.date) || sel.until !== point.until || blind !== (sel.title === '盲训')
+  const list = useMemo(
+    () => (detached ? [from({ code: sel.code, name: sel.code })] : sel.list.map(from)),
+    [sel, quotes, detached],
+  )
   const idx = list.findIndex((r) => r.code === sel.code)
   const selected = list[idx]!
   const symbol = useMemo(
@@ -108,21 +112,19 @@ export default function ChartHost() {
     chartSelection.set({
       ...sel,
       code: item.code,
-      list: sel.list.some((r) => r.code === item.code)
-        ? sel.list
-        : [...sel.list, { code: item.code, name: item.name }],
+      list: sel.list.some((r) => r.code === item.code) ? sel.list : [...sel.list, { code: item.code, name: item.name }],
     })
   }
   useLayoutEffect(() => {
-    if ((sel.day && sel.day !== point.date) || sel.until !== point.until)
+    if (detached)
       chartSelection.set({
         code: sel.code,
         list: [{ code: selected.code, name: selected.name }],
-        title: '个股',
+        title: blind ? '盲训' : '个股',
         day: point.date,
         until: point.until,
       })
-  }, [point.date, point.until, sel, selected])
+  }, [point.date, point.until, sel, selected, detached, blind])
   const widgets: RightDrawerWidgetDef[] = [
     { id: 'watchlist', label: '来源名单', render: (ctx) => ctx.defaultWatchlist },
     {
@@ -133,11 +135,7 @@ export default function ChartHost() {
           {[...starred].map((code) => {
             const r = from({ code, name: code })
             return (
-              <button
-                key={code}
-                onClick={() => select(r)}
-                className="flex justify-between w-full p-2 hover:bg-hover"
-              >
+              <button key={code} onClick={() => select(r)} className="flex justify-between w-full p-2 hover:bg-hover">
                 <span>{r.name}</span>
                 <span className={dirClass(r.pct)}>{fmtPct(r.pct)}</span>
               </button>
@@ -158,7 +156,7 @@ export default function ChartHost() {
           <X size={14} /> 返回工作台
         </button>
         <b>超级图表</b>
-        <span className="truncate max-w-80">{sel.title}</span>
+        <span className="truncate max-w-80">{blind ? '盲训' : sel.title}</span>
         <button className="btn" aria-label="上一只" disabled={idx <= 0} onClick={() => select(list[idx - 1]!)}>
           <ChevronLeft size={14} />
         </button>
@@ -178,20 +176,22 @@ export default function ChartHost() {
         </b>
         <span className="text-muted">↑ ↓ 切换</span>
         <span className="ml-auto num">
-          {iso(point.date)} · {point.until || snapshot.data?.cutoff}　
-          {point.until ? '历史回放' : snapshot.data?.phase}
+          {iso(point.date)} · {point.until || (blind ? '收盘' : snapshot.data?.cutoff)}　
+          {blind ? '历史盲训' : point.until ? '历史回放' : snapshot.data?.phase}
         </span>
       </div>
       <div className="flex-1 min-h-0 bg-panel">
         <SuperchartShowroomView
-          key={point.date + point.until}
+          key={blind ? 'blind' : point.date + point.until}
           embedded
           liveMarket
           symbol={symbol}
           themeKey={theme}
           universe={list}
           starredCodes={starred}
-          onToggleStar={(code) => void watch.toggle(code).catch((e) => showToast(String(e)))}
+          onToggleStar={(code) =>
+            blind ? showToast('盲训中已隔离自选') : void watch.toggle(code).catch((e) => showToast(String(e)))
+          }
           onChangeSymbol={select}
           onOpenStockContext={select}
           onAddToUniverse={select}

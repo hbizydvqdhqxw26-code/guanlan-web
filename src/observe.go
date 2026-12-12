@@ -283,7 +283,7 @@ func parseFrame(t table, at string) (*frame, error) {
 		seen[c] = true
 		f.start = min(f.start, stamp[11:])
 		f.end = max(f.end, stamp[11:])
-		q := quote{Code: c, Name: str(r[1]), Prev: num(r[3]), Open: num(r[4]), High: num(r[5]), Low: num(r[6]), Close: num(r[7]), Vol: num(r[8]) / 100, Amount: num(r[9])}
+		q := quote{stamp: stamp[11:], Code: c, Name: str(r[1]), Prev: num(r[3]), Open: num(r[4]), High: num(r[5]), Low: num(r[6]), Close: num(r[7]), Vol: num(r[8]) / 100, Amount: num(r[9])}
 		q.Pct = round((q.Close/q.Prev-1)*100, 4)
 		q.VWAP, _ = CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
 		f.rows = append(f.rows, q)

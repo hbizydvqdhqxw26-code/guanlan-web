@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react'
-import { chartSelection, resumeChart, openChart } from './panels/superchart/open'
+import { blindRun, chartSelection, resumeChart, openChart } from './panels/superchart/open'
 const ChartHost = lazy(() => import('./panels/superchart'))
 import { useState, useEffect, useLayoutEffect } from 'react'
 import './panels'
@@ -37,10 +37,7 @@ function Workspace() {
     p = process.data
   return (
     <>
-      <div
-        className="num flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1 text-[11.5px] text-muted"
-        role="status"
-      >
+      <div className="num flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1 text-[11.5px] text-muted" role="status">
         {s ? (
           <>
             <b className="font-medium text-fg">
@@ -100,19 +97,20 @@ function Workspace() {
   )
 }
 function Market({ point, change }: { point: Point; change: (day: string) => void }) {
-  const scene = useMarket(point)
+  const cursor = useStore(blindRun, (s) => s?.point)
+  const scene = useMarket(cursor ?? point, !!cursor)
   const chart = useStore(chartSelection, (s) => s)
   const [selection, show] = useState<Sample | null>(null)
   const pick: Pick = (title, rows, base, date) => show({ title, rows, base, date })
   return (
-    <Context.Provider value={{ ...scene, pick, change }}>
-      <Workspace />
+    <Context.Provider value={{ ...scene, blind: !!cursor, pick, change }}>
+      {!cursor && <Workspace />}
       {chart && (
         <Suspense fallback={<div className="fixed inset-0 z-50 bg-panel p-6">加载超级图表…</div>}>
           <ChartHost />
         </Suspense>
       )}
-      {selection && (
+      {!cursor && selection && (
         <Members key={selection.title} sample={selection} close={() => show(null)} icon={<X size={16} />} />
       )}
     </Context.Provider>
@@ -123,6 +121,7 @@ function readPoint() {
   return { date: p.get('date') || '', until: p.get('until') || undefined }
 }
 function App() {
+  const cursor = useStore(blindRun, (s) => s?.point)
   const layouts = useStore(app, (s) => s.layouts),
     active = useStore(app, (s) => s.activeLayout)
   useEffect(() => {
@@ -147,7 +146,7 @@ function App() {
     window.addEventListener('popstate', back)
     let disposed = false
     const update = async () => {
-      if (document.hidden || document.querySelector('dialog[open]')) return
+      if (blindRun.get() || document.hidden || document.querySelector('dialog[open]')) return
       try {
         const c = await backend().calendar()
         if (disposed) return
@@ -196,74 +195,88 @@ function App() {
     <div className="flex h-full flex-col">
       <header className="flex min-h-12 flex-wrap items-center gap-2 border-b border-line bg-panel px-4 py-2">
         <strong className="mr-2 text-[15px] font-semibold tracking-wider">观澜</strong>
-        <LayoutTabs layouts={layouts} active={active} />
-        <button className="btn" onClick={() => void addBlank()}>
-          ＋ 容器
-        </button>
-        <button className="btn" onClick={() => resumeChart()}>
-          超级图表
-        </button>
-        <button className="btn" onClick={() => openLayoutCenter()}>
-          布局中心
-        </button>
-        <span className="text-xs text-muted">
-          {saved === 'saved' ? '已保存' : saved === 'error' ? '保存失败' : '保存中'}
-        </span>
+        {cursor ? (
+          <>
+            <strong className="text-accent" data-blind-point="">
+              {iso(cursor.date)} {cursor.until ?? '收盘'} · 历史盲训
+            </strong>
+            <span className="text-muted">已隔离来源名单与工作台，搜索可切股</span>
+            <button className="btn ml-auto" onClick={() => blindRun.set(null)}>
+              退出盲训
+            </button>
+          </>
+        ) : (
+          <>
+            <LayoutTabs layouts={layouts} active={active} />
+            <button className="btn" onClick={() => void addBlank()}>
+              ＋ 容器
+            </button>
+            <button className="btn" onClick={() => resumeChart()}>
+              超级图表
+            </button>
+            <button className="btn" onClick={() => openLayoutCenter()}>
+              布局中心
+            </button>
+            <span className="text-xs text-muted">
+              {saved === 'saved' ? '已保存' : saved === 'error' ? '保存失败' : '保存中'}
+            </span>
 
-        <div className="num ml-auto flex items-center gap-1">
-          <button
-            aria-label="上一交易日"
-            disabled={i < 0 || i + 1 >= calendar.days.length}
-            className="ib"
-            onClick={() => change(calendar.days[i + 1], point.until)}
-          >
-            <ChevronLeft size={14} />
-          </button>
-          <select
-            aria-label="交易日"
-            className="rounded-ctl bg-tile px-2 py-1"
-            value={point.date}
-            onChange={(e) => change(e.target.value, point.until)}
-          >
-            {calendar.days.map((day) => (
-              <option key={day} value={day}>
-                {iso(day)}
-              </option>
-            ))}
-          </select>
-          <button
-            aria-label="下一交易日"
-            disabled={i <= 0}
-            className="ib"
-            onClick={() => change(calendar.days[i - 1], point.until)}
-          >
-            <ChevronRight size={14} />
-          </button>
-        </div>
-        <select
-          className="rounded-ctl bg-tile px-2 py-1"
-          aria-label="观察时点"
-          value={point.until || ''}
-          onChange={(e) => change(point.date, e.target.value || undefined)}
-        >
-          <option value="">{calendar.preferLive && point.date === calendar.date ? '当日快照' : '盘后收盘'}</option>
-          {calendar.slots
-            .filter((k) => k <= last)
-            .map((k) => (
-              <option key={k} value={k}>
-                {k} 回放
-              </option>
-            ))}
-        </select>
-        <button className="px-2 text-link" onClick={() => change('')}>
-          最新交易日
-        </button>
-        <button className="ib" aria-label="刷新" onClick={() => refresh((x) => x + 1)}>
-          <RefreshCw size={15} />
-        </button>
-        <button className="ib" aria-label="切换主题" onClick={() => toggle(!dark)}>
-          {dark ? <Sun size={15} /> : <Moon size={15} />}
-        </button>
+            <div className="num ml-auto flex items-center gap-1">
+              <button
+                aria-label="上一交易日"
+                disabled={i < 0 || i + 1 >= calendar.days.length}
+                className="ib"
+                onClick={() => change(calendar.days[i + 1], point.until)}
+              >
+                <ChevronLeft size={14} />
+              </button>
+              <select
+                aria-label="交易日"
+                className="rounded-ctl bg-tile px-2 py-1"
+                value={point.date}
+                onChange={(e) => change(e.target.value, point.until)}
+              >
+                {calendar.days.map((day) => (
+                  <option key={day} value={day}>
+                    {iso(day)}
+                  </option>
+                ))}
+              </select>
+              <button
+                aria-label="下一交易日"
+                disabled={i <= 0}
+                className="ib"
+                onClick={() => change(calendar.days[i - 1], point.until)}
+              >
+                <ChevronRight size={14} />
+              </button>
+            </div>
+            <select
+              className="rounded-ctl bg-tile px-2 py-1"
+              aria-label="观察时点"
+              value={point.until || ''}
+              onChange={(e) => change(point.date, e.target.value || undefined)}
+            >
+              <option value="">{calendar.preferLive && point.date === calendar.date ? '当日快照' : '盘后收盘'}</option>
+              {calendar.slots
+                .filter((k) => k <= last)
+                .map((k) => (
+                  <option key={k} value={k}>
+                    {k} 回放
+                  </option>
+                ))}
+            </select>
+            <button className="px-2 text-link" onClick={() => change('')}>
+              最新交易日
+            </button>
+            <button className="ib" aria-label="刷新" onClick={() => refresh((x) => x + 1)}>
+              <RefreshCw size={15} />
+            </button>
+            <button className="ib" aria-label="切换主题" onClick={() => toggle(!dark)}>
+              {dark ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
+          </>
+        )}
       </header>
       {err && <div className="text-warn">{err}</div>}
       <Market key={JSON.stringify(point) + version} point={point} change={(d) => change(d)} />

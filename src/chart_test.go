@@ -31,7 +31,7 @@ func TestChartWindows(t *testing.T) {
 			if through > "2026-12-11 11:00:00" || d["live"] != false || len(d["bars"].([]obj)) == 0 {
 				t.Fatal(through)
 			}
-			t.Log(period, d["source"], d["prefix"], d["first"], through)
+			t.Log(period, d["source"], d["prefix"], d["first"], through, d["partialNote"])
 			if _, e = json.Marshal(d); e != nil {
 				t.Fatal(e)
 			}
@@ -50,8 +50,12 @@ func TestChartWindows(t *testing.T) {
 						}
 					}
 				}
-				if through > "2026-12-10" {
-					t.Fatal("future daily")
+				last := d["bars"].([]obj)[419]
+				if through != "2026-12-11" || last["close"] != 203.19 || last["turnover"] != nil || d["unfinished"] != true || d["factorDate"] != "20261211" {
+					t.Fatal("not the unfinished morning candle", last)
+				}
+				if num(last["high"]) >= 207.48 || num(last["amount"]) <= 0 {
+					t.Fatal("bad minute range", last)
 				}
 			}
 		})

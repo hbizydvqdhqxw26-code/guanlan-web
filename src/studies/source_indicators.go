@@ -7,7 +7,15 @@ func (s *Series) SourceIndicators() map[string][]float64 {
 	if s == nil {
 		return nil
 	}
-	s.sourceOnce.Do(func() { s.sourceCache = computeSourceIndicators(s) })
+	s.sourceOnce.Do(func() {
+		prefix, start := s.prefix(s.Len())
+		s.sourceCache = computeSourceIndicators(prefix)
+		if start > 0 {
+			for k, values := range s.sourceCache {
+				s.sourceCache[k] = values[start:]
+			}
+		}
+	})
 	return s.sourceCache
 }
 
@@ -144,11 +152,7 @@ func sourceSum(values []float64, period int) []float64 {
 }
 
 func sourceMean(s *Series, values []float64, period int) []float64 {
-	out := s.onTradingBars(values, func(values []float64) []float64 { return sourceSum(values, period) })
-	for i := range out {
-		out[i] /= float64(period)
-	}
-	return out
+	return s.onTradingBars(values, func(values []float64) []float64 { return fnSMA(values, period) })
 }
 
 func sourceEMA(s *Series, values []float64, period, warmup int) []float64 {

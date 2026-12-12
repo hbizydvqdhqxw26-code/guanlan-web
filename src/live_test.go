@@ -94,7 +94,11 @@ func TestLive(t *testing.T) {
 			for _, b := range series[len(series)-5:] {
 				sum += b.(map[string]any)["close"].(float64)
 			}
-			check(last, "ma5", round(sum/5, 4))
+			check(last, "ma5", sum/5)
+			c := get("chart?code=300750.SZ&date=20261211&adj=raw&count=1")
+			lines := c["series"].(map[string]any)
+			check(last, "ma5", lines["ma"].(map[string]any)["s1"].([]any)[0].(float64))
+			check(last, "macd", lines["macd"].(map[string]any)["hist"].([]any)[0].(float64))
 		}
 	}
 	minute := get("minute?date=20261211&code=300750.SZ")["rows"].([]any)

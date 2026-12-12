@@ -98,7 +98,7 @@ export function SecondaryChartPane({
   onHoverDayChange?: (dayKey: string | null) => void
   onClose?: () => void
 }) {
-  const {point:searchPoint}=useScene()
+  const {point:searchPoint,blind}=useScene()
   const [localKlt, setLocalKlt] = useState<Period>(defaultKlt)
   const [studies, setStudies] = useState<ProChartStudyState>(() => applyProPreset('classic'))
   const [searchQ, setSearchQ] = useState('')
@@ -117,7 +117,7 @@ export function SecondaryChartPane({
     }
     let alive = true
     const timer = window.setTimeout(() => {
-      void searchSuperchartSymbols(q,searchPoint)
+      void searchSuperchartSymbols(q,searchPoint,blind)
         .then(hits => { if (alive) setRemoteHits(hits) })
         .catch(() => { if (alive) setRemoteHits([]) })
     }, 180)
@@ -125,7 +125,7 @@ export function SecondaryChartPane({
       alive = false
       window.clearTimeout(timer)
     }
-  }, [liveMarket, searchQ])
+  }, [liveMarket, searchQ, blind, searchPoint.date, searchPoint.until, searchPoint.asof])
 
   const localHits = useMemo(() => {
     const q = searchQ.trim().toLowerCase()
@@ -226,6 +226,7 @@ export function SecondaryChartPane({
           <span className="num hidden truncate text-[10px] text-faint sm:inline">
             {symbol.code.toUpperCase()} · {periodTitle(activeKlt)}
           </span>
+          {feed.data?.unfinished && <span className="text-muted">末柱未完成</span>}
           {replayDay && (
             <span className="num flex-none rounded bg-row-on px-1 py-px text-[10px] font-medium text-accent">
               回放 ≤ {replayDay}
@@ -280,18 +281,8 @@ export function SecondaryChartPane({
         ) : (
         <FeedGate feed={feed} loading="正在加载窗格 K 线…">
           {data => {
-            // 回放模式严格按完整时间戳截断（支持分钟 HH:MM 与日线，防副窗格泄漏未来行情）
-            const hasTimeCut = Boolean(replayDay && replayDay.length > 10)
-            const cutDay = replayDay ? replayDay.slice(0, 10) : null
-            const slicedBars = replayDay
-              ? data.bars.filter(b => {
-                  const stamp = b.time ? `${b.day} ${b.time}` : b.day
-                  if (hasTimeCut && b.time) return stamp <= replayDay
-                  return b.day.slice(0, 10) <= cutDay!
-                })
-              : data.bars
-            const slicedRows = replayDay ? data.rows.slice(0, slicedBars.length) : data.rows
-
+            // The server has already bounded bars, factors and every line.
+            const {bars:slicedBars, rows:slicedRows} = data
             return slicedBars.length === 0 ? (
               <div className="flex h-full items-center justify-center text-[11.5px] text-muted">
                 {replayDay ? `${replayDay} 之前暂无该周期 K 线` : '当前周期暂无已完成 K 线'}
@@ -313,8 +304,8 @@ export function SecondaryChartPane({
                 showCountdown={showCountdown}
                 showGrid={showGrid}
                 replayActive={Boolean(replayDay)}
-                onLoadOlder={replayDay ? undefined : (feed as {loadOlder?: (cause?: 'gesture' | 'retry' | 'automatic') => void}).loadOlder}
-                historyStatus={replayDay ? undefined : (feed as {historyStatus?: 'loading' | 'done' | 'retry'}).historyStatus}
+                onLoadOlder={(feed as {loadOlder?: (cause?: 'gesture' | 'retry' | 'automatic') => void}).loadOlder}
+                historyStatus={(feed as {historyStatus?: 'loading' | 'done' | 'retry'}).historyStatus}
                 cursorSyncDay={cursorSyncDay}
                 onHoverDayChange={onHoverDayChange}
                 onToggleOverlayVisible={(id, visible) =>

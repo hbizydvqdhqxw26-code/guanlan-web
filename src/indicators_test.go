@@ -1,6 +1,7 @@
 package main
 
 import (
+	studies "guanlanweb/studies"
 	"math"
 	"testing"
 )
@@ -20,7 +21,8 @@ func TestBounds(t *testing.T) {
 	if _, ok := CalcDailyVWAP(11233335.27, 551603.11, 197.8, 207.48); ok {
 		t.Fatal("thousands used as yuan")
 	}
-	if !math.IsNaN(fnSMA([]float64{198.8, 206.34}, 5)[1]) {
+	ma, err := studies.EvalExpr("ma(close,5)", &studies.Series{Close: []float64{198.8, 206.34}})
+	if err != nil || !math.IsNaN(ma[1]) {
 		t.Fatal("early moving average")
 	}
 }

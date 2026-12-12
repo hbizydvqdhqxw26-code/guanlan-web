@@ -1,3 +1,5 @@
+import type { ReplayState } from '../superchartShowroom/replay'
+import type { Point } from '../../core/backend'
 import { createStore } from '../../core/store'
 import { normalizeCode } from '../../lib/format'
 
@@ -46,4 +48,21 @@ chartSelection.subscribe(() => {
     try {
       localStorage.setItem(key, JSON.stringify(state))
     } catch {}
+})
+
+// Retain navigation timestamps only. Market data is fetched again for the cursor.
+export type BlindRun = { axis: string[]; state: ReplayState; point: Point }
+export const blindRun = createStore<BlindRun | null>(null)
+export function setBlind(state: ReplayState, axis: string[]) {
+  if (!state.active || state.cursorIdx == null) {
+    blindRun.set(null)
+    return
+  }
+  const key = axis[state.cursorIdx]
+  if (!key) return
+  const point = { date: key.slice(0, 10).replaceAll('-', ''), until: key.slice(11, 16) || undefined }
+  blindRun.set({ state, axis, point })
+}
+chartSelection.subscribe(() => {
+  if (!chartSelection.get()) blindRun.set(null)
 })

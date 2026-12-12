@@ -13,6 +13,7 @@ import (
 )
 
 type quote struct {
+	stamp                                                string
 	Ret5, Vol5                                           *float64
 	Code, Name, Industry, Venue, Spell, Reason, Pool     string
 	Open, High, Low, Close, Prev, Pct, Vol, Amount, VWAP float64

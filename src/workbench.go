@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	studies "guanlanweb/studies"
 	"net/url"
 	"slices"
 	"strings"
@@ -46,6 +47,51 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 	}
 	anchor := day
 	until := cutoff(day, now())
+	// A blind cursor can fall on any minute, including between the market's
+	// 15-minute replay slots. Do not build a whole-market frame to open one stock.
+	kind := p.Get("view")
+	code := full(strings.ToUpper(p.Get("code")))
+	historicalMinute := kind == "minute" && !benchmarkCode(code) && !currentFeed(dates, day, p)
+	if kind == "chartSearch" || historicalMinute {
+		if p.Has("asof") {
+			return nil, fmt.Errorf("历史观察不能绑定实时版本")
+		}
+		if p.Has("until") {
+			if !slices.Contains(sessionKeys(1, until), p.Get("until")) {
+				return nil, fmt.Errorf("无效历史观察时点")
+			}
+			until = p.Get("until")
+			anchor = previousDay(dates, day)
+		}
+		if anchor == "" {
+			return nil, fmt.Errorf("缺少历史证券目录")
+		}
+		if historicalMinute {
+			if !validCode.MatchString(code) {
+				return nil, fmt.Errorf("无效代码")
+			}
+			m, err := intraday(day, code, until, false)
+			if err != nil {
+				return nil, err
+			}
+			return obj{"date": day, "cutoff": until, "anchor": anchor, "requested": now().Format(time.DateTime),
+				"source": m["source"], "rows": m["rows"], "prev": lineNumber(stockReference(day, code))}, nil
+		}
+		q := strings.ToLower(strings.TrimSpace(p.Get("q")))
+		names := priorNames(anchor)
+		var keys []string
+		for code, name := range names {
+			if q != "" && strings.Contains(strings.ToLower(code+name), q) {
+				keys = append(keys, code)
+			}
+		}
+		slices.Sort(keys)
+		matches := []obj{}
+		for _, code := range keys[:min(len(keys), 30)] {
+			matches = append(matches, obj{"code": code, "name": names[code]})
+		}
+		return obj{"date": day, "cutoff": until, "anchor": anchor, "rows": matches}, nil
+	}
 	stamp := p.Get("asof")
 	var f *frame
 	var err error
@@ -84,9 +130,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 	if anchor == "" {
 		return nil, fmt.Errorf("缺少已完成交易日")
 	}
-	kind := p.Get("view")
 	board := strings.ToUpper(p.Get("board"))
-	code := full(strings.ToUpper(p.Get("code")))
 	// Include the actual market instant, never the time a component mounted.
 	key := fmt.Sprint("desk|", day, "|", anchor, "|", until, "|", f.at, "|", p.Encode())
 	return memo(key, 5*time.Minute, func() (obj, error) {
@@ -244,11 +288,15 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				if !validCode.MatchString(code) {
 					return nil, fmt.Errorf("无效代码")
 				}
-				v, e := stock(anchor, code, p.Get("period"), p.Get("adj"))
+				if f.at != "" && !p.Has("until") {
+					p.Set("asof", f.at)
+				}
+				v, e := stock(dates, day, code, p)
 				if e != nil {
 					return nil, e
 				}
 				out["bars"], out["source"], out["note"] = v["bars"], v["source"], v["note"]
+				out["unfinished"], out["at"], out["through"] = v["unfinished"], v["at"], v["through"]
 			}
 		default:
 			return nil, fmt.Errorf("未知工作台查询")
@@ -320,7 +368,17 @@ func boardDaily(board, day string) ([]obj, error) {
 				return nil, fmt.Errorf("板块重复日线")
 			}
 		}
-		addStudies(bars)
+		series := &studies.Series{Code: board}
+		for _, b := range bars {
+			series.Dates = append(series.Dates, str(b["date"]))
+			series.Close = append(series.Close, num(b["close"]))
+			series.High = append(series.High, num(b["high"]))
+			series.Low = append(series.Low, num(b["low"]))
+			series.Volume = append(series.Volume, missingNumber(b["vol"]))
+		}
+		if err := deskLines(series, bars); err != nil {
+			return nil, err
+		}
 		return bars, nil
 	})
 }

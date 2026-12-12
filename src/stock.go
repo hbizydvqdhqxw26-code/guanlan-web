@@ -2,117 +2,83 @@ package main
 
 import (
 	"cmp"
-
 	"fmt"
-	"math"
+	studies "guanlanweb/studies"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-func stock(day, code, period, adj string) (obj, error) {
+// The small desk chart and CLI share the chart's legal input and seeds.
+// Only the output keys differ. There is no second K-line or indicator engine.
+func stock(dates []string, day, code string, p url.Values) (obj, error) {
+	period := p.Get("period")
 	if period == "" {
 		period = "D"
 	}
+	adj := p.Get("adj")
 	if adj == "" {
 		adj = "raw"
 	}
-	if !slices.Contains([]string{"D", "W", "M"}, period) || !slices.Contains([]string{"raw", "qfq", "hfq"}, adj) {
-		return nil, fmt.Errorf("无效周期或复权方式")
+	if !slices.Contains([]string{"D", "W", "M"}, period) {
+		return nil, fmt.Errorf("无效周期")
 	}
-	series := "daily"
-	if benchmarkCode(code) {
-		if adj != "raw" {
-			return nil, fmt.Errorf("指数不支持复权")
+	args := url.Values{"period": {period}, "adj": {adj}}
+	for _, k := range []string{"asof", "until"} {
+		if p.Has(k) {
+			args.Set(k, p.Get(k))
 		}
-		series = "index_daily"
 	}
-	return memo("k"+code+day+period+adj, 20*time.Minute, func() (obj, error) {
-		params := params{"ts_code": code, "start_date": shift(day, -1250), "end_date": day}
-		daily, e := memo("symbol"+day+code, 15*time.Minute, func() (table, error) { return ts(series, params, dailyFields, ttl(day)) })
-		if e != nil {
-			return nil, e
+	c, err := chartPoint(dates, day, code, args)
+	if err != nil {
+		return nil, err
+	}
+	data, err := c.series()
+	if err != nil {
+		return nil, err
+	}
+	s := data.input
+	bars := make([]obj, len(data.bars))
+	for i, r := range data.bars {
+		b := obj{"date": strings.ReplaceAll(r.Date, "-", ""), "open": r.Open, "high": r.High, "low": r.Low, "close": r.Close, "vol": lineNumber(r.Volume), "amount": lineNumber(r.Amount), "turn": lineNumber(r.Turnover), "unfinished": i == len(data.bars)-1 && c.unfinished(r.Date)}
+		if prev := s.PrevClose[i]; prev > 0 {
+			b["prev"] = prev
+			b["pct"] = round(100*(r.Close/prev-1), 3)
+			b["amp"] = round(100*(r.High-r.Low)/prev, 3)
+			b["openPct"] = round(100*(r.Open/prev-1), 3)
 		}
-		if len(daily.Items) == 0 {
-			return nil, fmt.Errorf("该标的没有可用日线")
-		}
-		data := slices.Clone(daily.Items)
-		slices.SortFunc(data, func(a, b []any) int { return cmp.Compare(str(a[1]), str(b[1])) })
-		fac := map[string]float64{}
-		base := 1.
-		if adj == "qfq" || adj == "hfq" {
-			v, e := memo("factor"+code+day, time.Hour, func() (table, error) { return ts("adj_factor", params, "ts_code,trade_date,adj_factor", ttl(day)) })
-			if e != nil {
-				return nil, e
-			}
-			for _, r := range v.Items {
-				if str(r[0]) == code {
-					fac[str(r[1])] = num(r[2])
-				}
-			}
-			if adj == "qfq" {
-				base = fac[str(data[len(data)-1][1])]
-			}
-		}
-		bars := []obj{}
-		var prevKey, prevDay string
-		for _, r := range data {
-			d := str(r[1])
-			if d > day || d <= prevDay || str(r[0]) != code || len(d) != 8 || num(r[5]) <= 0 {
-				return nil, fmt.Errorf("个股日线身份、日期或价格异常")
-			}
-			prevDay = d
-			factor := 1.
-			if adj == "qfq" || adj == "hfq" {
-				if base <= 0 || fac[d] <= 0 {
-					return nil, fmt.Errorf("复权因子缺失 %s", d)
-				}
-				factor = fac[d] / base
-			}
-			key := d
-			if period == "W" {
-				t, _ := time.Parse("20060102", d)
-				y, w := t.ISOWeek()
-				key = fmt.Sprintf("%04d-%02d", y, w)
-			}
-			if period == "M" {
-				key = d[:6]
-			}
-			if prevKey != key {
-				bars = append(bars, obj{"open": num(r[2]) * factor, "high": num(r[3]) * factor, "low": num(r[4]) * factor, "prev": num(r[6]) * factor})
-				prevKey = key
-			}
-			b := bars[len(bars)-1]
-			b["date"] = d
-			b["close"] = num(r[5]) * factor
-			b["high"] = max(num(b["high"]), num(r[3])*factor)
-			b["low"] = min(num(b["low"]), num(r[4])*factor)
-			b["vol"] = num(b["vol"]) + num(r[8])
-			b["amount"] = num(b["amount"]) + num(r[9])*1000
-			if period == "D" {
-				b["pct"] = r[7]
-			} else if len(bars) > 1 {
-				b["pct"] = round(100*(num(b["close"])/num(bars[len(bars)-2]["close"])-1), 2)
+		bars[i] = b
+	}
+	if err := deskLines(s, bars); err != nil {
+		return nil, err
+	}
+	out := c.metadata(data)
+	out["bars"], out["period"], out["adj"], out["asof"], out["note"] = bars, period, adj, bars[len(bars)-1]["date"], data.note
+	if p.Get("view") == "" && !c.index && c.anchor == c.day {
+		if info, e := dayFor(c.day); e == nil {
+			if i, ok := info.ByCode[code]; ok {
+				out["quote"] = info.Rows[i].view()
 			}
 		}
-		builds.Add(1)
-		addStudies(bars)
-		if series == "index_daily" {
-			return obj{"date": day, "asof": prevDay, "code": code, "bars": bars, "period": period, "adj": adj, "source": "Tushare index_daily"}, nil
+	}
+	return out, nil
+}
+
+func deskLines(s *studies.Series, bars []obj) error {
+	lines, err := studies.Calculate(s, studies.Parameters{"ma": nil, "vol": nil, "macd": nil, "kdj": nil, "rsi": {"p1": 14}})
+	if err != nil {
+		return err
+	}
+	for _, keys := range [][3]string{{"vol5", "vol", "ma1"}, {"vol10", "vol", "ma2"}, {"ma5", "ma", "s1"}, {"ma10", "ma", "s2"}, {"ma20", "ma", "s3"}, {"ma30", "ma", "s4"}, {"ma60", "ma", "s5"}, {"dif", "macd", "dif"}, {"dea", "macd", "dea"}, {"macd", "macd", "hist"}, {"k", "kdj", "k"}, {"d", "kdj", "d"}, {"j", "kdj", "j"}, {"rsi", "rsi", "r1"}} {
+		for i, v := range lines[keys[1]][keys[2]] {
+			if v != nil {
+				bars[i][keys[0]] = *v
+			}
 		}
-		info, e := dayFor(day)
-		if e != nil {
-			return nil, e
-		}
-		x := obj{"date": day, "asof": prevDay, "code": code, "bars": bars, "period": period, "adj": adj, "source": "Tushare daily"}
-		if i, ok := info.ByCode[code]; ok {
-			x["quote"] = info.Rows[i].view()
-		} else {
-			x["note"] = "选定日无成交，图表止于 " + prevDay
-		}
-		return x, nil
-	})
+	}
+	return nil
 }
 
 func intraday(day, code, until string, live bool) (obj, error) {
@@ -131,7 +97,8 @@ func intraday(day, code, until string, live bool) (obj, error) {
 			}
 		}
 		if len(r.Items) == 0 {
-			r, e = ts("stk_mins", params{"ts_code": code, "freq": "1min", "start_date": iso(day) + " 09:00:00", "end_date": iso(day) + " " + until + ":00"}, "ts_code,trade_time,open,high,low,close,vol,amount", ttl(day))
+			r, e = singleMinutes("stk_mins", code, day, until)
+			r.Items = slices.Clone(r.Items)
 		}
 		if e != nil {
 			return nil, e
@@ -215,33 +182,4 @@ func limitDays(s string) int {
 		n = 10
 	}
 	return min(n, 30)
-}
-
-func addStudies(bars []obj) {
-	if len(bars) == 0 {
-		return
-	}
-	for _, r := range bars {
-		if prev := num(r["prev"]); prev > 0 {
-			r["amp"] = round((num(r["high"])-num(r["low"]))/prev*100, 2)
-			r["openPct"] = round((num(r["open"])/prev-1)*100, 2)
-		}
-	}
-	closes, highs, lows := []float64{}, []float64{}, []float64{}
-	volumes := make([]float64, 0, len(bars))
-	for _, r := range bars {
-		closes = append(closes, num(r["close"]))
-		volumes = append(volumes, num(r["vol"]))
-		highs = append(highs, num(r["high"]))
-		lows = append(lows, num(r["low"]))
-	}
-	dif, dea, hist := calcMACD(closes, 12, 26, 9)
-	k, d, j := calcKDJ(highs, lows, closes, 9, 3, 3)
-	for key, values := range map[string][]float64{"vol5": fnSMA(volumes, 5), "vol10": fnSMA(volumes, 10), "ma5": fnSMA(closes, 5), "ma10": fnSMA(closes, 10), "ma20": fnSMA(closes, 20), "ma30": fnSMA(closes, 30), "ma60": fnSMA(closes, 60), "dif": dif, "dea": dea, "macd": hist, "k": k, "d": d, "j": j, "rsi": calcRSI(closes, 14)} {
-		for i, n := range values {
-			if !math.IsNaN(n) {
-				bars[i][key] = round(n, 4)
-			}
-		}
-	}
 }

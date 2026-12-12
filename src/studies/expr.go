@@ -6,6 +6,7 @@ package screener
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,7 +44,7 @@ type Series struct {
 	custom            atomic.Pointer[customSeriesCache]
 	customBound       sync.Map    // *CompiledCustomIndicator -> *customIndicatorCacheEntry
 	customLocals      [][]float64 // 仅用于一次自定义指标求值的私有视图
-	// 递推指标使用已加载的因果历史，普通公式仍只读取自身的窗口。
+	// 递推指标使用已加载的因果历史，显示窗口不会重置起点。
 	history         *Series
 	historyOffset   int
 	strictPrevClose bool
@@ -81,7 +82,7 @@ type Program struct {
 	customFields []string
 }
 
-// RequiredBars 返回公式需要加载的历史窗口。累计指标还会使用面板中已加载的更早数据。
+// RequiredBars 是预热估计，不是递推初始化边界。
 func (p *Program) RequiredBars() int {
 	if p == nil {
 		return 1
@@ -161,11 +162,11 @@ func (p *Program) EvalSeries(s *Series) (matched []bool, known []bool) {
 	if p == nil || n == 0 {
 		return nil, nil
 	}
-	val := evalNode(p.root, s)
+	val := p.valuesThrough(s, n)
 	matched = make([]bool, n)
 	known = make([]bool, n)
 	for i := 0; i < n; i++ {
-		if !math.IsNaN(val[i]) {
+		if finite(val[i]) {
 			known[i] = true
 			matched[i] = val[i] != 0
 		}
@@ -184,7 +185,7 @@ func (p *Program) EvalLast(s *Series) (matched bool, known bool) {
 }
 
 // WindowEndingAt 返回以 idx 为终点、最多包含 maxBars 根 K 线的零拷贝子视图。
-// 普通公式只看 maxBars 窗口；递推/累计指标与原式通过 history 共享已加载的完整因果前缀，与历史回放保持一致。
+// maxBars 只限制输出，公式及原式仍从已加载历史的起点递推至 idx。
 func (s *Series) WindowEndingAt(idx, maxBars int) *Series {
 	if s == nil || idx < 0 || idx >= len(s.Dates) {
 		return nil
@@ -198,33 +199,45 @@ func (s *Series) WindowEndingAt(idx, maxBars int) *Series {
 	return sub
 }
 
-// CausalWindow 返回以 targetDate 为终点、最多包含 maxBars 根 K 线的独立因果前缀（不向上透传更长面板的 history）。
-// 用于选股过滤阶段固定策略级递推起点（与历史回放 PointInTimeQFQ(t, maxReq) 严格同口径），避免被排序公式或共享更长面板干扰。
+// CausalWindow keeps the original seed even for a narrow presentation window.
 func (s *Series) CausalWindow(targetDate string, maxBars int) *Series {
-	if s == nil || targetDate == "" || maxBars <= 0 {
-		return s
+	return s.WindowEndingAt(s.indexAt(targetDate), maxBars)
+}
+
+func (s *Series) indexAt(day string) int {
+	if s == nil || day == "" || len(s.Dates) != s.Len() {
+		return -1
 	}
-	idx := -1
-	for i := len(s.Dates) - 1; i >= 0; i-- {
-		if s.Dates[i] == targetDate {
-			idx = i
-			break
-		}
-		if s.Dates[i] < targetDate {
-			break
-		}
+	i, ok := slices.BinarySearch(s.Dates, day)
+	if !ok {
+		return -1
 	}
-	if idx < 0 {
-		return s
+	return i
+}
+
+// Only the legal prefix is reachable during evaluation, even for cumulative
+// functions, nested windows, custom bindings and last-bar scalar fields.
+func (s *Series) prefix(end int) (*Series, int) {
+	base, start := s.historySpan()
+	if start+end == base.Len() && s == base {
+		return base, 0
 	}
-	end := idx + 1
-	start := s.windowStart(end, maxBars)
-	if start == 0 && end == s.Len() && s.history == nil {
-		return s
-	}
-	sub := s.sliceBars(start, end)
+	sub := base.sliceBars(0, start+end)
 	sub.inheritCustomIndicators(s)
-	return sub
+	return sub, start
+}
+
+func (p *Program) valuesThrough(s *Series, end int) []float64 {
+	view, offset := s.prefix(end)
+	return evalNode(p.root, view)[offset:]
+}
+
+// EvalValues evaluates a scan in one pass. A missing value remains NaN.
+func (p *Program) EvalValues(s *Series) []float64 {
+	if p == nil || s.Len() == 0 {
+		return nil
+	}
+	return slices.Clone(p.valuesThrough(s, s.Len()))
 }
 
 func (s *Series) sliceBars(start, end int) *Series {
@@ -283,6 +296,12 @@ func (s *Series) sliceBars(start, end int) *Series {
 			*raw.dst = raw.src[start:end]
 		}
 	}
+	if len(s.avgPrice) >= end {
+		sub.avgPrice = s.avgPrice[start:end]
+	}
+	if len(s.avgPriceEstimated) >= end {
+		sub.avgPriceEstimated = s.avgPriceEstimated[start:end]
+	}
 	if len(s.IsST) >= end {
 		sub.IsST = s.IsST[start:end]
 	}
@@ -339,34 +358,12 @@ func (s *Series) historySpan() (*Series, int) {
 
 // EvalAtDate 按目标交易日精确求值，返回明确的三态结果（命中 / 未命中 / 数据不足）。
 // 若序列中不存在目标交易日的 K 线，一律返回 EvalUnknown，绝不用旧 K 线冒充当日结果；
-// 普通公式只读 RequiredBars 窗口，累计指标可追溯该窗口之前已加载的数据。
 func (p *Program) EvalAtDate(s *Series, targetDate string) EvalOutcome {
-	if p == nil || s == nil || targetDate == "" {
+	value, ok := p.EvalValueAtDate(s, targetDate)
+	if !ok {
 		return EvalUnknown
 	}
-	idx := -1
-	for i := len(s.Dates) - 1; i >= 0; i-- {
-		if s.Dates[i] == targetDate {
-			idx = i
-			break
-		}
-		if s.Dates[i] < targetDate {
-			break
-		}
-	}
-	if idx < 0 {
-		return EvalUnknown
-	}
-	sub := s.WindowEndingAt(idx, p.RequiredBars())
-	m, k := p.EvalSeries(sub)
-	if len(m) == 0 {
-		return EvalUnknown
-	}
-	last := len(m) - 1
-	if !k[last] {
-		return EvalUnknown
-	}
-	if m[last] {
+	if value != 0 {
 		return EvalHit
 	}
 	return EvalMiss

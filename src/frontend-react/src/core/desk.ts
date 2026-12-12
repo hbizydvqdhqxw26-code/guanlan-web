@@ -16,9 +16,9 @@ export type Quote = Stock & {
   pool?: string
 }
 export function useDesk<T>(view: string, params: Record<string, string | undefined> = {}, active = true) {
-  const { point, snapshot } = useScene()
+  const { point, snapshot, blind } = useScene()
   const args = { ...point, view, ...params }
-  const key = active && snapshot.data ? 'web:desk:' + JSON.stringify(args) : null
+  const key = active && (snapshot.data || (blind && view === 'minute')) ? 'web:desk:' + JSON.stringify(args) : null
   const feed = useFeed<T & Envelope>(
     key,
     async () => {
@@ -39,10 +39,10 @@ export function useSymbol(panel: PanelInstance) {
   return useStore(app, (s) => panelSymbol(panel, s))
 }
 export const useStocks = (active = true) => useDesk<{ rows: Quote[] }>('stocks', {}, active)
-export function useWatch() {
+export function useWatch(active = true) {
   const key = 'web:desk:watchlist'
   const feed = useFeed<{ codes: string[] }>(
-    key,
+    active ? key : null,
     async () => ({ data: await get<{ codes: string[] }>('watch', { list: '1' }) }),
     () => 0,
   )

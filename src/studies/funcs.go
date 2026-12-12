@@ -1103,28 +1103,12 @@ func (s *Series) onTradingHLC(compute func(highs, lows, closes []float64) []floa
 	return out
 }
 
+// Use the source studies' left-to-right summation order. Subtracting a
+// departing value from a long-lived accumulator drifts at equality/crossings.
 func fnSMA(x []float64, k int) []float64 {
-	n := len(x)
-	out := nanSlice(n)
-	sum := 0.0
-	nans := 0
-	for i := 0; i < n; i++ {
-		if math.IsNaN(x[i]) {
-			nans++
-		} else {
-			sum += x[i]
-		}
-		if i >= k {
-			old := x[i-k]
-			if math.IsNaN(old) {
-				nans--
-			} else {
-				sum -= old
-			}
-		}
-		if i >= k-1 && nans == 0 {
-			out[i] = sum / float64(k)
-		}
+	out := sourceSum(x, k)
+	for i := range out {
+		out[i] /= float64(k)
 	}
 	return out
 }
@@ -1621,11 +1605,11 @@ func ExtractExprFields(src string) ([]string, error) {
 	return program.UsedIdents(), err
 }
 
-// EvalExpr ?? Series ???????????????????? NaN?
+// EvalExpr returns numeric values on the input axis, preserving unknowns.
 func EvalExpr(src string, s *Series) ([]float64, error) {
 	program, err := Compile(src)
 	if err != nil || s.Len() == 0 {
 		return nil, err
 	}
-	return append([]float64(nil), evalNode(program.root, s)...), nil
+	return program.EvalValues(s), nil
 }

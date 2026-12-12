@@ -131,7 +131,7 @@ export function DayKView({ panel }: PanelProps) {
     [adj, adjust] = useState('raw')
   const [studies, set] = useState(() => R.applyPreset('classic'))
   const klt = periods[board ? 'D' : p]
-  const feed = useDesk<{ bars: Bar[]; source: string; note?: string }>(
+  const feed = useDesk<{ bars: Bar[]; source: string; note?: string; unfinished?: boolean }>(
     'kline',
     board ? { board } : { code, period: p, adj: index ? 'raw' : adj },
     !!sym,
@@ -222,7 +222,7 @@ export function DayKView({ panel }: PanelProps) {
                 </Suspense>
               </div>
               <PanelFoot
-                left={d.anchor !== d.date ? '仅至上个收盘日 ' + iso(d.anchor) : d.source}
+                left={board && d.anchor !== d.date ? '仅至上个收盘日 ' + iso(d.anchor) : (d.unfinished ? '末柱未完成 · ' : '') + d.source}
                 right={
                   <>
                     {sym && !board && <ExpandChart symbol={sym} day={d.date} />}

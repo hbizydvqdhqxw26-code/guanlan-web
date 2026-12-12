@@ -51,7 +51,7 @@ var assets embed.FS
 var validCode = regexp.MustCompile(`^[0-9]{6}\.(SH|SZ|BJ)$`)
 
 func query(route string, p url.Values) (any, error) {
-	if p.Has("until") && !slices.Contains([]string{"observe", "cycle", "pulse", "trend", "market", "indices", "sentiment", "minute", "desk", "chart"}, route) {
+	if p.Has("until") && !slices.Contains([]string{"observe", "cycle", "pulse", "trend", "market", "indices", "sentiment", "minute", "desk", "chart", "stock"}, route) {
 		return nil, fmt.Errorf("该接口不支持截止时点")
 	}
 	if route == "stats" {
@@ -241,7 +241,7 @@ func query(route string, p url.Values) (any, error) {
 		}
 		return memo("screen"+day+p.Encode(), 2*time.Minute, func() (obj, error) { return screen(day, p) })
 	case "stock":
-		return stock(day, code, p.Get("period"), p.Get("adj"))
+		return stock(dates, day, code, p)
 	case "minute":
 		until := cutoff(day, now())
 		if p.Has("until") {
@@ -272,7 +272,7 @@ func api(w http.ResponseWriter, r *http.Request) {
 	if path != "stats" {
 		if path == "desk" {
 			view := p.Get("view")
-			if !slices.Contains([]string{"stocks", "search", "members", "boards", "minute", "kline", "flow", "sparks"}, view) {
+			if !slices.Contains([]string{"stocks", "search", "chartSearch", "members", "boards", "minute", "kline", "flow", "sparks"}, view) {
 				view = "unknown"
 			}
 			webReads.add("desk." + view)

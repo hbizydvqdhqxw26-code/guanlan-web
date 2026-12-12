@@ -75,10 +75,13 @@ func TestDeskAsOf(t *testing.T) {
 	}
 	for _, code := range []string{"300750.SZ", "000001.SH"} {
 		daily := at("kline", code, "")["bars"].([]obj)
-		if len(daily) == 0 || daily[len(daily)-1]["date"] != dates[1] {
+		if len(daily) == 0 || daily[len(daily)-1]["date"] != dates[0] || daily[len(daily)-1]["unfinished"] != true {
 			t.Fatal("incomplete daily candle", code)
 		}
 		minutes := at("minute", code, "")["rows"].([]obj)
+		if len(minutes) != 0 && daily[len(daily)-1]["close"] != minutes[len(minutes)-1]["close"] {
+			t.Fatal("desk mismatch", code, daily[len(daily)-1])
+		}
 		if len(minutes) != 91 || minutes[len(minutes)-1]["time"] != "11:00" {
 			t.Fatal(code, len(minutes))
 		}

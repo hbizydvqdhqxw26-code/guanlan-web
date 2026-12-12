@@ -1,39 +1,18 @@
 package screener
 
 import (
-	"math"
 	"sort"
 )
 
-// EvalValueAtDate 在目标交易日按公式自身 RequiredBars 窗口求值并返回数值结果（用于任意公式排序 SortExpr）。
-// 若目标日缺失、样本不足或求值为 NaN/Inf，返回 (0, false)，绝不用旧 K 线或 0 值顶替。
+// EvalValueAtDate uses exactly the same initialization as EvalSeries.
+// Restrict the end of the input, never its historical start.
 func (p *Program) EvalValueAtDate(s *Series, targetDate string) (float64, bool) {
-	if p == nil || s == nil || targetDate == "" {
+	idx := s.indexAt(targetDate)
+	if p == nil || idx < 0 {
 		return 0, false
 	}
-	idx := -1
-	for i := len(s.Dates) - 1; i >= 0; i-- {
-		if s.Dates[i] == targetDate {
-			idx = i
-			break
-		}
-		if s.Dates[i] < targetDate {
-			break
-		}
-	}
-	if idx < 0 {
-		return 0, false
-	}
-	sub := s.WindowEndingAt(idx, p.RequiredBars())
-	if sub == nil || sub.Len() == 0 {
-		return 0, false
-	}
-	vals := evalNode(p.root, sub)
-	if len(vals) == 0 {
-		return 0, false
-	}
-	v := vals[len(vals)-1]
-	if math.IsNaN(v) || math.IsInf(v, 0) {
+	v := p.valuesThrough(s, idx+1)[idx]
+	if !finite(v) {
 		return 0, false
 	}
 	return v, true

@@ -538,12 +538,19 @@ func EvalCustomIndicator(c *CompiledCustomIndicator, s *Series, evalIdx int) Eva
 	result.ID, result.Name, result.Abbr, result.Kind = c.id, c.name, c.abbr, c.kind
 	result.MinBars = c.minBars
 	end := s.Len()
-	if evalIdx >= 0 && evalIdx < end {
+	if evalIdx >= end {
+		result.Errors = []string{"求值位置超过输入序列"}
+		return result
+	}
+	if evalIdx >= 0 {
 		end = evalIdx + 1
 	}
 	var view *Series
+	start := 0
 	if end > 0 {
-		view = c.evaluationView(s, end)
+		prefix, offset := s.prefix(end)
+		view = c.evaluationView(prefix, prefix.Len())
+		start = offset
 	}
 	for _, output := range c.outputs {
 		out := CustomIndicatorSeriesResult{
@@ -553,8 +560,9 @@ func EvalCustomIndicator(c *CompiledCustomIndicator, s *Series, evalIdx int) Eva
 		if view != nil {
 			out.Values = nullableCustomValues(view.customLocals[output.slot])
 			if output.kind == "cond_bar" {
-				out.Colors = customRuleColors(view, out.Values, output.rules)
+				out.Colors = customRuleColors(view, out.Values, output.rules)[start:]
 			}
+			out.Values = out.Values[start:]
 		}
 		result.Series = append(result.Series, out)
 	}
