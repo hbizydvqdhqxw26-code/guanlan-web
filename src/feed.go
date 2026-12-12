@@ -1,0 +1,424 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"maps"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const rtFields = "ts_code,name,trade_time,pre_close,open,high,low,close,vol,amount,num,bid_price1,bid_volume1,ask_price1,ask_volume1"
+const idxFields = "ts_code,trade_time,pre_close,close,amount"
+const idxCodes = "000001.SH,399001.SZ,399006.SZ,000688.SH,399106.SZ"
+
+// The writer is the service clock. All readers, including the CLI, use immutable published frames.
+type quoteFeed struct {
+	mu      sync.RWMutex
+	trial   int // Optional bounded comparison on an isolated acceptance run.
+	frames  []*frame
+	window  []*sample
+	tape    []obj
+	state   obj
+	changed chan struct{}
+	delay   time.Duration
+	version uint64
+}
+
+var stream = quoteFeed{changed: make(chan struct{}), state: obj{}}
+
+type l1 struct {
+	Time    string `json:"tradeTime"`
+	Trades  any    `json:"trades"`
+	Bid     any    `json:"bidPrice1"`
+	BidSize any    `json:"bidVolume1"`
+	Ask     any    `json:"askPrice1"`
+	AskSize any    `json:"askVolume1"`
+}
+type tick struct {
+	pct, amount    float64
+	up, limitKnown bool
+}
+type sample struct {
+	clock  string
+	median float64
+	rows   map[string]tick
+}
+
+func takeSample(f *frame) *sample {
+	s := &sample{f.end, num(f.stats["median"]), make(map[string]tick, len(f.rows))}
+	for _, q := range f.rows {
+		s.rows[q.Code] = tick{q.Pct, q.Amount, q.Pool == "zt", f.banded[q.Code]}
+	}
+	return s
+}
+func (q *quoteFeed) read(stamp string) (*frame, error) {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	for _, f := range q.frames {
+		if stamp == "" && q.state["date"] != nil && q.state["date"] != f.date {
+			break
+		}
+		if stamp == "" || f.at == stamp {
+			return f, nil
+		}
+	}
+	if stamp != "" {
+		return nil, fmt.Errorf("快照已过期，请刷新后再查看")
+	}
+	if err := str(q.state["error"]); err != "" {
+		return nil, fmt.Errorf("%s", err)
+	}
+	return nil, fmt.Errorf("尚无本时段实时快照，请查看交易日截面")
+}
+func latest() (*frame, error)              { return stream.read("") }
+func frameAt(stamp string) (*frame, error) { return stream.read(stamp) }
+func (q *quoteFeed) status() (obj, <-chan struct{}) {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return q.statusLocked(), q.changed
+}
+func (q *quoteFeed) statusLocked() obj {
+	s := maps.Clone(q.state)
+	s["version"] = q.version
+	s["serverMs"] = time.Now().UnixMilli()
+	if len(q.frames) > 0 && (s["date"] == nil || s["date"] == q.frames[0].date) {
+		f := q.frames[0]
+		s["at"], s["day"], s["end"], s["start"] = f.at, f.date, f.end, f.start
+		s["publishedMs"] = f.published
+		s["valid"], s["directory"] = len(f.rows), f.total
+		s["stale"] = s["phase"] == "盘中" && !freshTime(f.date, f.end, now())
+		s["staleCodes"] = f.lagging
+		closed.Lock()
+		if closed.day == f.date {
+			s["minute"] = closed.last
+		}
+		closed.Unlock()
+	}
+	return s
+}
+func feedStatus() obj        { s, _ := stream.status(); return s }
+func (q *quoteFeed) notify() { close(q.changed); q.changed = make(chan struct{}) }
+func versions(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	c := http.NewResponseController(w)
+	for {
+		s, ch := stream.status()
+		_ = c.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		if _, e := fmt.Fprintf(w, "data: %s\n\n", toJSON(s)); e != nil || c.Flush() != nil {
+			return
+		}
+		_ = c.SetWriteDeadline(time.Time{})
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ch:
+		case <-time.After(20 * time.Second):
+		}
+	}
+}
+func clockSec(s string) int {
+	if len(s) < 8 {
+		return -1
+	}
+	return int(number(s[:2]))*3600 + int(number(s[3:5]))*60 + int(number(s[6:8]))
+}
+func (q *quoteFeed) keep(f *frame) {
+	if len(q.frames) > 0 && q.frames[0].date != f.date {
+		q.frames = nil
+		q.window = nil
+		q.tape = nil
+	}
+	s := takeSample(f)
+	f.sample = s
+	// Take one compact reference per minute. Never bridge lunch or a gap.
+	for len(q.window) > 0 && clockSec(s.clock)-clockSec(q.window[0].clock) > 360 {
+		q.window = q.window[1:]
+	}
+	for _, p := range q.window {
+		age := clockSec(s.clock) - clockSec(p.clock)
+		if age >= 300 && age <= 360 {
+			f.base = p
+		}
+	}
+	if len(q.window) == 0 || q.window[len(q.window)-1].clock[:5] != s.clock[:5] {
+		q.window = append(q.window, s)
+	}
+	point := obj{"time": s.clock, "median": s.median, "up": f.stats["up"], "down": f.stats["down"], "amount": f.stats["amount"], "atUp": f.sent["ztCount"], "valid": len(f.rows)}
+	if n := len(q.tape); n > 0 && str(q.tape[n-1]["time"])[:5] == s.clock[:5] {
+		q.tape[n-1] = point
+	} else {
+		q.tape = append(q.tape, point)
+	}
+	if len(q.tape) > 242 {
+		q.tape = q.tape[1:]
+	}
+	f.published = time.Now().UnixMilli()
+	q.frames = append([]*frame{f}, q.frames[:min(5, len(q.frames))]...)
+	q.version++
+}
+func (q *quoteFeed) finish(f *frame, err error, meta obj, elapsed time.Duration) time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.frames) > 0 && err == nil {
+		old := q.frames[0]
+		if old.date == f.date && old.end > f.end {
+			err = fmt.Errorf("行情源时点回退 %s → %s", old.end, f.end)
+		}
+		if old.date == f.date && old.digest == f.digest {
+			meta["duplicate"] = true
+		}
+	}
+	// One outstanding fetch. Start-to-start interval adapts to measured network
+	// time. Repeated payloads and provider throttling back off independently.
+	floor := max(2*time.Second, elapsed+elapsed/3)
+	switch {
+	case err != nil:
+		meta["error"] = err.Error()
+		q.delay = min(time.Minute, max(floor*2, q.delay*2))
+		if strings.Contains(err.Error(), "频") || strings.Contains(err.Error(), "429") {
+			q.delay = time.Minute
+		}
+	case meta["duplicate"] == true:
+		q.delay = min(30*time.Second, max(floor, q.delay+q.delay/2))
+	default:
+		q.keep(f)
+		q.delay = floor
+	}
+	meta["pace"] = "adaptive"
+	// Optional comparison only slows the same producer down. Never add a second poller.
+	if q.trial > 0 && meta["phase"] == "盘中" && err == nil {
+		if q.trial <= 12 {
+			q.delay = min(time.Minute, 2*q.delay)
+			meta["pace"] = "conservative"
+		}
+		q.trial--
+	}
+	meta["periodMs"] = q.delay.Milliseconds()
+	meta["totalMs"] = elapsed.Milliseconds()
+	q.state = meta
+	q.notify()
+	return max(300*time.Millisecond, q.delay-elapsed)
+}
+func fetchBatch(codes []string, read func(string, params, string) (table, error)) (table, error) {
+	var joined table
+	for batch := range slices.Chunk(codes, 5800) {
+		v, e := read("rt_k", params{"ts_code": strings.Join(batch, ",")}, rtFields)
+		if e != nil {
+			return table{}, e
+		}
+		if strings.Join(v.Fields, ",") != rtFields || v.Has_more || len(v.Items) != len(batch) || len(v.Items) >= 6000 {
+			return table{}, fmt.Errorf("rt_k 返回 %d/%d 或字段、分页异常", len(v.Items), len(batch))
+		}
+		want := map[string]bool{}
+		for _, c := range batch {
+			want[c] = true
+		}
+		for _, r := range v.Items {
+			if len(r) != len(v.Fields) || !want[str(r[0])] {
+				return table{}, fmt.Errorf("rt_k 代码重复、越批或残行")
+			}
+			delete(want, str(r[0]))
+		}
+		joined.Items = append(joined.Items, v.Items...)
+	}
+	slices.SortFunc(joined.Items, func(a, b []any) int { return cmp.Compare(str(a[0]), str(b[0])) })
+	return joined, nil
+}
+func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
+	d, err := catalog()
+	if err != nil {
+		return nil, err
+	}
+	codes := slices.Sorted(maps.Keys(d.Names))
+	meta["requested"] = len(codes)
+	var t, idx, bounds table
+	var idxErr, bandErr, errorPrior error
+	var prior map[string][]poolRow
+	var stockMs, indexMs int64
+	parallel(func() {
+		st := time.Now()
+		t, err = fetchBatch(codes, direct)
+		stockMs = time.Since(st).Milliseconds()
+	},
+		func() {
+			st := time.Now()
+			idx, idxErr = direct("rt_idx_k", params{"ts_code": idxCodes}, idxFields)
+			indexMs = time.Since(st).Milliseconds()
+		},
+		func() { bounds, bandErr = priceBands(day) }, func() { prior, errorPrior = limitList(prev) })
+	meta["stockMs"], meta["indexMs"] = stockMs, indexMs
+	if err != nil {
+		return nil, err
+	}
+	st := now()
+	f, e := parseFrame(t, st.Format("2006-01-02 15:04:05.000"))
+	if e != nil {
+		return nil, e
+	}
+	if f.date != day {
+		return nil, fmt.Errorf("快照日期 %s 与交易日 %s 不符", f.date, day)
+	}
+	if phase == "盘中" && (!freshTime(day, f.end, st) || f.end < "09:30:00") {
+		return nil, fmt.Errorf("行情时间异常或已过期 %s", f.end)
+	}
+	f.depth = make(map[string]l1, len(t.Items))
+	for _, r := range t.Items {
+		stamp := str(r[2])
+		if len(stamp) != 19 || stamp[:10] != iso(day) {
+			f.lagging++
+			continue
+		}
+		if clockSec(f.end)-clockSec(stamp[11:]) > 75 {
+			f.lagging++
+		}
+		f.depth[str(r[0])] = l1{stamp, r[10], r[11], r[12], r[13], r[14]}
+	}
+	for i := range f.rows {
+		f.rows[i].Spell = d.Names[f.rows[i].Code].Spell
+	}
+	if idxErr == nil {
+		idxErr = checkIndex(idx, day, phase, st)
+	}
+	if idxErr != nil {
+		meta["indexError"] = idxErr.Error()
+		idx = table{}
+	} else {
+		f.turnover = indexAmount(idx, day)
+		for _, ind := range indices[:4] {
+			for _, r := range idx.Items {
+				if r[0] == ind[0] {
+					f.index = append(f.index, obj{"name": ind[1], "code": ind[0], "time": str(r[1])[11:], "prev": r[2], "close": r[3], "pct": round((num(r[3])/num(r[2])-1)*100, 4)})
+				}
+			}
+		}
+	}
+	if bandErr != nil {
+		meta["limitError"] = bandErr.Error()
+		bounds = table{}
+	}
+	if errorPrior != nil {
+		meta["priorError"] = errorPrior.Error()
+	}
+	f.enrich(prior["zt"], bounds)
+	f.digest = sha256.Sum256(toJSON([]any{t.Items, idx.Items, f.limitCoverage, len(prior["zt"])}))
+	builds.Add(1)
+	meta["computeMs"] = time.Since(st).Milliseconds()
+	if tm, err := time.ParseInLocation(time.DateTime, iso(day)+" "+f.end, sh); err == nil {
+		meta["sourceAgeMs"] = st.Sub(tm).Milliseconds()
+		meta["spanSeconds"] = clockSec(f.end) - clockSec(f.start)
+	}
+	return f, nil
+}
+func checkIndex(t table, day, phase string, at time.Time) error {
+	if strings.Join(t.Fields, ",") != idxFields || len(t.Items) != 5 || t.Has_more {
+		return fmt.Errorf("指数覆盖 %d/5", len(t.Items))
+	}
+	seen := map[string]bool{}
+	for _, r := range t.Items {
+		if len(r) != 5 {
+			return fmt.Errorf("指数残行")
+		}
+		c, s := str(r[0]), str(r[1])
+		if seen[c] || !slices.Contains(strings.Split(idxCodes, ","), c) || len(s) != 19 || s[:10] != iso(day) || num(r[2]) <= 0 || num(r[3]) <= 0 || phase == "盘中" && !freshTime(day, s[11:], at) {
+			return fmt.Errorf("指数缺失或时点异常 %s %s", c, s)
+		}
+		seen[c] = true
+	}
+	return nil
+}
+func direct(name string, p params, fields string) (table, error) {
+	datasetReads.add(name)
+	return request(name, p, fields)
+}
+func due(phase, day, end string, at time.Time) bool {
+	if day != at.In(sh).Format("20060102") {
+		return false
+	}
+	switch phase {
+	case "盘中":
+		return true
+	case "午休":
+		return end < "11:30:00"
+	case "已收盘":
+		return end < "15:00:00"
+	}
+	return false
+}
+func (q *quoteFeed) step() time.Duration {
+	start := now()
+	days, e := calendar()
+	info := obj{"started": start.Format(time.DateTime)}
+	if e != nil {
+		return q.finish(nil, e, info, time.Since(start))
+	}
+	s := session(days)
+	phase := str(s["phase"])
+	day := days[0]
+	info["phase"], info["date"], info["preferLive"] = phase, day, s["preferLive"]
+	old, _ := q.read("")
+	end := ""
+	if old != nil && old.date == day {
+		end = old.end
+	}
+	if s["preferLive"] == true && due(phase, day, end, start) {
+		f, e := loadQuotes(day, previousDay(days, day), phase, info)
+		if e == nil && phase != "盘中" && due(phase, day, f.end, start) {
+			e = fmt.Errorf("等待时段末快照，数据仅到 %s", f.end)
+		}
+		delay := q.finish(f, e, info, time.Since(start))
+		if e == nil && info["error"] == nil {
+			refreshMinute(f, previousDay(days, day), min(cutoff(day, now()), f.end[:5]))
+		}
+		return delay
+	}
+	q.mu.Lock()
+	if q.state["phase"] != phase || q.state["preferLive"] != s["preferLive"] || q.state["date"] != day {
+		q.state = info
+		q.notify()
+	}
+	q.mu.Unlock()
+	return time.Until(start.Truncate(time.Minute).Add(time.Minute)) + 100*time.Millisecond
+}
+func (q *quoteFeed) run(ctx context.Context) {
+	if os.Getenv("GUANLAN_COMPARE_PACE") == "1" {
+		q.trial = 24
+	}
+
+	for ctx.Err() == nil {
+		delay := q.step()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
+}
+func feedReport(code string) obj {
+	stream.mu.RLock()
+	s := stream.statusLocked()
+	if len(stream.frames) > 0 && s["day"] != nil {
+		s["observed"] = slices.Clone(stream.tape)
+		f := stream.frames[0]
+		if f.base != nil {
+			s["compareFrom"] = f.base.clock
+		}
+		if code != "" {
+			if top, ok := f.depth[code]; ok {
+				s["code"], s["level1"] = code, top
+				f.changes(code, s)
+			} else {
+				s["missing"] = code
+			}
+		}
+	}
+	stream.mu.RUnlock()
+	return s
+}

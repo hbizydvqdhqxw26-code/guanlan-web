@@ -115,16 +115,16 @@ func stock(day, code, period, adj string) (obj, error) {
 	})
 }
 
-func intraday(day, code, until string) (obj, error) {
+func intraday(day, code, until string, live bool) (obj, error) {
 	age := 15 * time.Minute
-	if day == today() {
+	if live {
 		age = 30 * time.Second
 	}
-	return memo("minutes"+day+code+until, age, func() (obj, error) {
+	return memo(fmt.Sprint("minutes", day, code, until, live), age, func() (obj, error) {
 		var r table
 		var e error
 		source := "Tushare stk_mins"
-		if day == today() {
+		if live {
 			r, e = realtimeMinutes("rt_min", code, day, until)
 			if e == nil {
 				source = "Tushare rt_min_daily"

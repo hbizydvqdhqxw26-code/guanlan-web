@@ -233,6 +233,7 @@ interface Slot {
   total: number
 }
 export interface Process {
+  closedCount?: number
   date: string
   previous: string
   cutoff: string

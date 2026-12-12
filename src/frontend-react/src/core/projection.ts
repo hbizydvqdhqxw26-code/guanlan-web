@@ -6,12 +6,14 @@ import type { IntradayPulseWire } from './intradayWire'
 import { overviewFrom } from './overviewModel'
 import type { DayIn } from '../panels/breadth/model'
 
+import {useVersionedFeed} from './useVersionedFeed'
 export type Pick = (title: string, rows: Stock[] | string, base?: Stock[], date?: string) => void
 function useFeeds(point: Point, snapshot: FeedState<Snapshot>) {
   const raw = snapshot.data
   const stamp = raw?.live ? raw.at : undefined
   const p = { ...point, asof: stamp }
-  const key = (name: string) => (raw ? 'web:' + name + ':' + JSON.stringify(p) : null)
+  const key = (name:string) => raw ? 'web:'+name+':'+JSON.stringify({...point,live:!!stamp}) : null
+  const minute=stamp ? raw?.cutoff : undefined
   const [ready, start] = useState(false)
   const loaded = !!raw
   useEffect(() => {
@@ -19,22 +21,19 @@ function useFeeds(point: Point, snapshot: FeedState<Snapshot>) {
     const id = window.setTimeout(() => start(true), 200)
     return () => clearTimeout(id)
   }, [loaded])
-  const cycle = useFeed<Cycle>(
-    ready ? key('cycle') : null,
+  const cycle = useVersionedFeed<Cycle>(
+    ready ? key('cycle') : null, stamp,
     async () => ({ data: await backend().cycle(p) }),
-    () => 0,
     150000,
   )
-  const trend = useFeed(
-    key('trend'),
+  const trend = useVersionedFeed(
+    key('trend'), minute,
     async () => marketTrendResult(await backend().trend(p), null),
-    () => 0,
     120000,
   )
-  const process = useFeed<Process>(
-    ready ? key('pulse') : null,
+  const process = useVersionedFeed<Process>(
+    ready ? key('pulse') : null, minute,
     async () => ({ data: await backend().pulse(p) }),
-    () => 0,
     180000,
   )
   return { snapshot, point: p, cycle, trend, process }

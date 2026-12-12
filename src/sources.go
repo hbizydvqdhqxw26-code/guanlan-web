@@ -137,19 +137,32 @@ type directory struct {
 }
 
 func catalog() (directory, error) {
-	return memo("names", time.Hour, func() (directory, error) {
-		return cached("security-v1", 24*time.Hour, func() (directory, error) {
-			v, e := request("stock_basic", params{"list_status": "L"}, "ts_code,name,industry,market,cnspell,list_date")
-			if e != nil {
-				return directory{}, e
-			}
+	return memo("names"+today(), time.Hour, func() (directory, error) {
+		return cached("security-v2-"+today(), 24*time.Hour, func() (directory, error) {
 			m := map[string]security{}
-			for _, r := range v.Items {
-				if len(r) == 6 {
-					m[str(r[0])] = security{str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5])}
+			for off := 0; ; off += 5000 {
+				v, e := direct("stock_basic", params{"list_status": "L", "limit": "5000", "offset": strconv.Itoa(off)}, "ts_code,name,industry,market,cnspell,list_date")
+				if e != nil {
+					return directory{}, e
+				}
+				for _, r := range v.Items {
+					if len(r) != 6 || !validCode.MatchString(str(r[0])) {
+						return directory{}, fmt.Errorf("证券目录残行")
+					}
+					c := str(r[0])
+					if _, ok := m[c]; ok {
+						return directory{}, fmt.Errorf("证券目录分页重复 %s", c)
+					}
+					m[c] = security{str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5])}
+				}
+				if len(v.Items) < 5000 && !v.Has_more {
+					break
+				}
+				if len(v.Items) != 5000 || off >= 20000 {
+					return directory{}, fmt.Errorf("证券目录分页异常")
 				}
 			}
-			if v.Has_more || len(m) < 5000 || len(m) >= 6000 {
+			if len(m) < 5000 {
 				return directory{}, fmt.Errorf("证券目录不全")
 			}
 			return directory{m, today()}, nil

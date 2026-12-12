@@ -28,6 +28,7 @@ import { wakeActiveFeeds } from './core/feed'
 import { queryClient } from './core/queryClient'
 import { Members, type Sample } from './views/Members'
 
+import { FeedNotice, CurrentSession } from './core/FeedNotice'
 function Workspace() {
   const { snapshot, process, trend, pick } = useScene()
   const s = snapshot.data,
@@ -38,13 +39,14 @@ function Workspace() {
         className="num flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1 text-[11.5px] text-muted"
         role="status"
       >
+        <FeedNotice />
         {s ? (
           <>
             <b className="font-medium text-fg">
               {iso(s.date)} {s.live ? s.start + '–' + s.end : s.cutoff} ·{' '}
               {s.postPending
                 ? '已收盘，盘后待齐'
-                : s.live && !s.current
+                : s.live && !s.current && s.phase==='盘中'
                   ? '非当前报价'
                   : s.replay
                     ? '回放'
@@ -60,9 +62,9 @@ function Workspace() {
                 : '盘后正式池 · 不含 ST'}
             </span>
             <span>
-              {process.error ||
+              {s.live && p?.closedCount ? (p.closedCount+" 个闭合分钟 · "+(p.unavailable || "与历史序列合并")) : process.error ||
                 p?.unavailable ||
-                (p ? `15 分钟重算 · ${p.returnedCodes} / ${p.requestedCodes}` : '全市场分钟重算中，首次约需一分钟')}
+                (p ? `15 分钟重算 · ${p.returnedCodes} / ${p.requestedCodes}` : '正在恢复分钟过程')}
             </span>
             {!!p?.differences?.length && (
               <button
@@ -89,7 +91,7 @@ function Workspace() {
       <LayoutCenter />
       <ToastHost />
       <footer className="flex flex-wrap items-center gap-x-5 border-t border-line px-4 py-1.5 text-[11px] text-muted">
-        <span>{trend.error || '指数、沪深成交每分钟 · 中位与触板按 15 分钟末，含 ST'}</span>
+        <span>{trend.error || '指数与成交按分钟 · 广度优先取 15 分钟，实时补闭合末价 · 含 ST'}</span>
         <span>触板未封按累计最高价与末价判断，与正式炸板池分列</span>
         <span className="ml-auto">连板基数取上日正式涨停池</span>
       </footer>
@@ -135,7 +137,7 @@ function App() {
         error('')
         if (
           calendar?.date === c.date &&
-          (c.preferLive || calendar.preferLive) &&
+          (calendar.preferLive !== c.preferLive || calendar.phase !== c.phase) &&
           !selected.until &&
           (!selected.date || selected.date === c.date)
         ) {
@@ -147,14 +149,16 @@ function App() {
     }
     if (!calendar) void update()
     document.addEventListener('visibilitychange', update)
-    const timer = setInterval(update, calendar?.preferLive ? 35000 : 60000)
+    window.addEventListener('market-calendar',update)
+    const timer = setInterval(update,60000)
     return () => {
       disposed = true
       clearInterval(timer)
+      window.removeEventListener('market-calendar',update)
       document.removeEventListener('visibilitychange', update)
       window.removeEventListener('popstate', back)
     }
-  }, [selected.date, selected.until, calendar?.preferLive, calendar?.date])
+  }, [selected.date, selected.until, calendar?.preferLive, calendar?.date, calendar?.phase])
   useLayoutEffect(() => {
     app.set((s) => ({ ...s, theme: dark ? 'dark' : 'light' }))
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
@@ -243,7 +247,9 @@ function App() {
         </button>
       </header>
       {err && <div className="text-warn">{err}</div>}
-      <Market key={JSON.stringify(point) + version} point={point} change={(d) => change(d)} />
+      <CurrentSession.Provider value={!!calendar.preferLive && point.date === calendar.date && !point.until}>
+        <Market key={JSON.stringify(point) + version} point={point} change={(d) => change(d)} />
+      </CurrentSession.Provider>
     </div>
   )
 }

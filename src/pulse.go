@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -174,17 +173,7 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 			}
 			end := slots[len(slots)-1]
 			if current {
-				// If the batch source is not published, retry once per completed bar.
-				a, err = memo("probe"+day+end, 5*time.Minute, func() (processResult, error) {
-					r, e := rebuild(day, prev, end, observationStep, true)
-					if e != nil && strings.Contains(e.Error(), "当日批量分钟尚不可用") {
-						return processResult{}, nil
-					}
-					return r, e
-				})
-				if err == nil && len(a.Rows) == 0 {
-					err = fmt.Errorf("当日批量分钟尚不可用，仅显示最新截面与可取的指数分时")
-				}
+				a, err = rebuild(day, prev, end, observationStep, true)
 			} else {
 				a, err = rebuild(day, prev, end, observationStep, false)
 			}
@@ -214,8 +203,21 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 			counts++
 		}
 	}
+	if current && !quick {
+		points, health := readClosed(day, through)
+		out["closed"] = health
+		for k, v := range points {
+			if by[k] == nil {
+				by[k] = v
+			}
+		}
+		out["closedCount"] = len(points)
+	}
 	out["breadth"], out["samples"], out["pools"] = len(by), len(by), counts
 	out["source"] = "stk_mins × stk_limit · 含 ST"
+	if current {
+		out["source"] = "stk_mins 优先，rt_min 仅补闭合末价；两者含 ST，未补累计触板"
+	}
 	// The last exchange minute and the official close can disagree. Keep both
 	// prices inspectable, never substitute a 15:01 tick for a 15:00 bar.
 	if !quick && !live && v["replay"] != true && len(a.Last) > 0 {
@@ -236,8 +238,8 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 		x := obj{"time": key}
 		if slices.Contains(slots, key) {
 			x["sampleSlot"] = true
-			maps.Copy(x, by[key])
 		}
+		maps.Copy(x, by[key])
 		if price := num(selected[key]["close"]); price > 0 && prior > 0 {
 			x["indexPct"] = round((price/prior-1)*100, 4)
 		}

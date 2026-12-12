@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ var help = `观澜 Web • 本机行情研究
   guanlan-web                       启动 http://` + addr + `
   guanlan-web <查询> [字段=值] ...   直接输出同一服务的 JSON
   GET /api/<查询>?date=YYYYMMDD     省略日期按沪市日历与上海时钟取开盘后的最近交易日，显式日期严格校验
+  feed [code=300750.SZ] 实时状态、版本与快照变化
   calendar | market | indices | sectors | sentiment | watch | stats
   sectors group=industry|concept|region|primary|detail  对应日板块及排序，screen board=BK1033.DC 查成分
   sectors group=theme  涨停原因分组，screen tag=人形机器人 精确匹配
@@ -53,6 +55,7 @@ func query(route string, p url.Values) (any, error) {
 	if p.Has("until") && !slices.Contains([]string{"observe", "cycle", "pulse", "trend", "market", "indices", "sentiment", "minute", "desk"}, route) {
 		return nil, fmt.Errorf("该接口不支持截止时点")
 	}
+
 	if route == "stats" {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
@@ -64,6 +67,9 @@ func query(route string, p url.Values) (any, error) {
 	}
 	if (route == "stock" || route == "minute" || route == "papers" || route == "book") && code == "" {
 		return nil, fmt.Errorf("请指定证券 code")
+	}
+	if route == "feed" {
+		return feedReport(code), nil
 	}
 	if route == "live" {
 		if p.Get("date") != "" {
@@ -112,7 +118,7 @@ func query(route string, p url.Values) (any, error) {
 				key = "emotion"
 			}
 			r := maps.Clone(v[key].(obj))
-			for _, k := range []string{"live", "replay", "cutoff", "phase", "at", "start", "end", "requested"} {
+			for _, k := range []string{"live", "replay", "cutoff", "phase", "feed", "at", "start", "end", "requested"} {
 				r[k] = v[k]
 			}
 			return r, nil
@@ -243,7 +249,7 @@ func query(route string, p url.Values) (any, error) {
 			}
 			until = p.Get("until")
 		}
-		return intraday(day, code, until)
+		return intraday(day, code, until, currentFeed(dates, day, p))
 	case "history":
 		return memo("history"+day+p.Encode(), 2*time.Minute, func() (obj, error) {
 			return history(dates[i:min(len(dates), i+limitDays(p.Get("days")))], code, p.Get("sector"))
@@ -294,6 +300,7 @@ func serve() error {
 	www, _ := fs.Sub(assets, "frontend-react/dist")
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/", api)
+	mux.HandleFunc("GET /api/versions", versions)
 	mux.HandleFunc("POST /api/watch", toggleWatch)
 	mux.Handle("GET /", http.FileServerFS(www))
 	s := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -314,6 +321,9 @@ func serve() error {
 	}
 	log.Printf("观澜 http://%s  PID %d", addr, os.Getpid())
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go stream.run(ctx)
 	go func() {
 		var done string
 		for {

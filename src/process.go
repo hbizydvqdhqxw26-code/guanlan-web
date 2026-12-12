@@ -61,7 +61,7 @@ type processResult struct {
 	Through                                      string
 	Step, Requested, Returned, BarCount, Batches int
 	Rows                                         []obj
-	Last                                         []minutePoint
+	Last, Previous                               []minutePoint
 	Missing                                      []string
 }
 
@@ -99,7 +99,7 @@ func rebuild(day, prev, through string, step int, live bool) (processResult, err
 	if day == today() {
 		period = 5 * time.Minute
 	}
-	id := fmt.Sprintf("intraday-v5-%s-%d-%s", day, step, through)
+	id := fmt.Sprintf("intraday-v7-%s-%d-%s", day, step, through)
 	return memo(id, 10*time.Minute, func() (processResult, error) {
 		return cached(id, period, func() (processResult, error) {
 			bounds, e := priceBands(day)
@@ -188,6 +188,9 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 		// stk_mins is available only after close.
 		load(0)
 		if errs[0] != nil || !slices.ContainsFunc(tables[0].Items, func(x []any) bool { return strings.HasPrefix(str(x[1]), iso(day)) }) {
+			if errs[0] != nil {
+				return processResult{}, fmt.Errorf("当日批量分钟尚不可用 %s", strings.Split(errs[0].Error(), " map[")[0])
+			}
 			return processResult{}, fmt.Errorf("当日批量分钟尚不可用")
 		}
 		first++
@@ -228,12 +231,26 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 		tables[i] = table{}
 	}
 	seen := map[string]int{}
-	for _, timeKey := range slots {
+	if len(slots) == 1 {
+		result.Previous = base.Last
+	}
+	for pos, timeKey := range slots {
 		size := len(prior)
 		if prior == nil {
 			size = -1
 		}
 		r := processMinute(timeKey, grid[timeKey], state, size)
+		if pos == len(slots)-2 {
+			for _, c := range codes {
+				x, ok := grid[timeKey][c]
+				if !ok {
+					continue
+				}
+				x.Amount = state[c].amount
+				x.High = state[c].high
+				result.Previous = append(result.Previous, x)
+			}
+		}
 		if r != nil {
 			result.Rows = append(result.Rows, r)
 		}

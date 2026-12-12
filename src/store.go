@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"sync"
 	"sync/atomic"
@@ -140,6 +141,24 @@ func cached[T any](key string, ttl time.Duration, f func() (T, error)) (T, error
 	return v, e
 }
 func ts(name string, p params, fields string, ttl time.Duration) (table, error) {
+	if strings.HasPrefix(name, "rt_") {
+		// The quote writer owns snapshots. Other realtime calls are closed-minute requests.
+		return memo("rt:"+name+string(toJSON(p))+fields+now().Format("200601021504"), time.Minute, func() (table, error) {
+			v, e := direct(name, p, fields)
+			if e != nil {
+				return table{}, e
+			}
+			if len(v.Items) == 0 || v.Has_more || strings.Join(v.Fields, ",") != fields {
+				return table{}, fmt.Errorf("%s 空结果、截断或字段异常", name)
+			}
+			for _, r := range v.Items {
+				if len(r) != len(v.Fields) {
+					return table{}, fmt.Errorf("%s 残行", name)
+				}
+			}
+			return v, nil
+		})
+	}
 	datasetReads.add(name)
 	miss := false
 	result, err := cached("ts2"+name+string(toJSON(p))+fields, ttl, func() (table, error) {

@@ -24,7 +24,7 @@ func live() (obj, error) {
 		leaders = append(leaders, snap.rows[i].view())
 		losers = append(losers, snap.rows[len(snap.rows)-1-i].view())
 	}
-	return obj{"date": snap.date, "start": snap.start, "end": snap.end, "universe": snap.total, "stats": snap.stats, "leaders": leaders, "losers": losers, "source": "Tushare rt_k · 按最新报价日及有效成交筛选", "at": snap.at[11:], "requested": snap.at}, nil
+	return obj{"feed": feedStatus(), "date": snap.date, "start": snap.start, "end": snap.end, "universe": snap.total, "stats": snap.stats, "leaders": leaders, "losers": losers, "source": "Tushare rt_k · 按最新报价日及有效成交筛选", "at": snap.at[11:], "requested": snap.at}, nil
 }
 func stockFunds(day string) (map[string]obj, error) {
 	return memo("fundRows"+day, 15*time.Minute, func() (map[string]obj, error) {

@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -139,6 +138,12 @@ func deriveFeedback(s obj, p poolSet) {
 }
 
 type frame struct {
+	digest               [32]byte
+	published            int64
+	depth                map[string]l1
+	lagging              int
+	banded               map[string]bool
+	sample, base         *sample
 	date, start, end, at string
 	total                int
 	replay               bool
@@ -147,26 +152,6 @@ type frame struct {
 	index                []obj
 	limitCoverage        int
 	turnover             obj
-}
-
-// A click belongs to the frame the user saw, even across a refresh boundary.
-var recentFrames struct {
-	sync.Mutex
-	last, prior *frame
-}
-
-func frameAt(stamp string) (*frame, error) {
-	if stamp == "" {
-		return latest()
-	}
-	recentFrames.Lock()
-	defer recentFrames.Unlock()
-	for _, f := range []*frame{recentFrames.last, recentFrames.prior} {
-		if f != nil && f.at == stamp {
-			return f, nil
-		}
-	}
-	return nil, fmt.Errorf("该快照已过期，请刷新后再查看")
 }
 
 func indexAmount(t table, day string) obj {
@@ -191,61 +176,6 @@ func indexAmount(t table, day string) obj {
 		return nil
 	}
 	return obj{"time": hhmm, "shAt": str(a[1])[11:], "szAt": str(b[1])[11:], "today": round(num(a[4])+num(b[4]), 0)}
-}
-
-func latest() (*frame, error) {
-	return memo("live", 30*time.Second, func() (*frame, error) {
-		var t, idx table
-		var err, idxErr error
-		at := now().Format(time.DateTime)
-		parallel(func() {
-			t, err = ts("rt_k", params{"ts_code": "6*.SH,0*.SZ,3*.SZ,9*.BJ"}, "ts_code,name,trade_time,pre_close,open,high,low,close,vol,amount", 30*time.Second)
-		},
-			func() {
-				idx, idxErr = ts("rt_idx_k", params{"ts_code": "000001.SH,399001.SZ,399006.SZ,000688.SH,399106.SZ"}, "ts_code,trade_time,pre_close,close,amount", 30*time.Second)
-			})
-		if err != nil {
-			return nil, err
-		}
-		f, e := parseFrame(t, at)
-		if e != nil {
-			return nil, e
-		}
-		if idxErr == nil {
-			f.turnover = indexAmount(idx, f.date)
-			for _, ind := range indices[:4] {
-				for _, r := range idx.Items {
-					stamp := str(r[1])
-					if r[0] == ind[0] && len(stamp) == 19 && stamp[:10] == iso(f.date) && num(r[2]) > 0 && num(r[3]) > 0 {
-						f.index = append(f.index, obj{"name": ind[1], "code": ind[0], "time": stamp[11:], "prev": r[2], "close": r[3], "pct": round((num(r[3])/num(r[2])-1)*100, 4)})
-					}
-				}
-			}
-		}
-		dates, e := calendar()
-		if e != nil {
-			return nil, e
-		}
-		prev := previousDay(dates, f.date)
-		var prior map[string][]poolRow
-		var bounds table
-		parallel(func() {
-			if prev != "" {
-				prior, _ = limitList(prev)
-			}
-		}, func() {
-			bounds, err = priceBands(f.date)
-		})
-		if err != nil {
-			bounds = table{}
-		}
-		f.enrich(prior["zt"], bounds)
-		recentFrames.Lock()
-		recentFrames.prior, recentFrames.last = recentFrames.last, f
-		recentFrames.Unlock()
-		builds.Add(1)
-		return f, nil
-	})
 }
 
 func previousDay(dates []string, day string) string {
@@ -298,6 +228,7 @@ func parseFrame(t table, at string) (*frame, error) {
 // Daily exchange price bands, not a rounded percent threshold. Today's
 // intraday streak can only use the previous published closing pool.
 func (f *frame) enrich(prior []poolRow, bounds table) {
+	f.banded = map[string]bool{}
 	limits := map[string][2]float64{}
 	for _, r := range bounds.Items {
 		if r[1] == f.date && num(r[3]) > num(r[4]) && num(r[4]) > 0 {
@@ -315,6 +246,7 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 		b, ok := limits[q.Code]
 		if ok && (f.replay || q.Name != "" && !strings.Contains(strings.ToUpper(q.Name), "ST")) && b[0] > q.Prev && b[1] < q.Prev && q.High >= q.Close && q.High <= b[0] && q.Close >= b[1] {
 			f.limitCoverage++
+			f.banded[q.Code] = true
 			pct[q.Code] = q.Pct
 			switch {
 			case q.Close == b[0]:
@@ -431,6 +363,18 @@ func replayFrame(day, prev, until string) (*frame, error) {
 			f.rows = append(f.rows, quote{Code: x.Code, Name: names[x.Code], Prev: ref, Close: x.Close, High: x.High, Amount: x.Amount, Pct: round((x.Close/ref-1)*100, 4)})
 		}
 		f.enrich(prior["zt"], t)
+		f.sample = takeSample(f)
+		if n := len(a.Rows); n > 1 && len(a.Previous) > 0 {
+			k := str(a.Rows[n-2]["time"]) + ":00"
+			if clockSec(f.end)-clockSec(k) == 900 {
+				f.base = &sample{k, num(a.Rows[n-2]["median"]), map[string]tick{}}
+				for _, b := range a.Previous {
+					if b.Amount > 0 && b.Close > 0 && refs[b.Code] > 0 {
+						f.base.rows[b.Code] = tick{pct: round(100*(b.Close/refs[b.Code]-1), 4), amount: b.Amount}
+					}
+				}
+			}
+		}
 		f.stats["source"] = "Tushare stk_mins × stk_limit · 含 ST，简称取上日 bak_basic"
 		delete(f.stats, "above")
 		f.sent["source"] = "分钟末价格 × 当日限价 · 含 ST · 连板基数取昨日正式池（不含 ST）"
@@ -477,7 +421,7 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 	}
 	until := cutoff(day, now())
 	replay := p.Has("until")
-	live := explicit || !replay && day == today() && (p.Get("asof") != "" || session(dates)["preferLive"] == true)
+	live := explicit || currentFeed(dates, day, p)
 	indexSource := "Tushare index_daily"
 	switch {
 	case replay:
@@ -603,7 +547,14 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 			result["turnover"] = f.turnover
 		}
 		result["start"], result["end"], result["at"], result["limitCoverage"] = f.start, f.end, f.at, f.limitCoverage
+		result["feed"] = feedStatus()
+		result["publishedMs"] = f.published
 		result["current"] = day == today() && freshTime(day, f.end, now())
 	}
 	return result, nil
+}
+
+// Explicit cutoffs are always historical, including an earlier point today.
+func currentFeed(dates []string, day string, p url.Values) bool {
+	return !p.Has("until") && day == today() && day == dates[0] && (p.Get("asof") != "" || session(dates)["preferLive"] == true)
 }

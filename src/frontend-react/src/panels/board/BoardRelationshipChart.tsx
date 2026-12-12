@@ -8,6 +8,7 @@ import {boardRelationship, type RelationInput} from './relationship'
 type PointDetail = Pick<QuadrantPoint, 'ztCount' | 'maxBoard' | 'pulseText'>
 
 interface BoardRelationshipChartProps {
+  aggregate?:boolean
   rows: readonly RelationInput[]
   /** 未提供时由图表自己管理高亮。传空串可显式表示无联动标的。 */
   selected?: string
@@ -20,11 +21,11 @@ interface BoardRelationshipChartProps {
 }
 
 export function BoardRelationshipChart({
-  rows, selected, onSelect, onOpen, pointDetail, toolbar, fill = false,
+  rows, aggregate, selected, onSelect, onOpen, pointDetail, toolbar, fill = false,
 }: BoardRelationshipChartProps) {
   const [localSelected, setLocalSelected] = useState('')
   const current = selected ?? localSelected
-  const relation = useMemo(() => boardRelationship(rows), [rows])
+  const relation = useMemo(() => boardRelationship(rows,aggregate), [rows,aggregate])
   const points = useMemo<readonly QuadrantPoint[]>(
     () => pointDetail ? relation.points.map(point => ({...point, ...pointDetail(point.name)})) : relation.points,
     [relation.points, pointDetail],
@@ -41,7 +42,7 @@ export function BoardRelationshipChart({
         <>
           <div className="min-h-0 flex-1">
             <Quadrant
-              points={points}
+              points={points} aggregate={aggregate}
               selected={current}
               omitted={relation.omitted}
               onSelect={pick}
@@ -60,7 +61,7 @@ export function BoardRelationshipChart({
                       value: point.id,
                       label: point.name,
                       badge: point.ztCount ? `停${point.ztCount}` : point.id,
-                      hint: `涨幅 ${fmtPct(point.x)} · 主力占比 ${fmtPct(point.y)}${point.pulseText ? ` · 异动 ${point.pulseText}` : ''}`,
+                      hint: aggregate ? `中位 ${fmtPct(point.x)} · 上涨 ${point.y}%` : `涨幅 ${fmtPct(point.x)} · 主力占比 ${fmtPct(point.y)}${point.pulseText ? ` · 异动 ${point.pulseText}` : ''}`,
                     }))}
                     onChange={code => {
                       const point = points.find(item => item.id === code)
@@ -73,7 +74,7 @@ export function BoardRelationshipChart({
           </div>
           <div className="mt-1 flex flex-none flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10.5px] text-faint">
             <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span>气泡大小：涨跌家数 · 颜色：上涨占比</span>
+              <span>{aggregate?'大小为有效样本 · 颜色为上涨占比':'气泡大小为涨跌家数 · 颜色为上涨占比'}</span>
               <span className="inline-flex items-center gap-1">
                 <i aria-hidden="true" className="inline-block size-2 rounded-full border-[1.6px] border-fg" />
                 <span>当前选中</span>
