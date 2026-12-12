@@ -13,7 +13,7 @@ import (
 func TestP0CoverageGate(t *testing.T) {
 	const day = "20261211"
 	at := time.Date(2026, 12, 11, 11, 0, 0, 0, sh)
-	u := universe{day, map[string]bool{}, map[string]bool{}}
+	u := universe{day: day, listed: map[string]bool{}, suspended: map[string]bool{}}
 	rt, d := table{}, table{}
 	for i := 0; i < 5583; i++ {
 		c := fmt.Sprintf("%06d.SZ", i)
@@ -77,6 +77,17 @@ func TestP0CoverageGate(t *testing.T) {
 			v.Items = append(v.Items, x)
 		}
 		cv := u.check(v, phase, ts)
+		if fault == "invalid-prev" {
+			if cv.Valid != 5583 || cv.Comparable != 1 || cv.State == "complete" {
+				t.Fatal("bar or percentage coverage", cv)
+			}
+			parsed, e := parseFrame(&u, v, ts.Format(time.DateTime))
+			if e != nil || len(parsed.rows) != 5583 || summarize(parsed.rows)["flat"] != 1 {
+				t.Fatal("unknown change counted as flat", e)
+			}
+			t.Logf("without reference: %d bars, %d comparable", cv.Valid, cv.Comparable)
+			continue
+		}
 		if cv.err() == nil {
 			t.Fatal("accepted", fault)
 		}

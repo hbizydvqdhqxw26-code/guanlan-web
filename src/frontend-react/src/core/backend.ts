@@ -147,9 +147,9 @@ export interface Mood {
   outcomes?: { advanced: number; red: number; flat: number; green: number; limitDown: number }
   rungs?: { level: number; count: number; base?: number; rate?: number; avg?: number; members: Stock[] }[]
 }
-type CloseState = { state: 'complete' | 'partial' | 'unknown' | 'reported' | 'empty'; valid?: number; expected?: number; rows?: number }
+type CloseState = { state: 'observed' | 'pending' | 'complete' | 'partial' | 'unknown' | 'reported' | 'empty'; valid?: number; expected?: number; rows?: number }
 type CloseStatus = {
-  daily: CloseState & { suspended: number; noTrade: number }
+  daily: CloseState & { suspended: number; noTrade: number; unconfirmed: number; conflicts: number }
   dailyBasic: CloseState
   pools: Record<'zt' | 'dt' | 'zb' | 'yzt', CloseState>
   moneyflow: CloseState
@@ -172,6 +172,8 @@ export interface Snapshot {
   universe: number
   limitCoverage?: number
   market: {
+    traded?: number
+    coverage?: { comparable: number; noTrade: number; firstDayReferences: number }
     total: number
     up: number
     flat: number

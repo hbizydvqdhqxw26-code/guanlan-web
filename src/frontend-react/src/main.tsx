@@ -31,12 +31,12 @@ import { Members, type Sample } from './views/Members'
 import { FeedNotice, CurrentSession } from './core/FeedNotice'
 function Settlement({ data }: { data: NonNullable<Calendar['closeStatus']> }) {
   const label = (v: typeof data.dailyBasic) =>
-    v.state === 'unknown' ? '待核' : v.state === 'partial' ? '部分' : v.state === 'empty' ? '空' : v.state === 'reported' ? '已报' : '齐'
+    v.state === 'observed' ? '已报' : v.state === 'pending' || v.state === 'unknown' ? '待核' : v.state === 'partial' ? '部分' : v.state === 'empty' ? '空' : v.state === 'reported' ? '已报' : '齐'
   const pools = [data.pools.zt, data.pools.zb, data.pools.dt, data.pools.yzt]
   const pending = pools.some((p) => p.state === 'unknown' || p.state === 'partial')
   return (
     <span title={'涨停 / 炸板 / 跌停 / 昨板反馈 ' + pools.map((p) => label(p) + (p.rows ?? '')).join(' / ') + '。炸板仅按正式源返回，无法从日线确认完整性。'}>
-      日线{label(data.daily)} · 停牌 {data.daily.suspended} · 指标{label(data.dailyBasic)} · 四池{pending ? '待核' : '已报'} · 资金{label(data.moneyflow)}
+      日线{label(data.daily)}{!!data.daily.unconfirmed && ' · 未证实 ' + data.daily.unconfirmed}{!!data.daily.conflicts && ' · 成交冲突 ' + data.daily.conflicts} · 停牌 {data.daily.suspended} · 指标{label(data.dailyBasic)} · 四池{pending ? '待核' : '已报'} · 资金{label(data.moneyflow)}
     </span>
   )
 }
@@ -66,7 +66,12 @@ function Workspace() {
                       : s.phase}
             </b>
             {snapshot.error && <span className="text-warn">更新失败 · 保留上次报价 {snapshot.error}</span>}
-            <span>{s.market.total.toLocaleString('zh-CN')} 家有效成交</span>
+            <span>
+              {(s.market.traded ?? s.market.total).toLocaleString('zh-CN')} 家有效成交
+              {s.market.traded !== undefined && s.market.traded !== s.market.total && ' · 可算涨跌 ' + s.market.total}
+              {!!s.market.coverage?.noTrade && ' · 未成交 ' + s.market.coverage.noTrade}
+              {!!s.market.coverage?.firstDayReferences && ' · 首日按参考价 ' + s.market.coverage.firstDayReferences + ' 家'}
+            </span>
             <span>
               {s.estimated
                 ? '限价推算 ' + s.limitCoverage + ' 家 · ' + (s.replay ? '含 ST' : '不含 ST') + ' · 非正式池'
@@ -90,9 +95,7 @@ function Workspace() {
             <Search />
             <span title={'请求 ' + s.requested}>Tushare · 上海时间</span>
           </>
-        ) : (
-          snapshot.error || '读取交易日行情…'
-        )}
+        ) : null}
       </div>
       <div className="flex min-h-0 flex-1">
         <PanelLibrary />

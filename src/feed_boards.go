@@ -95,7 +95,9 @@ func (f *frame) changes(c string, r obj) {
 	if !ok {
 		return
 	}
-	r["relative"] = round(a.pct-f.sample.median, 3)
+	if !a.noPct {
+		r["relative"] = round(a.pct-f.sample.median, 3)
+	}
 	if f.base == nil {
 		return
 	}
@@ -103,8 +105,10 @@ func (f *frame) changes(c string, r obj) {
 	if !ok || !f.comparable(a, b) {
 		return
 	}
-	r["deltaPct"] = round(a.pct-b.pct, 3)
-	r["deltaRelative"] = round((a.pct-b.pct)-(f.sample.median-f.base.median), 3)
+	if !a.noPct && !b.noPct {
+		r["deltaPct"] = round(a.pct-b.pct, 3)
+		r["deltaRelative"] = round((a.pct-b.pct)-(f.sample.median-f.base.median), 3)
+	}
 	r["deltaSeconds"] = a.sec - b.sec
 	r["deltaAmount"] = round(a.amount-b.amount, 2)
 	if a.limitKnown && b.limitKnown && a.up != b.up {
@@ -114,10 +118,16 @@ func (f *frame) changes(c string, r obj) {
 func groupSample(s *sample, set map[string]bool) obj {
 	var change []float64
 	var amt, big float64
-	var up, down, zt, known int
+	var up, down, zt, known, traded int
 	for c := range set {
 		x, ok := s.rows[c]
 		if !ok {
+			continue
+		}
+		traded++
+		amt += x.amount
+		big = max(big, x.amount)
+		if x.noPct {
 			continue
 		}
 		change = append(change, x.pct)
@@ -126,8 +136,6 @@ func groupSample(s *sample, set map[string]bool) obj {
 		} else if x.pct < 0 {
 			down++
 		}
-		amt += x.amount
-		big = max(big, x.amount)
 		if x.limitKnown {
 			known++
 			if x.up {
@@ -137,16 +145,19 @@ func groupSample(s *sample, set map[string]bool) obj {
 	}
 	n := len(change)
 	r := obj{"count": n, "expected": len(set), "bandCount": known, "upCount": up, "downCount": down}
+	if traded > 0 {
+		r["amount"], r["traded"] = round(amt, 2), traded
+		if amt > 0 {
+			r["top1Share"] = round(big*100/amt, 2)
+		}
+	}
 	if n == 0 {
 		return r
 	}
 	slices.Sort(change)
 	pct := (change[(n-1)/2] + change[n/2]) / 2
-	r["changePct"], r["share"], r["amount"] = round(pct, 4), round(100*float64(up)/float64(n), 2), round(amt, 2)
+	r["changePct"], r["share"] = round(pct, 4), round(100*float64(up)/float64(n), 2)
 	r["relative"] = round(pct-s.median, 3)
-	if amt > 0 {
-		r["top1Share"] = round(big*100/amt, 2)
-	}
 	if known > 0 {
 		r["ztCount"] = zt
 	}
@@ -233,7 +244,7 @@ func (f *frame) sameWindow(set map[string]bool) bool {
 	for c := range set {
 		a, aok := f.sample.rows[c]
 		b, bok := f.base.rows[c]
-		if aok != bok || aok && !f.comparable(a, b) {
+		if aok != bok || aok && (a.noPct != b.noPct || !f.comparable(a, b)) {
 			return false
 		}
 	}

@@ -111,6 +111,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			rows := make([]obj, 0, len(f.rows))
 			for _, q := range f.rows {
 				r := obj{"code": q.Code, "name": q.Name, "pct": q.Pct, "close": q.Close, "prev": q.Prev, "amount": q.Amount, "turn": q.Turn, "ratio": q.Ratio, "pool": q.Pool}
+				q.describeReference(r)
 				f.changes(q.Code, r)
 				if q.High > 0 && q.Close > 0 {
 					r["fromHigh"] = round((q.Close/q.High-1)*100, 2)
@@ -186,6 +187,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				}
 				seen[q.Code] = true
 				row := obj{"code": q.Code, "name": q.Name, "price": q.Close, "change_pct": q.Pct, "amount": q.Amount, "turnover_rate": q.Turn, "volume_ratio": q.Ratio, "total_mv": q.Cap, "pe": q.PE, "pb": q.PB, "limit_up": q.Pool == "zt"}
+				q.describeReference(row)
 				f.changes(q.Code, row)
 				if money := funds[q.Code]; money != nil {
 					row["main_net"], row["main_net_pct"] = money["net"], money["netRatio"]

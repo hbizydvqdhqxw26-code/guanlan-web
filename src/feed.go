@@ -35,17 +35,18 @@ type quoteFeed struct {
 var stream = quoteFeed{changed: make(chan struct{}), state: obj{}}
 
 type l1 struct {
-	Time    string `json:"tradeTime"`
-	Trades  any    `json:"trades"`
-	Bid     any    `json:"bidPrice1"`
-	BidSize any    `json:"bidVolume1"`
-	Ask     any    `json:"askPrice1"`
-	AskSize any    `json:"askVolume1"`
+	Time      string `json:"tradeTime"`
+	RawTrades any    `json:"rawTrades,omitempty"`
+	Trades    any    `json:"trades"`
+	Bid       any    `json:"bidPrice1"`
+	BidSize   any    `json:"bidVolume1"`
+	Ask       any    `json:"askPrice1"`
+	AskSize   any    `json:"askVolume1"`
 }
 type tick struct {
-	sec            int
-	pct, amount    float64
-	up, limitKnown bool
+	sec                   int
+	pct, amount           float64
+	up, limitKnown, noPct bool
 }
 type sample struct {
 	clock  string
@@ -63,7 +64,7 @@ func takeSample(f *frame) *sample {
 		if f.replay {
 			sec = clockSec(f.end)
 		}
-		s.rows[q.Code] = tick{sec, q.Pct, q.Amount, q.Pool == "zt", f.banded[q.Code]}
+		s.rows[q.Code] = tick{sec, q.Pct, q.Amount, q.Pool == "zt", f.banded[q.Code], q.NoPct}
 	}
 	return s
 }
@@ -82,7 +83,7 @@ func (q *quoteFeed) read(stamp string) (*frame, error) {
 		return nil, fmt.Errorf("快照已过期，请刷新后再查看")
 	}
 	if err := str(q.state["error"]); err != "" {
-		return nil, fmt.Errorf("%s", err)
+		return nil, fmt.Errorf("市场行情尚不可用 · %s", err)
 	}
 	return nil, fmt.Errorf("尚无本时段实时快照，请查看交易日截面")
 }
@@ -96,11 +97,13 @@ func (q *quoteFeed) status() (obj, <-chan struct{}) {
 func (q *quoteFeed) statusLocked() obj {
 	s := maps.Clone(q.state)
 	s["version"] = q.version
+	s["available"] = false
 	s["serverMs"] = time.Now().UnixMilli()
 	if len(q.frames) > 0 && (s["date"] == nil || s["date"] == q.frames[0].date) {
 		f := q.frames[0]
 		s["at"], s["day"], s["end"], s["start"] = f.at, f.date, f.end, f.start
 		s["publishedMs"] = f.published
+		s["available"] = true
 		s["valid"], s["directory"] = len(f.rows), f.total
 		s["stale"] = s["error"] != nil || s["preferLive"] == false || s["phase"] == "盘中" && !freshTime(f.date, f.start, now())
 		s["coverage"] = f.coverage
@@ -166,7 +169,7 @@ func (q *quoteFeed) keep(f *frame) {
 	if len(q.window) == 0 || q.window[len(q.window)-1].clock[:5] != s.clock[:5] {
 		q.window = append(q.window, s)
 	}
-	point := obj{"time": s.clock, "median": s.median, "up": f.stats["up"], "down": f.stats["down"], "amount": f.stats["amount"], "atUp": f.sent["ztCount"], "valid": len(f.rows)}
+	point := obj{"time": s.clock, "median": f.stats["median"], "up": f.stats["up"], "down": f.stats["down"], "amount": f.stats["amount"], "atUp": f.sent["ztCount"], "valid": len(f.rows)}
 	if n := len(q.tape); n > 0 && str(q.tape[n-1]["time"])[:5] == s.clock[:5] {
 		q.tape[n-1] = point
 	} else {
@@ -202,13 +205,14 @@ func (q *quoteFeed) finish(f *frame, err error, meta obj, elapsed time.Duration)
 				}
 			}
 		}
-		if err == nil && old.date == f.date && f.coverage.NoTrade > 0 {
+		if err == nil && old.date == f.date && (f.coverage.NoTrade > 0 || len(f.rows) < len(old.rows)) {
 			valid := map[string]bool{}
 			for _, r := range f.rows {
 				valid[r.Code] = true
 			}
-			for c := range old.sample.rows {
-				if !valid[c] && !f.suspended[c] {
+			for _, row := range old.rows {
+				c := row.Code
+				if !valid[c] {
 					err = fmt.Errorf("已成交证券退回无成交 %s", c)
 					break
 				}
@@ -319,13 +323,14 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 		return nil, err
 	}
 	st := now()
-	cv := u.check(t, phase, st)
+	priorFrame, _ := latest()
+	cv := u.checkAgainst(t, phase, st, priorFrame)
 	meta["attemptCoverage"] = cv
 	meta["staleCodes"] = cv.BadTime
 	if err := cv.err(); err != nil {
 		return nil, err
 	}
-	f, e := parseFrame(t, st.Format("2006-01-02 15:04:05.000"))
+	f, e := parseFrame(u, t, st.Format("2006-01-02 15:04:05.000"))
 	if e != nil {
 		return nil, e
 	}
@@ -359,7 +364,12 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 		if gap {
 			gaps++
 		}
-		f.depth[str(r[0])] = l1{str(r[2]), book[0], book[1], book[2], book[3], book[4]}
+		// The BSE supplied num=0 even for positive volume and value.
+		var rawTrades any
+		if book[0] == 0.0 && num(r[8]) > 0 && num(r[9]) > 0 {
+			rawTrades, book[0] = book[0], nil
+		}
+		f.depth[str(r[0])] = l1{Time: str(r[2]), RawTrades: rawTrades, Trades: book[0], Bid: book[1], BidSize: book[2], Ask: book[3], AskSize: book[4]}
 	}
 	meta["level1Gaps"] = gaps
 	matched, conflicts := 0, 0
@@ -541,6 +551,7 @@ func (f *frame) dayBar(code string) obj {
 			continue
 		}
 		bar := obj{"tsCode": code, "date": f.date, "asof": f.at, "tradeTime": f.depth[code].Time, "source": "rt_k", "period": "dayToDate", "final": false, "adjustment": "none", "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "preClose": q.Prev, "priceUnit": "CNY", "volumeShares": math.Round(q.Vol * 100), "amountYuan": q.Amount}
+		q.describeReference(bar)
 		if x, ok := f.shares[code]; ok {
 			if x.total > 0 {
 				bar["totalShares"] = x.total

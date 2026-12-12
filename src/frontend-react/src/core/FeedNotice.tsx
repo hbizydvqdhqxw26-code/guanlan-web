@@ -80,6 +80,9 @@ export function FeedNotice() {
     })
     return () => cancelAnimationFrame(id)
   }, [active, snapshot.data?.at])
+  if (!snapshot.data && !lost && (!active || !notice?.error)) {
+    return <span>{snapshot.error || '读取交易日行情…'}</span>
+  }
   if (!active) return null
   const warning = lost
     ? '通知中断，正在重连'
@@ -92,7 +95,7 @@ export function FeedNotice() {
       className={warning ? 'text-warn' : 'text-muted'}
       title={notice?.minute?.error || '行情版本由服务发布，分钟按实际返回时点更新'}
     >
-      {warning ? (notice?.at ? '保留上次结果 ' + (notice.end ?? '') : '尚无有效行情') + ' · ' + warning : notice?.at ? '行情 v' + notice.version : '等待首帧'}
+      {warning ? (notice?.at ? '保留上次结果 ' + (notice.end ?? '') : '市场行情尚不可用') + ' · ' + warning : notice?.at ? '行情 v' + notice.version : '等待首帧'}
       {!!notice?.level1Gaps && ' · 盘口缺项 ' + notice.level1Gaps + ' 家'}
       {!!notice?.staleCodes && ' · 滞后或异日 ' + notice.staleCodes + ' 家'}
       {notice?.minute?.error

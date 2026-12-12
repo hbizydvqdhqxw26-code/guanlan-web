@@ -13,6 +13,8 @@ import (
 )
 
 type quote struct {
+	RefSource                                            string
+	FirstDay, NoPct                                      bool
 	Ret5, Vol5                                           *float64
 	Code, Name, Industry, Venue, Spell, Reason, Pool     string
 	Open, High, Low, Close, Prev, Pct, Vol, Amount, VWAP float64
@@ -29,8 +31,44 @@ type dayData struct {
 	Catalog string
 }
 
+// OHLC and traded volume do not require a previous price. A listing-day
+// comparison uses a published trading reference, never a fictitious last close.
+func (q *quote) basis(u *universe, raw any, rt bool) {
+	q.Prev, q.RefSource = u.reference(q.Code, raw, rt)
+	q.FirstDay = u.first[q.Code]
+	q.NoPct = q.Prev <= 0
+	if !q.NoPct {
+		q.Pct = round((q.Close/q.Prev-1)*100, 4)
+	}
+}
+func (q quote) describeReference(r obj) {
+	if q.NoPct {
+		delete(r, "prev")
+		delete(r, "preClose")
+		delete(r, "pct")
+		delete(r, "change_pct")
+		r["referenceKind"] = "unknown"
+		return
+	}
+	if q.RefSource == "" || !q.FirstDay && q.RefSource != "stk_limit.pre_close" && r["period"] == nil {
+		return
+	}
+	r["referenceSource"] = q.RefSource
+	if q.FirstDay {
+		delete(r, "prev")
+		delete(r, "preClose")
+		r["referenceKind"] = "listingDay"
+		r["referencePrice"] = q.Prev
+	} else if q.RefSource == "stk_limit.pre_close" {
+		delete(r, "prev")
+		delete(r, "preClose")
+		r["referenceKind"] = "tradingReference"
+		r["referencePrice"] = q.Prev
+	}
+}
 func (q quote) view() obj {
 	v := obj{"ret5": q.Ret5, "vol5": q.Vol5, "code": q.Code, "name": q.Name, "industry": q.Industry, "market": q.Venue, "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "pct": q.Pct, "prev": q.Prev, "amount": q.Amount, "vol": q.Vol, "level": q.Level, "pool": q.Pool, "turn": q.Turn, "cap": q.Cap, "ratio": q.Ratio, "pe": q.PE, "pb": q.PB, "reason": q.Reason, "yesterday": q.Yesterday}
+	q.describeReference(v)
 	if q.Vol > 0 {
 		v["volumeShares"] = math.Round(q.Vol * 100)
 	}
@@ -57,11 +95,6 @@ func summarize(rows []quote) obj {
 	counts := make([]int, 11)
 	change := make([]float64, 0, len(rows))
 	for _, q := range rows {
-		if q.Pct > 0 {
-			up++
-		} else if q.Pct < 0 {
-			down++
-		}
 		if q.VWAP > 0 {
 			valid++
 			if q.Close > q.VWAP {
@@ -69,12 +102,20 @@ func summarize(rows []quote) obj {
 			}
 		}
 		amount += q.Amount
+		if q.NoPct {
+			continue
+		}
+		if q.Pct > 0 {
+			up++
+		} else if q.Pct < 0 {
+			down++
+		}
 		mean += q.Pct
 		change = append(change, q.Pct)
 		counts[q.Bin]++
 	}
-	n := len(rows)
-	v := obj{"up": up, "down": down, "flat": n - up - down, "total": n, "amount": math.Round(amount), "above": above, "valid": valid, "bins": msBreadthBins(counts)}
+	n := len(change)
+	v := obj{"traded": len(rows), "up": up, "down": down, "flat": n - up - down, "total": n, "amount": math.Round(amount), "above": above, "valid": valid, "bins": msBreadthBins(counts)}
 	if n > 0 {
 		sort.Float64s(change)
 		v["median"] = round((change[(n-1)/2]+change[n/2])/2, 2)
@@ -104,7 +145,18 @@ func sectors(rows []quote, themes bool) []obj {
 	for k, g := range groups {
 		v := summarize(g)
 		v["name"] = k
-		v["leader"] = slices.MaxFunc(g, func(a, b quote) int { return cmp.Compare(a.Pct, b.Pct) }).view()
+		leader := slices.MaxFunc(g, func(a, b quote) int {
+			if a.NoPct != b.NoPct {
+				if a.NoPct {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Compare(a.Pct, b.Pct)
+		})
+		if !leader.NoPct {
+			v["leader"] = leader.view()
+		}
 		list = append(list, v)
 	}
 	slices.SortFunc(list, func(a, b obj) int {
@@ -129,10 +181,16 @@ func dayFor(day string) (*dayData, error) {
 	return memo("day"+day, postTTL(day, 25*time.Minute), func() (*dayData, error) {
 		var daily, basic table
 		var cv coverage
+		var u *universe
 		var names directory
 		var p poolSet
 		var err, metaErr, basicErr error
-		parallel(func() { daily, cv, err = checkedDaily(day) },
+		parallel(func() {
+			daily, cv, err = checkedDaily(day)
+			if err == nil {
+				u, err = identities(day)
+			}
+		},
 			func() { names, metaErr = catalog() }, func() { p = pools(day) }, func() {
 				basic, basicErr = basicData(day)
 			})
@@ -150,8 +208,8 @@ func dayFor(day string) (*dayData, error) {
 
 		for _, r := range daily.Items {
 			c := str(r[0])
-			if _, ok := d.ByCode[c]; ok || len(c) != 9 || str(r[1]) != day || (num(r[8]) > 0 && r[7] == nil) {
-				return nil, fmt.Errorf("日线日期、代码或涨跌幅异常 %s", c)
+			if _, ok := d.ByCode[c]; ok || len(c) != 9 || str(r[1]) != day {
+				return nil, fmt.Errorf("日线日期或代码异常 %s", c)
 			}
 			if num(r[8]) <= 0 || num(r[5]) <= 0 {
 				continue
@@ -178,7 +236,11 @@ func dayFor(day string) (*dayData, error) {
 			if s.Industry == "" {
 				s.Industry = "未分类"
 			}
-			q := quote{Code: c, Name: s.Name, Industry: s.Industry, Venue: s.Market, Spell: s.Spell, Open: num(r[2]), High: num(r[3]), Low: num(r[4]), Close: num(r[5]), Prev: num(r[6]), Pct: num(r[7]), Vol: num(r[8]), Amount: num(r[9]) * 1000}
+			q := quote{Code: c, Name: s.Name, Industry: s.Industry, Venue: s.Market, Spell: s.Spell, Open: num(r[2]), High: num(r[3]), Low: num(r[4]), Close: num(r[5]), Vol: num(r[8]), Amount: num(r[9]) * 1000}
+			q.basis(u, r[6], false)
+			if !q.NoPct && numberPresent(r[7]) {
+				q.Pct = num(r[7])
+			}
 			q.VWAP, _ = CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
 			d.ByCode[c] = len(d.Rows)
 			d.Rows = append(d.Rows, q)
@@ -248,6 +310,9 @@ func byField(x quote, k string) float64 {
 			return *x.Ret5
 		}
 	case "pct":
+		if x.NoPct {
+			return math.NaN()
+		}
 		return x.Pct
 	case "close":
 		return x.Close

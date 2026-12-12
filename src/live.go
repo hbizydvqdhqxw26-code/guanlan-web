@@ -62,7 +62,9 @@ func flow(day, direction string) (obj, error) {
 		rows := make([]obj, 0, len(d.Rows))
 		for _, q := range d.Rows {
 			if f, ok := funds[q.Code]; ok {
-				rows = append(rows, obj{"code": q.Code, "name": q.Name, "close": q.Close, "pct": q.Pct, "net": f["net"], "netRatio": f["netRatio"], "small": f["small"]})
+				r := obj{"code": q.Code, "name": q.Name, "close": q.Close, "pct": q.Pct, "net": f["net"], "netRatio": f["netRatio"], "small": f["small"]}
+				q.describeReference(r)
+				rows = append(rows, r)
 			}
 		}
 		slices.SortFunc(rows, func(a, b obj) int {

@@ -26,6 +26,9 @@ func splitBreadth(rows []quote) obj {
 	boards := map[string]*counts{}
 	bigUp, bigDown := 0, 0
 	for _, q := range rows {
+		if q.NoPct {
+			continue
+		}
 		name := boardFor(q.Code)
 		if boards[name] == nil {
 			boards[name] = &counts{}

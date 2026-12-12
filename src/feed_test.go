@@ -247,6 +247,12 @@ func TestDirectClosedQuotes(t *testing.T) {
 	}
 	t.Log("readers=160 extra external", netCalls.Load()-before)
 	if first.date == "20261211" {
+		ipo, ty := first.dayBar("920113.BJ"), first.dayBar("920023.BJ")
+		level := first.depth["920023.BJ"]
+		if ipo["referenceKind"] != "listingDay" || ipo["referencePrice"] != 32.52 || ipo["preClose"] != nil || ipo["upLimit"] != nil || ty["volumeShares"] != 16844193. || ty["amountYuan"] != 9114350.20 || level.Trades == 0.0 || level.RawTrades == 0.0 && level.Trades != nil {
+			t.Fatal("first day or trade count", ipo, ty, level)
+		}
+		t.Logf("listing %s Tianye %s L1 %s", toJSON(ipo), toJSON(ty), toJSON(level))
 		rows, e := dailyData(first.date)
 		if e != nil {
 			t.Fatal(e)

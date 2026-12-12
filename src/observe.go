@@ -190,35 +190,19 @@ func previousDay(dates []string, day string) string {
 	}
 	return ""
 }
-func parseFrame(t table, at string) (*frame, error) {
-	newest := ""
+
+// Identity, timestamps and OHLC were checked against this same table.
+func parseFrame(u *universe, t table, at string) (*frame, error) {
+	f := &frame{date: u.day, start: "23:59:59", total: len(u.listed), at: at}
 	for _, r := range t.Items {
-		if stamp := str(r[2]); len(stamp) == 19 && num(r[9]) > 0 {
-			newest = max(newest, stamp[:10])
+		if num(r[8]) <= 0 {
+			continue
 		}
-	}
-	if _, e := time.Parse(time.DateOnly, newest); e != nil || newest > at[:10] {
-		return nil, fmt.Errorf("未取得有效报价日")
-	}
-	f := &frame{date: strings.ReplaceAll(newest, "-", ""), start: "23:59:59", total: len(t.Items), at: at}
-	seen := map[string]bool{}
-	for _, r := range t.Items {
 		stamp := str(r[2])
-		if len(stamp) != 19 || stamp[:10] != newest || num(r[9]) <= 0 || num(r[7]) <= 0 || num(r[3]) <= 0 || num(r[8]) <= 0 {
-			continue
-		}
-		if _, e := time.Parse(time.DateTime, stamp); e != nil {
-			continue
-		}
-		c := str(r[0])
-		if !validCode.MatchString(c) || seen[c] {
-			return nil, fmt.Errorf("行情代码异常或重复 %s", c)
-		}
-		seen[c] = true
 		f.start = min(f.start, stamp[11:])
 		f.end = max(f.end, stamp[11:])
-		q := quote{Code: c, Name: str(r[1]), Prev: num(r[3]), Open: num(r[4]), High: num(r[5]), Low: num(r[6]), Close: num(r[7]), Vol: num(r[8]) / 100, Amount: num(r[9])}
-		q.Pct = round((q.Close/q.Prev-1)*100, 4)
+		q := quote{Code: str(r[0]), Name: str(r[1]), Open: num(r[4]), High: num(r[5]), Low: num(r[6]), Close: num(r[7]), Vol: num(r[8]) / 100, Amount: num(r[9])}
+		q.basis(u, r[3], true)
 		q.VWAP, _ = CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
 		f.rows = append(f.rows, q)
 	}
@@ -247,6 +231,9 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 	pct := map[string]float64{}
 	for i := range f.rows {
 		q := &f.rows[i]
+		if q.NoPct {
+			continue
+		}
 		b, ok := limits[q.Code]
 		if ok && (f.replay || f.st != nil && !f.st[q.Code]) && b[0] > q.Prev && b[1] < q.Prev && q.High >= q.Close && q.High <= b[0] && q.Close >= b[1] {
 			f.limitCoverage++
@@ -280,6 +267,9 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 		}
 	} else {
 		for _, q := range f.rows {
+			if q.NoPct {
+				continue
+			}
 			pct[q.Code] = q.Pct
 		}
 	}
@@ -308,6 +298,9 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 func sampleMembers(rows []quote, group string) ([]obj, error) {
 	result := []obj{}
 	for _, q := range rows {
+		if q.NoPct && group != "above" && group != "all" {
+			continue
+		}
 		var hit bool
 		switch group {
 		case "up":
@@ -333,7 +326,9 @@ func sampleMembers(rows []quote, group string) ([]obj, error) {
 			hit = msBreadthBinDefs[q.Bin].key == group[4:]
 		}
 		if hit {
-			result = append(result, obj{"code": q.Code, "name": q.Name, "pct": q.Pct, "close": q.Close, "amount": q.Amount})
+			r := obj{"code": q.Code, "name": q.Name, "pct": q.Pct, "close": q.Close, "amount": q.Amount}
+			q.describeReference(r)
+			result = append(result, r)
 		}
 	}
 	slices.SortFunc(result, func(a, b obj) int {
