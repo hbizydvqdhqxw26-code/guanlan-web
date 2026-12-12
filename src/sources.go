@@ -1,0 +1,183 @@
+package main
+
+import (
+	"fmt"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"io"
+	"net/http"
+
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func get(endpoint, ref string) ([]byte, error) {
+	slots <- struct{}{}
+	defer func() { <-slots }()
+	req, e := http.NewRequest("GET", endpoint, nil)
+	if e != nil {
+		return nil, e
+	}
+	req.Header.Set("Referer", ref)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/142.0.0.0 Safari/537.36")
+	netCalls.Add(1)
+	r, e := client.Do(req)
+	if e != nil && (strings.Contains(e.Error(), "EOF") || strings.Contains(e.Error(), "TLS handshake timeout")) {
+		netCalls.Add(1)
+		r, e = client.Do(req)
+	}
+	if e != nil {
+		return nil, e
+	}
+	defer r.Body.Close()
+	if r.StatusCode != 200 {
+		return nil, fmt.Errorf("%s HTTP %d", req.Host, r.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(r.Body, 8<<20))
+}
+func calendar() ([]string, error) {
+	return memo("calendar"+today(), 5*time.Minute, func() ([]string, error) {
+		last := today()
+		if now().Format("1504") < "1645" {
+			last = shift(last, -1)
+		}
+		var days []string
+		{
+			v, e := ts("trade_cal", params{"exchange": "SSE", "is_open": "1", "start_date": "20220101", "end_date": today()[:4] + "1231"}, "cal_date", 24*time.Hour*30)
+			if e != nil {
+				return nil, e
+			}
+			for _, r := range v.Items {
+				if d := str(r[0]); len(d) == 8 && d <= last {
+					days = append(days, d)
+				}
+			}
+		}
+		sort.Sort(sort.Reverse(sort.StringSlice(days)))
+		if len(days) == 0 {
+			return nil, fmt.Errorf("无可用交易日")
+		}
+		return days, nil
+	})
+}
+
+type security struct{ Name, Industry, Market, Spell, Listed string }
+type directory struct {
+	Names map[string]security
+	AsOf  string
+}
+
+func catalog() (directory, error) {
+	return memo("names", time.Hour, func() (directory, error) {
+		return cached("security-v1", 24*time.Hour, func() (directory, error) {
+			v, e := request("stock_basic", params{"list_status": "L"}, "ts_code,name,industry,market,cnspell,list_date")
+			if e != nil {
+				return directory{}, e
+			}
+			m := map[string]security{}
+			for _, r := range v.Items {
+				if len(r) == 6 {
+					m[str(r[0])] = security{str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5])}
+				}
+			}
+			if v.Has_more || len(m) < 5000 || len(m) >= 6000 {
+				return directory{}, fmt.Errorf("证券目录不全")
+			}
+			return directory{m, today()}, nil
+		})
+	})
+}
+func short(code string) string {
+	if len(code) == 9 {
+		return strings.ToLower(code[7:]) + code[:6]
+	}
+	return code
+}
+func full(c string) string {
+	if len(c) != 6 {
+		return c
+	}
+	switch c[0] {
+	case '6':
+		return c + ".SH"
+	case '9', '4', '8':
+		return c + ".BJ"
+	}
+	return c + ".SZ"
+}
+func number(s string) float64 { x, _ := strconv.ParseFloat(s, 64); return x }
+
+// Tencent snapshots include their own exchange timestamp and five price levels.
+func quotes(code string) (map[string]obj, error) {
+	raw, e := get("https://qt.gtimg.cn/q="+short(code), "https://gu.qq.com/")
+	if e != nil {
+		return nil, e
+	}
+	b, e := simplifiedchinese.GBK.NewDecoder().Bytes(raw)
+	if e != nil {
+		return nil, e
+	}
+	out := map[string]obj{}
+	for _, s := range strings.Split(string(b), ";") {
+		v := strings.Split(s, "~")
+		if len(v) < 49 || len(v[30]) < 14 || len(v[2]) != 6 {
+			continue
+		}
+		ask, bid := [][]float64{}, [][]float64{}
+		for i := 0; i < 5; i++ {
+			ask = append(ask, []float64{number(v[27-i*2]), number(v[28-i*2])})
+			bid = append(bid, []float64{number(v[9+i*2]), number(v[10+i*2])})
+		}
+		c := full(v[2])
+		out[c] = obj{"name": v[1], "code": c, "date": v[30][:8], "time": v[30][8:14], "close": number(v[3]), "prev": number(v[4]), "pct": number(v[32]), "ask": ask, "bid": bid, "source": "腾讯行情"}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("无盘口快照")
+	}
+	return out, nil
+}
+
+var indices = [][2]string{{"000001.SH", "上证指数"}, {"399001.SZ", "深证成指"}, {"399006.SZ", "创业板指"}, {"000688.SH", "科创50"}, {"899050.BJ", "北证50"}}
+
+func indexSeries(code, day string) ([]obj, error) {
+	return memo("idx"+code+day, 30*time.Minute, func() ([]obj, error) {
+		t, e := ts("index_daily", params{"ts_code": code, "start_date": shift(day, -420), "end_date": day}, "ts_code,trade_date,close,pct_chg", ttl(day))
+		if e != nil {
+			return nil, e
+		}
+		rows := make([]obj, 0, len(t.Items))
+		for _, r := range t.Items {
+			if r[0] != code || str(r[1]) > day || num(r[2]) <= 0 {
+				return nil, fmt.Errorf("指数 %s 数据异常", code)
+			}
+			rows = append(rows, obj{"date": r[1], "close": r[2], "pct": r[3]})
+		}
+		sort.Slice(rows, func(i, j int) bool { return str(rows[i]["date"]) < str(rows[j]["date"]) })
+		if len(rows) == 0 || rows[len(rows)-1]["date"] != day {
+			return nil, fmt.Errorf("指数 %s 缺 %s 收盘", code, day)
+		}
+		return rows, nil
+	})
+}
+func marketIndices(day string) []obj {
+	result := make([]obj, len(indices))
+	var jobs []func()
+	for i, v := range indices {
+		jobs = append(jobs, func() {
+			rows, e := indexSeries(v[0], day)
+			x := obj{"name": v[1], "code": v[0]}
+			if e != nil {
+				x["error"] = e.Error()
+			} else {
+				last := rows[len(rows)-1]
+				x["close"] = last["close"]
+				x["pct"] = last["pct"]
+				x["bars"] = rows
+			}
+			result[i] = x
+		})
+	}
+	parallel(jobs...)
+	return result
+}

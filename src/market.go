@@ -1,0 +1,476 @@
+package main
+
+import (
+	"cmp"
+	"fmt"
+	"math"
+	"net/url"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type quote struct {
+	Ret5, Vol5                                           *float64
+	Code, Name, Industry, Venue, Spell, Reason, Pool     string
+	Open, High, Low, Close, Prev, Pct, Vol, Amount, VWAP float64
+	Level, Bin                                           int
+	Yesterday                                            bool
+	Turn, Ratio, Cap, PE, PB                             *float64
+}
+type dayData struct {
+	Rows    []quote
+	ByCode  map[string]int
+	Summary obj
+	Sectors []obj
+	Pools   poolSet
+	Catalog string
+}
+
+func (q quote) view() obj {
+	v := obj{"ret5": q.Ret5, "vol5": q.Vol5, "code": q.Code, "name": q.Name, "industry": q.Industry, "market": q.Venue, "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "pct": q.Pct, "prev": q.Prev, "amount": q.Amount, "vol": q.Vol, "level": q.Level, "pool": q.Pool, "turn": q.Turn, "cap": q.Cap, "ratio": q.Ratio, "pe": q.PE, "pb": q.PB, "reason": q.Reason, "yesterday": q.Yesterday}
+	if q.VWAP > 0 {
+		v["vwap"] = round(q.VWAP, 4)
+		v["above"] = q.Close > q.VWAP
+	}
+	if q.Prev > 0 {
+		v["amplitude"] = round((q.High-q.Low)*100/q.Prev, 2)
+	}
+	return v
+}
+func opt(v any, scale float64) *float64 {
+	n, ok := v.(float64)
+	if !ok {
+		return nil
+	}
+	n *= scale
+	return &n
+}
+func summarize(rows []quote) obj {
+	var up, down, above, valid int
+	var amount, mean float64
+	counts := make([]int, 11)
+	change := make([]float64, 0, len(rows))
+	for _, q := range rows {
+		if q.Pct > 0 {
+			up++
+		} else if q.Pct < 0 {
+			down++
+		}
+		if q.VWAP > 0 {
+			valid++
+			if q.Close > q.VWAP {
+				above++
+			}
+		}
+		amount += q.Amount
+		mean += q.Pct
+		change = append(change, q.Pct)
+		counts[q.Bin]++
+	}
+	n := len(rows)
+	v := obj{"up": up, "down": down, "flat": n - up - down, "total": n, "amount": math.Round(amount), "above": above, "valid": valid, "bins": msBreadthBins(counts)}
+	if n > 0 {
+		sort.Float64s(change)
+		v["median"] = round((change[(n-1)/2]+change[n/2])/2, 2)
+		v["mean"] = round(mean/float64(n), 2)
+		v["red"] = round(100*float64(up)/float64(n), 2)
+	}
+	if valid > 0 {
+		v["abovePct"] = round(100*float64(above)/float64(valid), 2)
+	}
+	if down > 0 {
+		v["ratio"] = round(float64(up)/float64(down), 2)
+	}
+	return v
+}
+func sectors(rows []quote, themes bool) []obj {
+	groups := map[string][]quote{}
+	for _, r := range rows {
+		if !themes {
+			groups[r.Industry] = append(groups[r.Industry], r)
+			continue
+		}
+		for _, tag := range tags(r.Reason) {
+			groups[tag] = append(groups[tag], r)
+		}
+	}
+	list := []obj{}
+	for k, g := range groups {
+		v := summarize(g)
+		v["name"] = k
+		v["leader"] = slices.MaxFunc(g, func(a, b quote) int { return cmp.Compare(a.Pct, b.Pct) }).view()
+		list = append(list, v)
+	}
+	slices.SortFunc(list, func(a, b obj) int {
+		if themes && a["total"] != b["total"] {
+			return cmp.Compare(b["total"].(int), a["total"].(int))
+		}
+		return cmp.Or(cmp.Compare(num(b["median"]), num(a["median"])), cmp.Compare(str(a["name"]), str(b["name"])))
+	})
+	return list
+}
+func tags(reason string) []string {
+	var out []string
+	for _, word := range strings.Split(reason, "+") {
+		word = strings.TrimSpace(word)
+		if word != "" && word != "-" && !slices.Contains(out, word) {
+			out = append(out, word)
+		}
+	}
+	return out
+}
+func dayFor(day string) (*dayData, error) {
+	return memo("day"+day, 25*time.Minute, func() (*dayData, error) {
+		var daily, basic table
+		var names directory
+		var p poolSet
+		var err, metaErr, basicErr error
+		parallel(func() { daily, err = dailyData(day) },
+			func() { names, metaErr = catalog() }, func() { p = pools(day) }, func() {
+				basic, basicErr = ts("daily_basic", params{"trade_date": day}, basicFields, ttl(day))
+			})
+		if err != nil {
+			return nil, err
+		}
+		if metaErr != nil {
+			return nil, metaErr
+		}
+		if basicErr != nil {
+			basic = table{}
+		}
+		if len(daily.Items) < 2000 {
+			return nil, fmt.Errorf("日线不足 2000 只，停止全市场统计")
+		}
+		builds.Add(1)
+		d := &dayData{ByCode: map[string]int{}, Pools: p, Catalog: names.AsOf, Rows: make([]quote, 0, len(daily.Items))}
+
+		for _, r := range daily.Items {
+			c := str(r[0])
+			if _, ok := d.ByCode[c]; ok || len(c) != 9 || str(r[1]) != day || r[7] == nil {
+				return nil, fmt.Errorf("日线日期、代码或涨跌幅异常 %s", c)
+			}
+			if num(r[8]) <= 0 || num(r[5]) <= 0 {
+				continue
+			}
+			s := names.Names[c]
+			if s.Market == "" {
+				switch {
+				case strings.HasSuffix(c, ".BJ"):
+					s.Market = "北交所"
+				case strings.HasPrefix(c, "30"):
+					s.Market = "创业板"
+				case strings.HasPrefix(c, "68"):
+					s.Market = "科创板"
+				default:
+					s.Market = "主板"
+				}
+			}
+			if s.Name == "" {
+				s.Name = p.Names[c]
+			}
+			if s.Industry == "" {
+				s.Industry = "未分类"
+			}
+			q := quote{Code: c, Name: s.Name, Industry: s.Industry, Venue: s.Market, Spell: s.Spell, Open: num(r[2]), High: num(r[3]), Low: num(r[4]), Close: num(r[5]), Prev: num(r[6]), Pct: num(r[7]), Vol: num(r[8]), Amount: num(r[9]) * 1000}
+			q.VWAP, _ = CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
+			d.ByCode[c] = len(d.Rows)
+			d.Rows = append(d.Rows, q)
+		}
+		for _, r := range basic.Items {
+			if i, ok := d.ByCode[str(r[0])]; ok && str(r[1]) == day {
+				q := &d.Rows[i]
+				q.Turn = opt(r[2], 1)
+				q.Ratio = opt(r[3], 1)
+				q.PE = opt(r[4], 1)
+				q.PB = opt(r[5], 1)
+				q.Cap = opt(r[7], 1e4)
+			}
+		}
+		for k, list := range p.Rows {
+			for _, v := range list {
+				if i, ok := d.ByCode[full(v.C)]; ok {
+					q := &d.Rows[i]
+					if k == "yzt" {
+						q.Yesterday = true
+						continue
+					}
+					q.Pool = k
+					q.Level = v.Lbc
+					q.Reason = p.Reasons[v.C]
+					if q.Turn == nil && v.Hs > 0 {
+						q.Turn = &v.Hs
+					}
+				}
+			}
+		}
+		for i := range d.Rows {
+			q := &d.Rows[i]
+			q.Bin = msBreadthBinIndex(q.Pct, q.Pool == "zt", q.Pool == "dt")
+		}
+		d.Summary = summarize(d.Rows)
+		d.Summary["date"] = day
+		d.Summary["source"] = "Tushare daily"
+		d.Summary["catalog"] = names.AsOf
+		d.Summary["missingPools"] = p.Missing
+		d.Summary["basicCount"] = len(basic.Items)
+
+		if basicErr != nil {
+			d.Summary["basicError"] = basicErr.Error()
+		}
+		d.Sectors = sectors(d.Rows, false)
+		return d, nil
+	})
+}
+func checkedFloat(v string) (float64, error) {
+	n, e := strconv.ParseFloat(v, 64)
+	if e != nil || !finite(n) {
+		return 0, fmt.Errorf("无效数值 %q", v)
+	}
+	return n, nil
+}
+func byField(x quote, k string) float64 {
+	switch k {
+	case "vol5":
+		if x.Vol5 != nil {
+			return *x.Vol5
+		}
+	case "ret5":
+		if x.Ret5 != nil {
+			return *x.Ret5
+		}
+	case "pct":
+		return x.Pct
+	case "close":
+		return x.Close
+	case "amount":
+		return x.Amount / 1e8
+	case "level":
+		return float64(x.Level)
+	case "turn":
+		if x.Turn != nil {
+			return *x.Turn
+		}
+	case "cap":
+		if x.Cap != nil {
+			return *x.Cap / 1e8
+		}
+	case "ratio":
+		if x.Ratio != nil {
+			return *x.Ratio
+		}
+	case "pe":
+		if x.PE != nil {
+			return *x.PE
+		}
+	case "amplitude":
+		if x.Prev > 0 {
+			return 100 * (x.High - x.Low) / x.Prev
+		}
+	}
+	return math.NaN()
+}
+func screen(day string, p url.Values) (obj, error) {
+	builds.Add(1)
+	d, e := dayFor(day)
+	if e != nil {
+		return nil, e
+	}
+	list := make([]quote, 0, len(d.Rows))
+	q := strings.ToUpper(strings.TrimSpace(p.Get("q")))
+	key := p.Get("sort")
+	if key == "" {
+		key = "amount"
+	}
+	rules := map[string]float64{}
+	keys := []string{"vol5", "ret5", "pct", "amount", "close", "turn", "ratio", "level", "cap", "pe", "amplitude"}
+	if !slices.Contains(keys, key) {
+		return nil, fmt.Errorf("不支持的排序字段")
+	}
+	for _, k := range keys {
+		for _, s := range []string{"min", "max"} {
+			if v := p.Get(s + k); v != "" {
+				n, err := checkedFloat(v)
+				if err != nil {
+					return nil, err
+				}
+				rules[s+k] = n
+			}
+		}
+	}
+	pool := p.Get("pool")
+	if pool != "" && d.Pools.Rows[pool] == nil {
+		return nil, fmt.Errorf("该日无 %s 池数据", pool)
+	}
+	if (p.Get("tag") != "" || p.Get("theme") != "") && d.Pools.ReasonError != "" {
+		return nil, fmt.Errorf("涨停题材未覆盖 %s", day)
+	}
+	if (p.Get("tag") != "" || p.Get("theme") != "" || p.Get("minlevel") != "" || p.Get("maxlevel") != "") && d.Pools.Rows["zt"] == nil {
+		return nil, fmt.Errorf("缺少涨停池，无法筛选题材或连板")
+	}
+	codes := map[string]bool{}
+	for _, v := range strings.Split(p.Get("codes"), ",") {
+		if v != "" {
+			codes[full(strings.ToUpper(v))] = true
+		}
+	}
+	var members map[string]bool
+	if board := p.Get("board"); board != "" {
+		members, e = boardMembers(day, board)
+		if e != nil {
+			return nil, e
+		}
+	}
+	var trend map[string]window
+	if p.Get("study") == "1" || key == "vol5" || key == "ret5" || p.Has("minvol5") || p.Has("maxvol5") || p.Has("minret5") || p.Has("maxret5") {
+		trend, e = recent(day)
+		if e != nil && (key == "vol5" || key == "ret5" || p.Has("minvol5") || p.Has("maxvol5") || p.Has("minret5") || p.Has("maxret5")) {
+			return nil, e
+		}
+	}
+	for _, x := range d.Rows {
+		if t, ok := trend[x.Code]; ok {
+			x.Vol5 = &t.Vol
+			x.Ret5 = &t.Return
+		}
+		if q != "" && !strings.Contains(strings.ToUpper(x.Name+" "+x.Code+" "+x.Spell), q) {
+			continue
+		}
+		if members != nil && !members[x.Code] {
+			continue
+		}
+		if len(codes) > 0 && !codes[x.Code] {
+			continue
+		}
+		if s := p.Get("sector"); s != "" && x.Industry != s {
+			continue
+		}
+		if s := p.Get("venue"); s != "" && x.Venue != s {
+			continue
+		}
+		if s := p.Get("tag"); s != "" && !slices.Contains(tags(x.Reason), s) {
+			continue
+		}
+		if s := p.Get("theme"); s != "" && !strings.Contains(x.Reason, s) {
+			continue
+		}
+		if pool == "yzt" && !x.Yesterday || pool != "" && pool != "yzt" && x.Pool != pool {
+			continue
+		}
+		if p.Get("nost") == "1" && (strings.Contains(strings.ToUpper(x.Name), "ST") || x.Name == "") {
+			continue
+		}
+		if p.Get("above") == "1" && (x.VWAP == 0 || x.Close <= x.VWAP) {
+			continue
+		}
+		if s := p.Get("bin"); s != "" && s != msBreadthBinDefs[x.Bin].key {
+			continue
+		}
+		ok := true
+		for k, n := range rules {
+			val := byField(x, k[3:])
+			if math.IsNaN(val) || k[:3] == "min" && val < n || k[:3] == "max" && val > n {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			list = append(list, x)
+		}
+	}
+	slices.SortFunc(list, func(a, b quote) int {
+		x, y := byField(a, key), byField(b, key)
+		if math.IsNaN(x) != math.IsNaN(y) {
+			if math.IsNaN(x) {
+				return 1
+			}
+			return -1
+		}
+		c := cmp.Compare(y, x)
+		if p.Get("order") == "asc" {
+			c = -c
+		}
+		return cmp.Or(c, cmp.Compare(a.Code, b.Code))
+	})
+	offset, _ := strconv.Atoi(p.Get("offset"))
+	limit, _ := strconv.Atoi(p.Get("limit"))
+	if limit <= 0 {
+		limit = 100
+	}
+	offset = max(0, min(len(list), offset))
+	rows := []obj{}
+	for _, r := range list[offset:min(len(list), offset+min(6000, limit))] {
+		rows = append(rows, r.view())
+	}
+	return obj{"date": day, "rows": rows, "count": len(list), "stats": summarize(list), "members": len(members), "catalog": d.Catalog, "basicCount": d.Summary["basicCount"], "basicError": d.Summary["basicError"]}, nil
+}
+func history(days []string, code, industry string) (obj, error) {
+	out := make([]obj, len(days))
+	var jobs []func()
+	for i, day := range days {
+		jobs = append(jobs, func() {
+			build := func() (obj, error) {
+				d, e := dayFor(day)
+				if e != nil {
+					return nil, e
+				}
+				r := obj{"date": day}
+				for k, v := range d.Summary {
+					if k != "bins" && k != "basicError" {
+						r[k] = v
+					}
+				}
+				s := sentimentSummary(day)
+				for _, k := range []string{"height", "ztCount", "zbCount", "dtCount", "seal", "premium", "groups", "promotion"} {
+					r[k] = s[k]
+				}
+				if code != "" {
+					if j, ok := d.ByCode[code]; ok {
+						r["stock"] = d.Rows[j].view()
+					}
+				}
+				if industry != "" {
+					for _, x := range d.Sectors {
+						if x["name"] == industry {
+							r["sector"] = x
+						}
+					}
+				}
+				r["sentimentSource"] = s["source"]
+				if len(d.Pools.Missing) > 0 {
+					return r, fmt.Errorf("部分涨跌停池缺失")
+				}
+				return r, nil
+			}
+			var r obj
+			var e error
+			if code == "" && industry == "" {
+				r, e = memo("snapshot"+day, 30*time.Minute, func() (obj, error) { return cached("breadth-v1"+day, ttl(day), build) })
+			} else {
+				r, e = build()
+			}
+			if e != nil && r == nil {
+				r = obj{"date": day, "error": e.Error()}
+			}
+			out[i] = r
+		})
+	}
+	for batch := range slices.Chunk(jobs, 5) {
+		parallel(batch...)
+	}
+	result := obj{"date": days[0], "rows": out}
+	if len(out) > 1 && out[0]["error"] == nil && out[1]["error"] == nil {
+		diff := obj{}
+		for _, k := range []string{"up", "down", "flat", "median", "ztCount", "zbCount", "dtCount", "height", "seal"} {
+			if out[0][k] != nil && out[1][k] != nil {
+				a, _ := strconv.ParseFloat(fmt.Sprint(out[0][k]), 64)
+				b, _ := strconv.ParseFloat(fmt.Sprint(out[1][k]), 64)
+				diff[k] = round(a-b, 2)
+			}
+		}
+		result["change"] = diff
+	}
+	return result, nil
+}

@@ -1,0 +1,192 @@
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math"
+	"os"
+	"path/filepath"
+
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+var dir string
+var sh = time.FixedZone("CST", 8*3600)
+
+func now() time.Time { return time.Now().In(sh) }
+func today() string  { return now().Format("20060102") }
+func shift(day string, n int) string {
+	t, _ := time.Parse("20060102", day)
+	return t.AddDate(0, 0, n).Format("20060102")
+}
+func iso(day string) string { return day[:4] + "-" + day[4:6] + "-" + day[6:] }
+func parallel(fs ...func()) {
+	var wg sync.WaitGroup
+	for _, f := range fs {
+		wg.Add(1)
+		go func() { defer wg.Done(); f() }()
+	}
+	wg.Wait()
+}
+
+var hits, reads, builds, joins atomic.Int64
+
+type entry struct {
+	ready       chan struct{}
+	data        any
+	err         error
+	until, used time.Time
+}
+
+var mu sync.Mutex
+var mem = map[string]*entry{}
+
+// A bounded working set of immutable computations. Concurrent tabs wait on the same result.
+func memo[T any](key string, ttl time.Duration, f func() (T, error)) (T, error) {
+	mu.Lock()
+	now := time.Now()
+	if e := mem[key]; e != nil && (e.until.IsZero() || now.Before(e.until)) {
+		e.used = now
+		if e.until.IsZero() {
+			joins.Add(1)
+		} else {
+			hits.Add(1)
+		}
+		mu.Unlock()
+		<-e.ready
+		return e.data.(T), e.err
+	}
+	for len(mem) >= 80 {
+		var first string
+		for k, v := range mem {
+			if v.until.IsZero() {
+				continue
+			}
+			if !now.Before(v.until) {
+				first = k
+				break
+			}
+			if first == "" || v.used.Before(mem[first].used) {
+				first = k
+			}
+		}
+		if first == "" {
+			break
+		}
+		delete(mem, first)
+	}
+	e := &entry{ready: make(chan struct{})}
+	mem[key] = e
+	mu.Unlock()
+	v, err := f()
+	if err != nil {
+		ttl = 20 * time.Second
+	}
+	mu.Lock()
+	e.data = v
+	e.err = err
+	e.used = time.Now()
+	e.until = e.used.Add(ttl)
+	close(e.ready)
+	mu.Unlock()
+	return v, err
+}
+func save(path string, b []byte) error {
+	file, e := os.CreateTemp(dir, "write-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(file.Name())
+	w, _ := gzip.NewWriterLevel(file, gzip.BestSpeed)
+	_, e = w.Write(b)
+	if err := w.Close(); e == nil {
+		e = err
+	}
+	if err := file.Close(); e == nil {
+		e = err
+	}
+	if e != nil {
+		return e
+	}
+	return os.Rename(file.Name(), path)
+}
+func cached[T any](key string, ttl time.Duration, f func() (T, error)) (T, error) {
+	hash := sha256.Sum256([]byte(key))
+	path := filepath.Join(dir, fmt.Sprintf("%x.gz", hash[:16]))
+	if s, e := os.Stat(path); e == nil && (ttl == 0 || time.Since(s.ModTime()) < ttl) {
+		var x T
+		if b, e := os.ReadFile(path); e == nil {
+			if r, e := gzip.NewReader(bytes.NewReader(b)); e == nil {
+				defer r.Close()
+				if json.NewDecoder(r).Decode(&x) == nil {
+					reads.Add(1)
+					return x, nil
+				}
+			}
+		}
+	}
+	v, e := f()
+	if e == nil {
+		if err := save(path, toJSON(v)); err != nil {
+			log.Print("缓存未写入 ", err)
+		}
+	}
+	return v, e
+}
+func ts(name string, p params, fields string, ttl time.Duration) (table, error) {
+	return cached("ts2"+name+string(toJSON(p))+fields, ttl, func() (table, error) {
+		v, e := request(name, p, fields)
+		if e != nil {
+			return v, e
+		}
+		if len(v.Items) == 0 {
+			return v, fmt.Errorf("%s 暂无记录 %v", name, p)
+		}
+		maxRows := 6000
+		if name == "moneyflow_dc" || name == "dc_member" || name == "stk_mins" {
+			maxRows = 8000
+		}
+		if name == "dc_index" || name == "limit_list_ths" {
+			maxRows = 5000
+		}
+		if name == "top_list" || name == "top_inst" {
+			maxRows = 10000
+		}
+		if v.Has_more || len(v.Items) >= maxRows {
+			return v, fmt.Errorf("%s 命中条数限制，停止汇总", name)
+		}
+		if fields != "" {
+			var actual string
+			for i, k := range v.Fields {
+				if i > 0 {
+					actual += ","
+				}
+				actual += k
+			}
+			if actual != fields {
+				return v, fmt.Errorf("%s 字段顺序变化 %s", name, actual)
+			}
+		}
+		for _, r := range v.Items {
+			if len(r) != len(v.Fields) {
+				return v, fmt.Errorf("%s 返回残行", name)
+			}
+		}
+		return v, nil
+	})
+}
+func ttl(d string) time.Duration {
+	if d >= today() {
+		return 10 * time.Minute
+	}
+	return 0
+}
+func str(v any) string               { s, _ := v.(string); return s }
+func num(v any) float64              { n, _ := v.(float64); return n }
+func round(n float64, i int) float64 { p := math.Pow10(i); return math.Round(n*p) / p }

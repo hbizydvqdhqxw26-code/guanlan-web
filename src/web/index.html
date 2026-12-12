@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#101216" />
+    <title>观澜 · 市场研究</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/echarts.min.js"></script>
+    <script defer src="/app.js"></script>
+    <script defer src="/research.js"></script>
+    <script defer src="/stock.js"></script>
+    <script defer src="/live.js"></script>
+    <script defer src="/shell.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="#market"><img src="/mark.svg" width="30" height="30" alt="" />观澜</a>
+      <nav></nav>
+      <div id="search">
+        <input autocomplete="off" placeholder="代码 / 名称" aria-label="搜索股票" /><kbd>/</kbd>
+        <div id="suggest" hidden></div>
+      </div>
+      <div id="date"></div>
+    </header>
+    <main></main>
+    <footer></footer>
+    <dialog><div id="detail"></div></dialog>
+    <div id="notice" role="status" hidden></div>
+  </body>
+</html>
