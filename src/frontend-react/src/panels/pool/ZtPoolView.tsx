@@ -82,7 +82,7 @@ export function ZtPoolView({ panel }: PanelProps) {
                 })}
               />
               <PanelFoot
-                left={s?.estimated ? '限价推算 · 非盘口封单' : '盘后正式池 · 不含 ST'}
+                left={s?.estimated ? (s.emotion.stIncomplete ? '限价推算 · ST 排除不完整' : '限价推算 · 非盘口封单') : '盘后正式池 · 不含 ST'}
                 right={
                   <button className="text-link" onClick={() => pick(tabs[tab], list ?? [])}>
                     全部 {list?.length ?? 0} 股 ↗

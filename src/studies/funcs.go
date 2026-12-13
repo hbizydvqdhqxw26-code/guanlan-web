@@ -628,23 +628,11 @@ func evalIdent(name string, s *Series) []float64 {
 		if len(s.PrevClose) == n {
 			return s.PrevClose
 		}
-		out := nanSlice(n)
-		for i := 1; i < n; i++ {
-			out[i] = s.Close[i-1]
-		}
-		return out
+		return nanSlice(n)
 	case "pct":
 		out := nanSlice(n)
-		for i := 0; i < n; i++ {
-			var prev float64
-			if len(s.PrevClose) == n && finite(s.PrevClose[i]) && s.PrevClose[i] > 0 {
-				prev = s.PrevClose[i]
-			} else if !s.strictPrevClose && i > 0 && finite(s.Close[i-1]) && s.Close[i-1] > 0 {
-				prev = s.Close[i-1]
-			}
-			if prev > 0 && !math.IsNaN(s.Close[i]) {
-				out[i] = (s.Close[i] - prev) / prev * 100
-			}
+		for i := range out {
+			out[i] = Pct(s.Close[i], seriesValue(s.PrevClose, i))
 		}
 		return out
 	case "in_zt", "is_zt":

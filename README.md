@@ -129,6 +129,11 @@ $chart.bars[-1] | Format-List day, close, rawClose, unfinished
 
 `chart.bars` 的价格单位是元，成交量为手，成交额为元。`volumeShares` 的单位是股。`change_pct=0.5294` 表示上涨 0.5294%。`screen` 的金额和市值筛选阈值用亿元，返回值用元。
 
+- HTTP 和 CLI 的 `desk view=boards` 共用字段。东财和申万的指数涨幅读 `quote.indexChangePct`，盘中成分聚合（`aggregate=true`）读 `quote.memberMedianPct`。两项均用百分点，原来混用的 `quote.changePct` 已拆分。`sectors` 东财排行和板块日 K 的 `pct` 仍是发布的指数涨幅。
+- 个股资金 `net`、成分股 `main_net` 和板块 `mainNet` 都以元返回。个股源以万元发布，板块源直接给元。
+- `screen nost=1` 按查询日的 `stock_st` 名单排除风险警示股。名单未核全时该筛选会提示不可用。普通行情照常查询。
+- `ratio` 来自 `daily_basic.volume_ratio`，`vol5` 是当日量除以前五个交易日的全日均量。`turn` 为普通流通股本口径。实际成交均价用同范围成交额除以成交股数，图表 VWAP 按典型价格加权。
+
 ## 常见问题
 
 | 问题 | 处理方法 |

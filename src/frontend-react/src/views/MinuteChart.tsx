@@ -263,7 +263,7 @@ function renderMinuteChart(
           show: hasPreClose,
           fontSize: 10,
           color: (v: number) => (isBaseTick(v) ? p.text : v > base ? p.up : p.down),
-          formatter: (v: number) => isBaseTick(v) ? '0.00%' : ((v / base - 1) * 100).toFixed(2) + '%',
+          formatter: (v: number) => isBaseTick(v) ? '0.00%' : minutePct(v, base)!.toFixed(2) + '%',
         },
       },
     ],
@@ -491,7 +491,7 @@ export function MinuteChart({
   }
   if (hasPreClose) {
     legendItems.push(lineLegend('pre', {
-      label: '昨收', swatch: 'dotted', color: 'var(--faint)',
+      label: '参考价', swatch: 'dotted', color: 'var(--faint)',
       value: fmtPrice(series.preClose, digits), valueWidth: digits > 2 ? 'wide' : 'number', optional: true,
     }))
   }

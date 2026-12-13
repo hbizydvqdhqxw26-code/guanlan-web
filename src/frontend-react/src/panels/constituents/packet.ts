@@ -30,7 +30,7 @@ export interface ConstituentRow {
   mainNetPct: number | null
   /** 涨停价（元）与是否涨停：后端按涨跌停价判（R-WB-357），前端不再用涨幅阈值反推 */
   limitPrice: number | null
-  limitUp: boolean
+  limitUp?: boolean
 }
 
 /** 一次取数的完整结果：行 + 分页状态（快照与界面都只读这一份）。 */
@@ -75,7 +75,7 @@ const rowFrom = (r: BKConstituentPacketRow): ConstituentRow => ({
   mainNet: num(r.main_net),
   mainNetPct: num(r.main_net_pct),
   limitPrice: num(r.limit_price),
-  limitUp: r.limit_up === true,
+  limitUp: r.limit_up ?? undefined,
 })
 
 export function pageFromPacket(packet: BKConstituentsPacket | null | undefined): ConstituentsPage {

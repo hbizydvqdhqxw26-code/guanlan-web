@@ -15,19 +15,8 @@ export function daysText({days, boards}: {days: number | null; boards: number | 
   return `${days}天${boards}板`
 }
 
-/** 今日封住为晋级，未封住为断板：优先直接读取后端 promoted 标记，仅兼容旧样例回退价格比较。 */
-export function promoteText({
-  promoted,
-  price,
-  limitPrice,
-}: {
-  promoted?: boolean | null
-  price: number | null
-  limitPrice: number | null
-}): string {
-  if (promoted != null) return promoted ? '晋级' : '断板'
-  if (price == null || limitPrice == null) return '—'
-  return price >= limitPrice - 0.005 ? '晋级' : '断板'
+export function promoteText({promoted}: {promoted?: boolean | null}): string {
+  return promoted == null ? '—' : promoted ? '晋级' : '断板'
 }
 
 /** HH:MM:SS → HH:MM；没有就是「—」。 */

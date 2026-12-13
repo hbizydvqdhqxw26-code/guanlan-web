@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -151,6 +150,7 @@ func closedBreadth(day, key string, read func(string, params, string) (table, er
 		}
 	}
 	bands, _ := priceBands(day)
+	u = u.withBands(bands)
 	rows := []quote{}
 	up, down, known := 0, 0, 0
 	for _, band := range bands.Items {
@@ -158,15 +158,16 @@ func closedBreadth(day, key string, read func(string, params, string) (table, er
 		if price <= 0 {
 			continue
 		}
-		if ref := num(band[2]); ref > 0 {
-			rows = append(rows, quote{Pct: round((price/ref-1)*100, 4)})
+		if ref, _ := reference(nil, false, u.refs[str(band[0])]); ref > 0 {
+			rows = append(rows, quote{Pct: pct(price, ref)})
 		}
-		if num(band[4]) > 0 && price >= num(band[4]) && price <= num(band[3]) {
+		hi, lo := limitPrices(band)
+		if ok, _, upper, lower := priceState(price, 0, hi, lo); ok {
 			known++
-			if price == num(band[3]) {
+			if upper {
 				up++
 			}
-			if price == num(band[4]) {
+			if lower {
 				down++
 			}
 		}
@@ -205,10 +206,10 @@ func swNow(day string) ([]obj, error) {
 	}
 	out := []obj{}
 	for _, r := range v.Items {
-		if len(r) != 6 || len(str(r[2])) != 19 || str(r[2])[:10] != iso(day) || num(r[3]) <= 0 || num(r[4]) <= 0 {
+		if len(r) != 6 || len(str(r[2])) != 19 || str(r[2])[:10] != iso(day) || num(r[3]) <= 0 {
 			continue
 		}
-		out = append(out, obj{"code": r[0], "name": r[1], "time": str(r[2])[11:], "quote": obj{"changePct": round((num(r[3])/num(r[4])-1)*100, 3), "amount": r[5]}})
+		out = append(out, obj{"code": r[0], "name": r[1], "time": str(r[2])[11:], "quote": obj{"indexChangePct": lineNumber(pct(num(r[3]), num(r[4]))), "amount": r[5]}})
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("无当日申万指数")
@@ -232,7 +233,7 @@ func swAt(day, at string) ([]obj, error) {
 		return nil, fmt.Errorf("尚无该时点的申万实时行情")
 	}
 	slices.SortStableFunc(out, func(a, b obj) int {
-		return cmp.Compare(num(b["quote"].(obj)["changePct"]), num(a["quote"].(obj)["changePct"]))
+		return compareBoardPct(a["quote"].(obj)["indexChangePct"], b["quote"].(obj)["indexChangePct"])
 	})
 	return out, nil
 }

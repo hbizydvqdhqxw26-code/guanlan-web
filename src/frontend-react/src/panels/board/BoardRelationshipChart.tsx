@@ -85,7 +85,7 @@ export function BoardRelationshipChart({
         </>
       ) : (
         <p className="flex flex-1 items-center justify-center px-6 text-center text-[12.5px] leading-relaxed text-muted">
-          {rows.length ? '缺少涨幅或资金占比，暂不能绘制关系图。' : '当前没有可显示的板块。'}
+          {rows.length ? (aggregate ? '缺少成分中位数或上涨占比。' : '缺少指数涨幅或资金占比。') : '当前没有可显示的板块。'}
         </p>
       )}
     </section>

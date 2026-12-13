@@ -103,7 +103,6 @@ export interface PoolYztOutcomeIn {
   limit_down?: number
   big_loss?: number
   drop5?: number | null
-  limit_or_drop98?: number | null
   avg_pct?: number | null
   red_rate?: number | null
 }
@@ -309,7 +308,6 @@ export interface PoolYztOutcomeData {
   limitDown: number
   bigLoss: number
   drop5: number | null
-  limitOrDrop98: number | null
   avgPct: number | null
   redRate: number | null
 }
@@ -536,7 +534,7 @@ export function formatScreenWhy(why: Record<string, unknown> | null | undefined,
   const lim = num(why.limit_price)
   const px = num(why.price)
   if (prevB != null && lim != null && px != null) {
-    return `${prevB === 1 ? '昨首板' : `昨 ${Math.round(prevB)} 板`} · 未封涨停价 ${fmtPrice(lim)}`
+    return `${prevB === 1 ? '昨首板' : `昨 ${Math.round(prevB)} 板`} · 涨停价 ${fmtPrice(lim)}`
   }
   if (prevB != null && Object.keys(why).length === 1) {
     return prevB === 1 ? '昨首板' : `昨 ${Math.round(prevB)} 板`
@@ -614,7 +612,6 @@ function derivedFrom(raw: PoolDerivedIn | null | undefined): PoolDerivedData | n
         limitDown: num(yo.limit_down) ?? 0,
         bigLoss: num(yo.big_loss) ?? 0,
         drop5: num(yo.drop5),
-        limitOrDrop98: num(yo.limit_or_drop98),
         avgPct: num(yo.avg_pct),
         redRate: num(yo.red_rate),
       }
@@ -784,16 +781,11 @@ export function filterRows(rows: PoolRow[], seg: Seg): PoolRow[] {
   return rows.filter(r => r.boardCount != null && r.boardCount >= 2)
 }
 
-/** 昨涨停池内切分：优先读后端 promoted 标记（仅旧样例回退现价与涨停价比较）；缺字段不归入晋级或断板。 */
+/** 昨涨停池内切分：只读后端 promoted 标记；缺字段不归入晋级或断板。 */
 export function filterYztRows(rows: PoolRow[], seg: YztSeg): PoolRow[] {
   if (seg === 'all') return rows
-  const isPromoted = (r: PoolRow): boolean | null => {
-    if (r.promoted != null) return r.promoted
-    if (r.price != null && r.limitPrice != null) return r.price >= r.limitPrice - 0.005
-    return null
-  }
-  if (seg === 'promoted') return rows.filter(r => isPromoted(r) === true)
-  if (seg === 'broken') return rows.filter(r => isPromoted(r) === false)
+  if (seg === 'promoted') return rows.filter(r => r.promoted === true)
+  if (seg === 'broken') return rows.filter(r => r.promoted === false)
   if (seg === 'first') return rows.filter(r => r.prevBoard === 1)
   return rows.filter(r => r.prevBoard != null && r.prevBoard >= 2)
 }

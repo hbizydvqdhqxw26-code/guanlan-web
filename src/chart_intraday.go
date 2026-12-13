@@ -52,7 +52,7 @@ func validCandle(b studies.BarInput) bool {
 func (c chartWindow) developingBar() (studies.BarInput, string, error) {
 	if c.live && !c.index {
 		q := c.tick
-		b := studies.BarInput{Date: iso(c.day), RawOpen: q.Open, RawHigh: q.High, RawLow: q.Low, RawClose: q.Close, PrevClose: q.Prev, Volume: q.Vol, Amount: q.Amount, Turnover: math.NaN()}
+		b := studies.BarInput{Date: iso(c.day), RawOpen: q.Open, RawHigh: q.High, RawLow: q.Low, RawClose: q.Close, PrevClose: q.Prev, ReferenceSource: q.RefSource, Volume: q.Vol, Amount: q.Amount, Turnover: math.NaN()}
 		if !(b.PrevClose > 0) {
 			b.PrevClose = math.NaN()
 			b.UnverifiedPrevClose = true
@@ -95,7 +95,7 @@ func (c chartWindow) developingBar() (studies.BarInput, string, error) {
 	if c.index {
 		b.Volume = math.NaN()
 	} else {
-		b.PrevClose = stockReference(c.day, c.code)
+		b.PrevClose, b.ReferenceSource = stockReference(c.day, c.code)
 	}
 	b.UnverifiedPrevClose = !c.index && !(b.PrevClose > 0)
 	source := feed + " " + c.until
@@ -106,15 +106,14 @@ func (c chartWindow) developingBar() (studies.BarInput, string, error) {
 }
 
 // The ex-rights reference is available before the closing record.
-func stockReference(day, code string) float64 {
-	if bands, err := priceBands(day); err == nil {
-		for _, r := range bands.Items {
-			if len(r) >= 3 && r[0] == code && r[1] == day && num(r[2]) > 0 {
-				return num(r[2])
-			}
+func stockReference(day, code string) (float64, string) {
+	bands, _ := priceBands(day)
+	for _, r := range bands.Items {
+		if r[0] == code {
+			return reference(nil, false, num(r[2]))
 		}
 	}
-	return math.NaN()
+	return 0, ""
 }
 
 func minuteEnd(feed, code, period, until string) string {
@@ -214,7 +213,7 @@ func (c chartWindow) aggregateMinutes(t table) (studies.BarInput, error) {
 		b.Volume += vol
 		b.Amount += amount
 	}
-	b.Volume /= 100
+	b.Volume = studies.Hands(b.Volume)
 	if !started {
 		return b, fmt.Errorf("截止前无成交")
 	}

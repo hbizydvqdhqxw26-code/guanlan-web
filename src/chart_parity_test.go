@@ -14,6 +14,8 @@ func chartHistoryTest(t *testing.T) {
 	if os.Getenv("OBSERVE_CONFIG") == "" {
 		t.Skip("requires configured historical data")
 	}
+	key := apiKey
+	t.Cleanup(func() { apiKey = key })
 	if err := configure(os.Getenv("OBSERVE_CONFIG")); err != nil {
 		t.Fatal(err)
 	}

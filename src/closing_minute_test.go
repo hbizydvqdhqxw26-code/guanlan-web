@@ -67,7 +67,7 @@ func TestBJCloseEvidence(t *testing.T) {
 			[]any{c, "2026-12-11 15:00:00", minute, v["m1_vol_1500"], v["m1_amount_1500"]},
 			[]any{c, "2026-12-11 15:01:00", v["m1_close_1501"], v["m1_vol_1501"], v["m1_amount_1501"]})
 	}
-	memo("intraday-v10-20261211-15-15:00", time.Minute, func() (processResult, error) { return a, nil })
+	memo("intraday-v11-20261211-15-15:00", time.Minute, func() (processResult, error) { return a, nil })
 	for _, date := range []string{day, prev} {
 		for _, code := range []string{"000001.SH", "399106.SZ"} {
 			memo(fmt.Sprint("idxmin", code, date, "15:00", false), time.Minute, func() (map[string]obj, error) { return nil, nil })

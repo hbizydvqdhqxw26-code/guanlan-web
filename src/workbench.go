@@ -5,7 +5,6 @@ import (
 	"fmt"
 	studies "guanlanweb/studies"
 	"maps"
-	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -93,7 +92,13 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				return nil, err
 			}
 			out := maps.Clone(m)
-			out["anchor"], out["requested"], out["prev"] = anchor, now().Format(time.DateTime), lineNumber(stockReference(day, code))
+			out["anchor"], out["requested"] = anchor, now().Format(time.DateTime)
+			if ref, src := stockReference(day, code); ref > 0 {
+				out["prev"], out["referenceSource"] = ref, src
+				if firstSession(code, day) {
+					out["referenceKind"] = "listingDay"
+				}
+			}
 			return out, nil
 		}
 		q := strings.ToLower(strings.TrimSpace(p.Get("q")))
@@ -116,6 +121,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		return nil, fmt.Errorf("历史观察不接受实时版本")
 	}
 	var f *frame
+	var formal poolSet
 	var err error
 	if p.Has("until") {
 		if stamp != "" || !validEnd(p.Get("until"), until) {
@@ -133,6 +139,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			return nil, e
 		}
 		f = &frame{date: day, rows: d.Rows, stats: d.Summary}
+		formal = d.Pools
 	} else if !(kind == "flow" && closingObservation(day, p)) && currentFeed(dates, day, p) {
 		f, err = frameAt(stamp)
 		if err == nil {
@@ -152,6 +159,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		d, err = dayFor(day)
 		if err == nil {
 			f = &frame{date: day, rows: d.Rows, stats: d.Summary}
+			formal = d.Pools
 		}
 	}
 	if err != nil {
@@ -206,7 +214,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 					r["fromHigh"] = round((q.Close/q.High-1)*100, 2)
 				}
 				if q.Prev > 0 && q.High > 0 {
-					r["peak"] = round((q.High/q.Prev-1)*100, 2)
+					r["peak"] = round(studies.Pct(q.High, q.Prev), 2)
 				}
 				if q.Spell != "" {
 					r["spell"] = q.Spell
@@ -275,7 +283,11 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 					continue
 				}
 				seen[q.Code] = true
-				row := obj{"code": q.Code, "name": q.Name, "price": q.Close, "change_pct": q.Pct, "amount": q.Amount, "turnover_rate": q.Turn, "volume_ratio": q.Ratio, "total_mv": q.TotalCap, "float_mv": q.Cap, "pe": q.PE, "pb": q.PB, "limit_up": q.Pool == "zt"}
+				row := obj{"code": q.Code, "name": q.Name, "price": q.Close, "change_pct": q.Pct, "amount": q.Amount, "turnover_rate": q.Turn, "volume_ratio": q.Ratio, "total_mv": q.TotalCap, "float_mv": q.Cap, "pe": q.PE, "pb": q.PB}
+				official := !f.replay && q.stamp == "" && (q.Pool == "zt" || formal.Rows["zt"] != nil && formal.PoolError == "")
+				if official || f.banded[q.Code] {
+					row["limit_up"] = q.Pool == "zt"
+				}
 				q.describeReference(row)
 				q.describeClose(day, row)
 				f.changes(q.Code, row)
@@ -287,7 +299,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				}
 				if q.Vol > 0 {
 					row["volume"] = q.Vol
-					row["volumeShares"] = math.Round(q.Vol * 100)
+					row["volumeShares"] = q.Shares
 				}
 				rows = append(rows, row)
 			}
@@ -343,10 +355,6 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			out["series"] = data
 		case "minute":
 			if benchmarkCode(code) {
-				refs, e := indexSeries(code, previousDay(dates, day))
-				if e != nil {
-					return nil, e
-				}
 				series, e := minuteIndex(code, day, until, !f.replay && f.end != "")
 				if e != nil {
 					return nil, e
@@ -357,7 +365,14 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 						rows = append(rows, obj{"time": k, "close": point["close"]})
 					}
 				}
-				out["rows"], out["prev"], out["source"] = rows, refs[len(refs)-1]["close"], "Tushare 指数分钟"
+				out["rows"], out["source"] = rows, "Tushare 指数分钟"
+				if !f.replay && f.end != "" {
+					if prev := findIndex(obj{"indices": f.index}, code)["prev"]; num(prev) > 0 {
+						out["prev"] = prev
+					}
+				} else if refs, err := indexSeries(code, previousDay(dates, day)); err == nil {
+					out["prev"] = refs[len(refs)-1]["close"]
+				}
 				return out, nil
 			}
 			if !validCode.MatchString(code) {
@@ -371,8 +386,10 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			for _, q := range f.rows {
 				if q.Code == code {
 					if q.Prev > 0 {
-						out["prev"] = q.Prev
-						q.describeReference(out)
+						out["prev"], out["referenceSource"] = q.Prev, q.RefSource
+						if q.FirstDay {
+							out["referenceKind"] = "listingDay"
+						}
 					}
 					break
 				}
@@ -422,7 +439,7 @@ func boardQuotes(day, group string) ([]obj, error) {
 		out := []obj{}
 		for _, r := range b["rows"].([]obj) {
 			code := str(r["code"])
-			v := obj{"changePct": r["pct"], "upCount": r["up"], "downCount": r["down"], "leader": r["leader"].(obj)["name"], "share": r["red"], "count": r["moving"]}
+			v := obj{"indexChangePct": r["pct"], "upCount": r["up"], "downCount": r["down"], "leader": r["leader"].(obj)["name"], "share": r["red"], "count": r["moving"]}
 			if m := flows[code]; m != nil && m[2] == r["name"] {
 				v["mainNet"], v["mainPct"] = m[4], m[5]
 			}
@@ -515,7 +532,7 @@ func peerMinutes(f *frame, until string, codes []string) (obj, error) {
 				return nil, fmt.Errorf("同组分钟重复或越界")
 			}
 			if num(r[2]) > 0 {
-				grid[code][k] = obj{"time": k, "price": r[2], "pct": round(100*(num(r[2])/quotes[code]-1), 4)}
+				grid[code][k] = obj{"time": k, "price": r[2], "pct": pct(num(r[2]), quotes[code])}
 			}
 		}
 	}
@@ -530,7 +547,7 @@ func peerMinutes(f *frame, until string, codes []string) (obj, error) {
 				for _, r := range v["rows"].([]obj) {
 					k := str(r["time"])
 					if num(r["close"]) > 0 && slices.Contains(times, k) {
-						grid[c][k] = obj{"time": k, "price": r["close"], "pct": round(100*(num(r["close"])/quotes[c]-1), 4)}
+						grid[c][k] = obj{"time": k, "price": r["close"], "pct": pct(num(r["close"]), quotes[c])}
 					}
 				}
 			}
@@ -589,8 +606,7 @@ func memberDistribution(rows []obj) obj {
 	n := len(values)
 	var median any
 	if n > 0 {
-		slices.Sort(values)
-		median = (values[(n-1)/2] + values[n/2]) / 2
+		median = medianPct(values)
 	}
 	return obj{"bins": bins, "known": n, "missing": len(rows) - n, "up": bins[4] + bins[5] + bins[6], "down": bins[0] + bins[1] + bins[2], "flat": bins[3], "median": median}
 }

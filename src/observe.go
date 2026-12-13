@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	studies "guanlanweb/studies"
 	"maps"
 	"net/url"
 	"slices"
@@ -10,7 +11,7 @@ import (
 	"time"
 )
 
-// Yesterday's traded members form the denominator, including those that failed.
+// Feedback needs a daily return. Promotion needs a known outcome for yesterday’s member.
 // Keep the would-be top rung visible even on days when every leader falls.
 func deriveFeedback(s obj, p poolSet) {
 	current, haveUp := s["zt"].([]obj)
@@ -72,7 +73,8 @@ func deriveFeedback(s obj, p poolSet) {
 			}
 		}
 		level, listed := levels[code]
-		if !haveUp || target < 2 || listed && level < 1 || p.Estimated && !p.banded[code] || !listed && p.PoolError != "" {
+		if !haveUp || target < 2 || listed && level < 1 || p.Estimated && !p.decided[code] || !listed && p.PoolError != "" {
+			absent[target]++
 			continue
 		}
 		g.base++
@@ -83,7 +85,7 @@ func deriveFeedback(s obj, p poolSet) {
 			g.pass++
 			all.pass++
 		}
-		if !complete || r["pct"] == nil {
+		if !complete || r["pct"] == nil && !down[code] && levels[code] != target {
 			continue
 		}
 		key := "flat"
@@ -101,11 +103,11 @@ func deriveFeedback(s obj, p poolSet) {
 		r["outcome"] = key
 	}
 	if haveBase {
-		s["losses"] = losses
 		if complete {
 			s["outcomes"] = outcomes
 		}
 		if all.priced > 0 {
+			s["losses"] = losses
 			s["premium"] = round(all.sum/float64(all.priced), 2)
 			s["premiumBase"] = all.priced
 		}
@@ -212,9 +214,9 @@ func parseFrame(u *universe, t table, at string) (*frame, error) {
 		stamp := str(r[2])
 		f.start = min(f.start, stamp[11:])
 		f.end = max(f.end, stamp[11:])
-		q := quote{stamp: stamp[11:], Code: str(r[0]), Name: str(r[1]), Open: num(r[4]), High: num(r[5]), Low: num(r[6]), Close: num(r[7]), Vol: num(r[8]) / 100, Amount: num(r[9])}
+		q := quote{stamp: stamp[11:], Code: str(r[0]), Name: str(r[1]), Open: num(r[4]), High: num(r[5]), Low: num(r[6]), Close: num(r[7]), Vol: studies.Hands(num(r[8])), Shares: num(r[8]), Amount: num(r[9])}
 		q.basis(u, r[3], true)
-		q.VWAP, _ = CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
+		q.VWAP, _ = studies.CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
 		f.rows = append(f.rows, q)
 	}
 	if len(f.rows) == 0 {
@@ -228,13 +230,13 @@ func parseFrame(u *universe, t table, at string) (*frame, error) {
 // intraday streak can only use the previous published closing pool.
 func (f *frame) enrich(prior []poolRow, bounds table) {
 	f.banded = map[string]bool{}
-	limits := map[string][2]float64{}
+	f.limits = map[string][2]float64{}
 	for _, r := range bounds.Items {
-		if r[1] == f.date && num(r[3]) > num(r[4]) && num(r[4]) > 0 {
-			limits[str(r[0])] = [2]float64{num(r[3]), num(r[4])}
+		if up, down := limitPrices(r); r[1] == f.date && up > 0 {
+			f.limits[str(r[0])] = [2]float64{up, down}
 		}
 	}
-	p := poolSet{Rows: map[string][]poolRow{}, Estimated: true, banded: f.banded}
+	p := poolSet{Rows: map[string][]poolRow{}, Estimated: true, decided: f.banded}
 	prev := map[string]int{}
 	for _, r := range prior {
 		prev[full(r.C)] = r.Lbc
@@ -245,22 +247,23 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 		if !q.NoPct {
 			pct[q.Code] = q.Pct
 		}
-		b, ok := limits[q.Code]
-		if ok && (f.replay || !f.st[q.Code]) && q.Close >= b[1] && q.Close <= b[0] && q.High <= b[0] {
+		b := f.limits[q.Code]
+		known, touched, upper, lower := priceState(q.Close, q.High, b[0], b[1])
+		if known && (f.replay || !f.st[q.Code]) {
 			f.limitCoverage++
 			f.banded[q.Code] = true
 			switch {
-			case q.Close == b[0]:
+			case upper:
 				q.Pool = "zt"
 				if prior != nil {
 					q.Level = prev[q.Code] + 1
 				}
-			case q.Close == b[1]:
+			case lower:
 				q.Pool = "dt"
-				if q.High == b[0] {
+				if touched {
 					p.Rows["zb"] = append(p.Rows["zb"], poolRow{NoPct: q.NoPct, C: q.Code[:6], N: q.Name, Zdp: q.Pct})
 				}
-			case q.High == b[0]:
+			case touched:
 				q.Pool = "zb"
 			}
 			if q.Pool != "" {
@@ -293,7 +296,7 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 	f.stats["date"] = f.date
 	f.stats["source"] = "Tushare rt_k"
 	if f.depth != nil {
-		f.coverage.describe(f.stats, 1)
+		f.coverage.describe(f.stats)
 		if f.stats["sampleOnly"] == true {
 			f.sent["sampleOnly"] = true
 			f.sent["coverage"] = f.coverage
@@ -394,7 +397,6 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		}
 		prior, priorErr := limitList(prev)
 		u = u.withBands(t)
-		refs := u.refs
 		names := priorNames(prev)
 		f := &frame{date: day, total: a.Requested, replay: true, start: "09:30:00", end: until + ":00", at: iso(day) + " " + until + ":00"}
 		for _, x := range a.Last {
@@ -403,9 +405,6 @@ func replayFrame(day, prev, until string) (*frame, error) {
 			}
 			q := quote{Code: x.Code, Name: names[x.Code], Close: x.Close, High: x.High, Amount: x.Amount}
 			q.basis(u, nil, false)
-			if !q.FirstDay {
-				q.RefSource = ""
-			}
 			f.rows = append(f.rows, q)
 		}
 		f.enrich(prior["zt"], t)
@@ -423,8 +422,8 @@ func replayFrame(day, prev, until string) (*frame, error) {
 			if clockSec(f.end)-clockSec(k) == 900 {
 				f.base = &sample{k, num(a.Rows[n-2]["median"]), map[string]tick{}}
 				for _, b := range a.Previous {
-					if (b.Amount > 0 || b.MissingAmount) && b.Close > 0 && refs[b.Code] > 0 {
-						f.base.rows[b.Code] = tick{sec: clockSec(k), pct: round(100*(b.Close/refs[b.Code]-1), 4), amount: b.Amount}
+					if ref, _ := reference(nil, false, u.refs[b.Code]); (b.Amount > 0 || b.MissingAmount) && b.Close > 0 && ref > 0 {
+						f.base.rows[b.Code] = tick{sec: clockSec(k), pct: pct(b.Close, ref), amount: b.Amount}
 					}
 				}
 			}
@@ -443,7 +442,7 @@ func replayFrame(day, prev, until string) (*frame, error) {
 				close := num(rows[until]["close"])
 				if err == nil && ref > 0 && close > 0 {
 					x["close"] = close
-					x["pct"] = round((close/ref-1)*100, 4)
+					x["pct"] = pct(close, ref)
 					x["time"] = until
 				}
 			})
@@ -675,7 +674,7 @@ func closingQuotes(day string) (*dayData, error) {
 	if err != nil {
 		d = &dayData{Summary: obj{"sampleOnly": true, "error": err.Error()}, ByCode: map[string]int{}}
 	}
-	out := &dayData{Rows: slices.Clip(d.Rows), ByCode: maps.Clone(d.ByCode), Summary: d.Summary}
+	out := &dayData{Rows: slices.Clip(d.Rows), ByCode: maps.Clone(d.ByCode), Summary: d.Summary, Pools: d.Pools}
 	partial, _ := frameAt("")
 	complete, _ := latest()
 	for _, f := range []*frame{partial, complete} {

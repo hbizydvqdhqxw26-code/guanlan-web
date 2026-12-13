@@ -45,15 +45,14 @@ type Series struct {
 	customBound       sync.Map    // *CompiledCustomIndicator -> *customIndicatorCacheEntry
 	customLocals      [][]float64 // 仅用于一次自定义指标求值的私有视图
 	// 递推指标使用已加载的因果历史，显示窗口不会重置起点。
-	history         *Series
-	historyOffset   int
-	strictPrevClose bool
-	IsST            []bool
-	noPriceLimit    []bool
-	IsZT            []float64          // 逐日涨停事实：1=涨停，0=未涨停，NaN=未知（按当日未复权价与历史名称判定）
-	IsDT            []float64          // 逐日跌停事实：1=跌停，0=未跌停，NaN=未知
-	Scalars         map[string]float64 // 当日快照/四池标量（turnover, float_mv, main_net, board_count 等）
-	ScalarBounds    map[string]int     // 已确认完整窗口内缺席的有界标量下界（如 unlock_days=180, hot_rank=100）
+	history       *Series
+	historyOffset int
+	IsST          []bool
+	noPriceLimit  []bool
+	IsZT          []float64          // 逐日涨停事实：1=涨停，0=未涨停，NaN=未知（按当日未复权价与历史名称判定）
+	IsDT          []float64          // 逐日跌停事实：1=跌停，0=未跌停，NaN=未知
+	Scalars       map[string]float64 // 当日快照/四池标量（turnover, float_mv, main_net, board_count 等）
+	ScalarBounds  map[string]int     // 已确认完整窗口内缺席的有界标量下界（如 unlock_days=180, hot_rank=100）
 }
 
 // EvalOutcome 单只标的在目标交易日上的三态判定结果。
@@ -242,9 +241,8 @@ func (p *Program) EvalValues(s *Series) []float64 {
 
 func (s *Series) sliceBars(start, end int) *Series {
 	sub := &Series{
-		Code:            s.Code,
-		Name:            s.Name,
-		strictPrevClose: s.strictPrevClose,
+		Code: s.Code,
+		Name: s.Name,
 	}
 	if len(s.Dates) >= end {
 		sub.Dates = s.Dates[start:end]

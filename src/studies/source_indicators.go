@@ -55,18 +55,17 @@ func computeSourceIndicatorsWithoutSuspensions(s *Series, turnover []float64) ma
 		return selected
 	}
 	compact := &Series{
-		MarketGap:       marketGaps,
-		Open:            selectBars(s.Open),
-		High:            selectBars(s.High),
-		Low:             selectBars(s.Low),
-		Close:           selectBars(s.Close),
-		PrevClose:       selectBars(s.PrevClose),
-		Volume:          selectBars(s.Volume),
-		Amount:          selectBars(s.Amount),
-		rawOpen:         selectBars(s.rawOpen),
-		rawClose:        selectBars(s.rawClose),
-		rawPrevClose:    selectBars(s.rawPrevClose),
-		strictPrevClose: s.strictPrevClose,
+		MarketGap:    marketGaps,
+		Open:         selectBars(s.Open),
+		High:         selectBars(s.High),
+		Low:          selectBars(s.Low),
+		Close:        selectBars(s.Close),
+		PrevClose:    selectBars(s.PrevClose),
+		Volume:       selectBars(s.Volume),
+		Amount:       selectBars(s.Amount),
+		rawOpen:      selectBars(s.rawOpen),
+		rawClose:     selectBars(s.rawClose),
+		rawPrevClose: selectBars(s.rawPrevClose),
 	}
 	out := computeSourceIndicatorBars(compact, selectBars(turnover))
 	for name, values := range out {
@@ -106,8 +105,16 @@ func computeSourceIndicatorBarsWithAux(s *Series, turnover []float64, aux *sourc
 	close, volume, amount := s.Close, alignedValues(s.Volume, n), alignedValues(s.Amount, n)
 	high, low := alignedValues(s.High, n), alignedValues(s.Low, n)
 	yellow := sourceTopBottom(out, s, volume, aux)
-	sourceBoxZ(out, s, high, low, close, volume, aux)
-	sourcePerfectVolume(out, s, volume, amount, yellow)
+	prevVolume := sourceShift(s, volume)
+	ratio5 := sourceMean(s, prevVolume, 5)
+	for i, avg := range ratio5 {
+		ratio5[i] = VolumeRatio(volume[i], avg)
+	}
+	if aux != nil {
+		aux.volRatio5 = ratio5
+	}
+	sourceBoxZ(out, s, high, low, close, ratio5)
+	sourcePerfectVolume(out, s, volume, amount, prevVolume, ratio5, yellow)
 	sourceFish(out, s, high, low, volume, amount, turnover, aux)
 	return out
 }
@@ -256,16 +263,12 @@ func sourceTopBottom(out map[string][]float64, s *Series, volume []float64, aux 
 	return yellow
 }
 
-func sourceBoxZ(out map[string][]float64, s *Series, high, low, close, volume []float64, aux *sourceChartAux) {
+func sourceBoxZ(out map[string][]float64, s *Series, high, low, close, ratio5 []float64) {
 	upper := s.onTradingBars(sourceShift(s, high), func(x []float64) []float64 { return fnExtremum(x, 15, true) })
 	lower := s.onTradingBars(sourceShift(s, low), func(x []float64) []float64 { return fnExtremum(x, 15, false) })
-	prevMeanVolume := sourceMean(s, sourceShift(s, volume), 5)
 	ma3, ma5, ma7 := sourceMean(s, close, 3), sourceMean(s, close, 5), sourceMean(s, close, 7)
 	ma13, ma21 := sourceMean(s, close, 13), sourceMean(s, close, 21)
 	out["boxz_upper"], out["boxz_lower"] = upper, lower
-	if aux != nil {
-		aux.volRatio5 = nanSlice(len(close))
-	}
 	anchor := math.NaN()
 	for i, c := range close {
 		// Publish the prior anchor, including on the bar that breaks below it.
@@ -274,9 +277,6 @@ func sourceBoxZ(out map[string][]float64, s *Series, high, low, close, volume []
 		}
 		if finite(anchor) && (!finite(c) || c < anchor) {
 			anchor = math.NaN()
-		}
-		if aux != nil && finite(volume[i]) && prevMeanVolume[i] > 0 {
-			aux.volRatio5[i] = volume[i] / prevMeanVolume[i]
 		}
 		hi, lo := upper[i], lower[i]
 		spread := math.NaN()
@@ -292,8 +292,8 @@ func sourceBoxZ(out map[string][]float64, s *Series, high, low, close, volume []
 		flat := width <= 0.2
 		out["boxz_width_pct"][i] = sourceRound(width*1000, 1) / 10
 		out["boxz_flat"][i] = boolNum(flat)
-		if finite(c) && finite(volume[i]) && prevMeanVolume[i] > 0 {
-			breakout := flat && c > hi && volume[i]/prevMeanVolume[i] > 2
+		if finite(c) && finite(ratio5[i]) {
+			breakout := flat && c > hi && ratio5[i] > 2
 			out["boxz_breakout"][i] = boolNum(breakout)
 			if breakout {
 				anchor = hi
@@ -317,21 +317,17 @@ func sourcePreClose(s *Series, i int) float64 {
 	if len(pre) == 0 {
 		pre = s.PrevClose
 	}
-	if value := seriesValue(pre, i); finite(value) {
+	if value := seriesValue(pre, i); value > 0 && finite(value) {
 		return value
 	}
-	if s.strictPrevClose || i == 0 || finite(seriesValue(s.rawClose, i)) != finite(seriesValue(s.rawClose, i-1)) {
-		return math.NaN()
-	}
-	return sourceRawOrPrice(s.rawClose, s.Close, i-1)
+	return math.NaN()
 }
 
-func sourcePerfectVolume(out map[string][]float64, s *Series, volume, amount []float64, yellow []bool) {
+func sourcePerfectVolume(out map[string][]float64, s *Series, volume, amount, prevVolume, ratio5 []float64, yellow []bool) {
 	const amountWindow = 250
 	base, ma5 := sourceMean(s, amount, amountWindow), sourceMean(s, amount, 5)
 	amountRange := fnToprange(amount)
-	prevVolume := sourceShift(s, volume)
-	vol5, vol10 := sourceMean(s, prevVolume, 5), sourceMean(s, prevVolume, 10)
+	vol10 := sourceMean(s, prevVolume, 10)
 	prevAmount := sourceShift(s, amount)
 	weightedAmount := s.onTradingBars(amount, func(values []float64) []float64 {
 		out := nanSlice(len(values))
@@ -373,8 +369,8 @@ func sourcePerfectVolume(out map[string][]float64, s *Series, volume, amount []f
 			continue
 		}
 		ap := prevAmount[i]
-		if ap > 0 && finite(v) && vol5[i] > 0 {
-			king := a/ap >= 2 && v/vol5[i] > 3
+		if ap > 0 && finite(ratio5[i]) {
+			king := a/ap >= 2 && ratio5[i] > 3
 			if king {
 				for _, past := range amount[max(0, i-amountWindow+1):i] {
 					if finite(past) && past > a {
@@ -432,8 +428,9 @@ func sourceFish(out map[string][]float64, s *Series, high, low, volume, amount, 
 			finite(volume[i]) && volume[i] > 0 {
 			// Archived Amount is yuan and Volume is hands. Apply the same
 			// price factor as OHLC before calculating volume-weighted cost.
-			avgPrice := (amount[i] / (100 * volume[i])) * (c / raw)
-			if finite(avgPrice) {
+			price, ok := TradeAverage(amount[i], Shares(volume[i]))
+			avgPrice := price * (c / raw)
+			if ok && finite(avgPrice) {
 				costNum[i], costVol[i] = avgPrice*volume[i], volume[i]
 			}
 		}

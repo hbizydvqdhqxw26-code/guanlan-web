@@ -43,19 +43,13 @@ func stock(dates []string, day, code string, p url.Values) (obj, error) {
 	s := data.input
 	bars := make([]obj, len(data.bars))
 	for i, r := range data.bars {
-		b := obj{"date": strings.ReplaceAll(r.Date, "-", ""), "open": r.Open, "high": r.High, "low": r.Low, "close": r.Close, "vol": lineNumber(r.Volume), "amount": lineNumber(r.Amount), "turn": lineNumber(r.Turnover), "unfinished": i == len(data.bars)-1 && c.unfinished(r.Date)}
+		b := c.candleFields(r, s.PrevClose[i])
+		b["date"], b["unfinished"] = strings.ReplaceAll(r.Date, "-", ""), i == len(data.bars)-1 && c.unfinished(r.Date)
+		b["vol"], b["amount"], b["turn"] = lineNumber(r.Volume), lineNumber(r.Amount), lineNumber(r.Turnover)
 		if prev := s.PrevClose[i]; prev > 0 {
 			b["prev"] = prev
-			b["pct"] = round(100*(r.Close/prev-1), 3)
-			b["amp"] = round(100*(r.High-r.Low)/prev, 3)
-			b["openPct"] = round(100*(r.Open/prev-1), 3)
 		}
-		if i == 0 && period == "D" && b["prev"] != nil {
-			if cat, e := catalog(); e == nil && cat.Names[c.code].Listed == b["date"] {
-				b["referenceKind"], b["referencePrice"] = "listingDay", b["prev"]
-				delete(b, "prev")
-			}
-		}
+		c.describeCandle(b, i, r, s.PrevClose[i])
 		bars[i] = b
 	}
 	if err := deskLines(s, bars); err != nil {
@@ -182,9 +176,9 @@ func intraday(day, code, until string, live bool) (obj, error) {
 				amount += amt
 				volume += vol
 			}
-			x := obj{"time": stamp[11:16], "tradeTime": cmp.Or(rawTimes[stamp], stamp), "close": lineNumber(positiveField(bar[5])), "vol": lineNumber(vol / 100)}
-			if volume > 0 && finite(amount) && amount > 0 {
-				x["avg"] = round(amount/volume, 3)
+			x := obj{"time": stamp[11:16], "tradeTime": cmp.Or(rawTimes[stamp], stamp), "close": lineNumber(positiveField(bar[5])), "vol": lineNumber(studies.Hands(vol))}
+			if avg, ok := studies.TradeAverage(amount, volume); ok {
+				x["avg"] = round(avg, 3)
 			}
 			rows = append(rows, x)
 		}

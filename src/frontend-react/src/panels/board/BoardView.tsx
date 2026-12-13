@@ -114,7 +114,7 @@ export function BoardView({ panel }: PanelProps) {
                         {d.rows.map((r) => (
                           <tr key={r.code}>
                             <td data-align="left">{r.name}</td>
-                            <td>{fmtPct(r.quote?.changePct ?? null)}</td>
+                            <td>{fmtPct(r.quote?.indexChangePct ?? null)}</td>
                             <td>{fmtMoney(r.quote?.amount ?? null)}</td>
                             <td>{r.time}</td>
                           </tr>

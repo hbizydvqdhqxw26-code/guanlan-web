@@ -407,9 +407,10 @@ func TestSourceBoxZFrozenUpperFollowsConfirmedBreakouts(t *testing.T) {
 
 func TestSourceVolumeDownMultiplesKeepYinRiskFlags(t *testing.T) {
 	s := &Series{
-		Open:   []float64{10, 10, 9, 8},
-		Close:  []float64{10, 9, 8, 8.5},
-		Volume: []float64{100, 500, 1000, 5000},
+		Open:      []float64{10, 10, 9, 8},
+		Close:     []float64{10, 9, 8, 8.5},
+		Volume:    []float64{100, 500, 1000, 5000},
+		PrevClose: []float64{math.NaN(), 10, 9, 8},
 	}
 	out := computeSourceIndicators(s)
 	for name, want := range map[string][]float64{
@@ -421,6 +422,11 @@ func TestSourceVolumeDownMultiplesKeepYinRiskFlags(t *testing.T) {
 		if got := out[name][1:]; !slices.Equal(got, want) {
 			t.Errorf("%s = %v, want %v", name, got, want)
 		}
+	}
+	s.PrevClose[1] = math.NaN()
+	missing := computeSourceIndicators(s)
+	if !math.IsNaN(missing["pvol_v5_dn"][1]) || missing["pvol_vol_ratio1"][1] != 5 || missing["pvol_v2_dn"][2] != 1 {
+		t.Fatal("missing reference must affect only price comparisons on that bar")
 	}
 	sourceVolumeCodes(out, 1, 500, 100, 10, 9, 10, true)
 	if out["pvol_v5_dn"][1] != 1 || out["pvol_vol_yin"][1] != 0 || out["pvol_vol_yin_y"][1] != 1 {

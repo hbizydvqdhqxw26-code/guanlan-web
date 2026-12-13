@@ -26,6 +26,15 @@ func postTTL(day string, normal time.Duration) time.Duration {
 	}
 	return normal
 }
+func listingDay(day, listed string) bool {
+	return listed != "" && listed == day
+}
+
+func firstSession(code, day string) bool {
+	cat, err := catalog()
+	return err == nil && listingDay(day, cat.Names[code].Listed)
+}
+
 func identities(day string) (*universe, error) {
 	return memo("identities:"+day, 5*time.Minute, func() (*universe, error) {
 		cat, err := catalog()
@@ -40,7 +49,7 @@ func identities(day string) (*universe, error) {
 			}
 			if listed <= day && (delisted == "" || day < delisted) {
 				u.listed[code] = true
-				if listed == day {
+				if listingDay(day, listed) {
 					u.first[code] = true
 				}
 			}
@@ -115,9 +124,7 @@ func (u universe) withBands(bands table) *universe {
 	needMapping := false
 	for _, row := range bands.Items {
 		code := str(row[0])
-		if numberPresent(row[2]) && num(row[2]) > 0 {
-			u.refs[code] = num(row[2])
-		}
+		u.refs[code] = num(row[2])
 		if strings.HasSuffix(code, ".BJ") {
 			bjCodes[code] = true
 			if !u.listed[code] && !strings.HasPrefix(code, "92") {
@@ -319,7 +326,11 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			continue
 		}
 		if numberPresent(r[9]) && num(r[9]) > 0 && r[8] != 0.0 {
-			v.amount += num(r[9])
+			if rt {
+				v.amount += num(r[9])
+			} else {
+				v.amount += dailyYuan(num(r[9]))
+			}
 			v.amountCount++
 		}
 		if !validPrice(o, h, l, close) || r[8] == 0.0 {
@@ -339,13 +350,8 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 		}
 		v.Valid++
 		v.Traded++
-		basis, _ := u.reference(c, ref, rt)
+		basis, _ := reference(ref, rt, u.refs[c])
 		if basis > 0 {
-			if !rt && r[7] != nil && (!numberPresent(r[7]) || math.Abs((num(close)/basis-1)*100-num(r[7])) > 0.000051) {
-				v.Invalid++
-				issue(c)
-				continue
-			}
 			v.Comparable++
 			if u.first[c] {
 				v.FirstDay++
@@ -386,24 +392,29 @@ func (f *frame) executed(c string) bool {
 	}
 	return slices.ContainsFunc(f.rows, func(q quote) bool { return q.Code == c })
 }
-func (u *universe) reference(c string, raw any, rt bool) (float64, string) {
+
+// A market row owns its published reference. Only stk_limit supplies a
+// missing one; neither the preceding close nor stk_premarket is a substitute.
+func reference(raw any, rt bool, band float64) (float64, string) {
 	if numberPresent(raw) && num(raw) > 0 {
 		if rt {
 			return num(raw), "rt_k.pre_close"
 		}
 		return num(raw), "daily.pre_close"
 	}
-	if u.refs[c] > 0 {
-		return u.refs[c], "stk_limit.pre_close"
+	if band > 0 && finite(band) {
+		return band, "stk_limit.pre_close"
 	}
 	return 0, ""
 }
 
-func (v coverage) describe(summary obj, scale float64) {
+func dailyYuan(thousands float64) float64 { return thousands * 1000 }
+
+func (v coverage) describe(summary obj) {
 	summary["coverage"] = v
 	summary["sampleOnly"] = v.err() != nil
 	if v.amountCount > 0 {
-		summary["amount"], summary["amountCount"] = math.Round(v.amount*scale), v.amountCount
+		summary["amount"], summary["amountCount"] = math.Round(v.amount), v.amountCount
 	}
 }
 

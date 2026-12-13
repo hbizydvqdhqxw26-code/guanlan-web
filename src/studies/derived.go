@@ -2,6 +2,29 @@ package screener
 
 import "math"
 
+// Pct is a price change against the supplied trading reference, before display rounding.
+func Pct(close, ref float64) float64 {
+	if !(close > 0 && ref > 0) || !finite(close) || !finite(ref) {
+		return math.NaN()
+	}
+	return (close/ref - 1) * 100
+}
+
+func Amplitude(high, low, ref float64) float64 {
+	if !(ref > 0 && high >= low && low > 0) || !finite(ref) || !finite(high) {
+		return math.NaN()
+	}
+	return (high - low) / ref * 100
+}
+
+// The caller selects the window (prior sessions or an inclusive rolling mean).
+func VolumeRatio(volume, mean float64) float64 {
+	if !finite(volume) || !finite(mean) || mean <= 0 {
+		return math.NaN()
+	}
+	return volume / mean
+}
+
 // DerivedMetrics contains point-in-time daily metrics. Nil means unavailable,
 // including insufficient history, gaps, or an invalid denominator.
 type DerivedMetrics struct {
@@ -84,9 +107,7 @@ func computeDailyMetrics(s *Series, idx int) DerivedMetrics {
 	}
 	c, pc := s.Close[idx], seriesValue(s.PrevClose, idx)
 	h, l := seriesValue(s.High, idx), seriesValue(s.Low, idx)
-	if finite(h) && finite(l) && h >= l && finite(pc) && pc > 0 {
-		d.Amplitude = metricValue((h - l) / pc * 100)
-	}
+	d.Amplitude = metricValue(Amplitude(h, l, pc))
 	for _, period := range []struct {
 		n   int
 		out **float64
@@ -116,7 +137,7 @@ func computeDailyMetrics(s *Series, idx int) DerivedMetrics {
 	}{{5, &d.VolRatio5D}, {20, &d.VolRatio20D}} {
 		mean, low, _, ok := metricWindow(s.Volume, idx, period.n)
 		if ok && mean > 0 && low >= 0 {
-			*period.out = metricValue(s.Volume[idx] / mean)
+			*period.out = metricValue(VolumeRatio(s.Volume[idx], mean))
 		}
 	}
 	if finite(c) && c > 0 && finite(pc) && pc > 0 {

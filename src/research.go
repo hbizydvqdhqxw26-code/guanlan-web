@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	studies "guanlanweb/studies"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,10 +22,15 @@ func recent(day string) (map[string]window, error) {
 			return nil, fmt.Errorf("五日窗口不足")
 		}
 		var data [6]table
+		var refs [6]map[string]float64
 		var failures [6]error
 		var jobs []func()
 		for j, d := range dates[i : i+6] {
-			jobs = append(jobs, func() { data[j], failures[j] = dailyData(d) })
+			jobs = append(jobs, func() {
+				u := dailyUniverse(d)
+				refs[j] = u.refs
+				data[j], _, failures[j] = u.observeDaily()
+			})
 		}
 		parallel(jobs...)
 		// A missing day affects only windows that actually include that day.
@@ -33,13 +39,13 @@ func recent(day string) (map[string]window, error) {
 				data[j] = table{}
 			}
 		}
-		res := rollingFive(data, dates[i:i+6])
+		res := rollingFive(data, dates[i:i+6], refs)
 		builds.Add(1)
 		return res, nil
 	})
 }
 
-func rollingFive(data [6]table, dates []string) map[string]window {
+func rollingFive(data [6]table, dates []string, refs [6]map[string]float64) map[string]window {
 	type item struct {
 		prices, volumes   int
 		current, vol, ret float64
@@ -63,8 +69,8 @@ func rollingFive(data [6]table, dates []string) map[string]window {
 				}
 				x.volumes++
 			}
-			if j < 5 && num(r[5]) > 0 && num(r[6]) > 0 {
-				x.ret *= num(r[5]) / num(r[6])
+			if ref, _ := reference(r[6], false, refs[j][code]); j < 5 && num(r[5]) > 0 && ref > 0 {
+				x.ret *= num(r[5]) / ref
 				x.prices++
 			}
 			m[code] = x
@@ -78,7 +84,7 @@ func rollingFive(data [6]table, dates []string) map[string]window {
 			w.Return = &v
 		}
 		if x.volumes == 6 && x.vol > 0 {
-			v := round(x.current*5/x.vol, 4)
+			v := round(studies.VolumeRatio(x.current, x.vol/5), 4)
 			w.Vol = &v
 		}
 		if w.Vol != nil || w.Return != nil {

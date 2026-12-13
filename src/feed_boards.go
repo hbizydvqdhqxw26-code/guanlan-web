@@ -132,6 +132,12 @@ func groupSample(s *sample, set map[string]bool) obj {
 			amounts++
 		}
 		big = max(big, x.amount)
+		if x.limitKnown {
+			known++
+			if x.up {
+				zt++
+			}
+		}
 		if x.noPct {
 			continue
 		}
@@ -140,12 +146,6 @@ func groupSample(s *sample, set map[string]bool) obj {
 			up++
 		} else if x.pct < 0 {
 			down++
-		}
-		if x.limitKnown {
-			known++
-			if x.up {
-				zt++
-			}
 		}
 	}
 	n := len(change)
@@ -159,31 +159,24 @@ func groupSample(s *sample, set map[string]bool) obj {
 			r["top1Share"] = round(big*100/amt, 2)
 		}
 	}
-	if n == 0 {
-		return r
-	}
-	slices.Sort(change)
-	pct := (change[(n-1)/2] + change[n/2]) / 2
-	r["changePct"], r["share"] = round(pct, 4), round(100*float64(up)/float64(n), 2)
-	r["relative"] = round(pct-s.median, 3)
 	if known > 0 {
 		r["ztCount"] = zt
 	}
+	if n == 0 {
+		return r
+	}
+	pct := medianPct(change)
+	r["memberMedianPct"], r["share"] = round(pct, 4), round(100*float64(up)/float64(n), 2)
+	r["relative"] = round(pct-s.median, 3)
 	return r
 }
 func rankRows(rows []obj) {
 	slices.SortFunc(rows, func(a, b obj) int {
 		x, y := a["quote"].(obj), b["quote"].(obj)
-		if x["changePct"] == nil && y["changePct"] != nil {
-			return 1
-		}
-		if x["changePct"] != nil && y["changePct"] == nil {
-			return -1
-		}
-		return cmp.Or(cmp.Compare(num(y["changePct"]), num(x["changePct"])), cmp.Compare(str(a["code"]), str(b["code"])))
+		return cmp.Or(compareBoardPct(x["memberMedianPct"], y["memberMedianPct"]), cmp.Compare(str(a["code"]), str(b["code"])))
 	})
 	for i, r := range rows {
-		if q := r["quote"].(obj); q["changePct"] != nil {
+		if q := r["quote"].(obj); q["memberMedianPct"] != nil {
 			q["rank"] = i + 1
 		}
 	}
@@ -221,8 +214,8 @@ func aggregateBoards(f *frame, anchor, group string) ([]obj, error) {
 		old := groupSample(f.base, set)
 		before = append(before, obj{"code": row["code"], "quote": old, "current": q})
 		priceOK, amountOK := f.sameWindow(set)
-		if priceOK && q["changePct"] != nil && old["changePct"] != nil {
-			q["deltaPct"] = round(num(q["changePct"])-num(old["changePct"]), 3)
+		if priceOK && q["memberMedianPct"] != nil && old["memberMedianPct"] != nil {
+			q["deltaPct"] = round(num(q["memberMedianPct"])-num(old["memberMedianPct"]), 3)
 			q["deltaRelative"] = round(num(q["relative"])-num(old["relative"]), 3)
 		}
 		if amountOK && q["amount"] != nil && old["amount"] != nil {
@@ -233,7 +226,7 @@ func aggregateBoards(f *frame, anchor, group string) ([]obj, error) {
 	// A rank delta also depends on the peers used in both rankings.
 	for _, row := range before {
 		q, old := row["current"].(obj), row["quote"].(obj)
-		if q["deltaPct"] == nil && (q["changePct"] != nil || old["changePct"] != nil) {
+		if q["deltaPct"] == nil && (q["memberMedianPct"] != nil || old["memberMedianPct"] != nil) {
 			return rows, nil
 		}
 	}

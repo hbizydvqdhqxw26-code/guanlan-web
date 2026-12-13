@@ -20,7 +20,7 @@ type poolSet struct {
 	Rows                               map[string][]poolRow
 	Reasons, Names                     map[string]string
 	ReasonError, PoolError, PriorError string
-	banded                             map[string]bool
+	decided                            map[string]bool
 	Missing                            []string
 	Prior                              []poolRow
 	Estimated                          bool
@@ -52,12 +52,15 @@ func limitList(day string) (map[string][]poolRow, error) {
 				skipped++
 				continue
 			}
-			x := poolRow{NoPct: !numberPresent(r[3]), C: code[:6], N: str(r[2]), Zdp: num(r[3]), Hs: num(r[4]), Fund: num(r[5]), Fbt: int(number(fmt.Sprint(r[6]))), Lbt: int(number(fmt.Sprint(r[7]))), Zbc: int(num(r[8]))}
+			x := poolRow{NoPct: true, C: code[:6], N: str(r[2]), Hs: num(r[4]), Fund: num(r[5]), Fbt: int(number(fmt.Sprint(r[6]))), Lbt: int(number(fmt.Sprint(r[7]))), Zbc: int(num(r[8]))}
 			x.HasOpens, x.HasFund, x.HasTurn = r[8] != nil, r[5] != nil, r[4] != nil
 			if k == "zt" {
 				x.Lbc = int(num(r[9]))
 			}
 			rows[k] = append(rows[k], x)
+		}
+		if len(v.Items) == skipped {
+			return nil, fmt.Errorf("%s 暂无可用正式池记录", day)
 		}
 		if skipped > 0 {
 			return rows, fmt.Errorf("正式池跳过 %d 条异常记录", skipped)
@@ -65,16 +68,13 @@ func limitList(day string) (map[string][]poolRow, error) {
 		return rows, nil
 	})
 }
-func dailyData(day string) (table, error) {
-	t, _, e := observedDaily(day)
-	return t, e
-}
 func pools(day string) poolSet {
 	v, _ := memo("pools"+day, postTTL(day, 20*time.Minute), func() (poolSet, error) {
 		p := poolSet{Rows: map[string][]poolRow{}, Names: map[string]string{}, Reasons: map[string]string{}}
 		days, _ := calendar()
 		var current, previous map[string][]poolRow
 		var raw, reasons table
+		var u *universe
 		var err error
 		parallel(func() {
 			var poolErr error
@@ -91,7 +91,7 @@ func pools(day string) poolSet {
 					p.PriorError = priorErr.Error()
 				}
 			}
-		}, func() { raw, _ = dailyData(day) }, func() {
+		}, func() { u = dailyUniverse(day); raw, _, _ = u.observeDaily() }, func() {
 			reasons, err = ts("limit_list_ths", params{"trade_date": day, "limit_type": "涨停池"}, "trade_date,ts_code,lu_desc", ttl(day))
 		})
 		if err != nil {
@@ -112,18 +112,24 @@ func pools(day string) poolSet {
 				}
 			}
 		}
-		if prev, ok := previous["zt"]; ok && len(raw.Items) > 0 {
-			pct := map[string]float64{}
-			u := dailyUniverse(day)
+		if len(raw.Items) > 0 {
+			changes := map[string]float64{}
+			p.decided = map[string]bool{}
 			for _, r := range raw.Items {
 				code := str(r[0])
-				if numberPresent(r[7]) {
-					pct[code] = num(r[7])
-				} else if ref, _ := u.reference(code, r[6], false); ref > 0 {
-					pct[code] = round((num(r[5])/ref-1)*100, 4)
+				if ref, _ := reference(r[6], false, u.refs[code]); ref > 0 {
+					changes[code] = pct(num(r[5]), ref)
+				} else {
+					p.decided[code] = true
 				}
 			}
-			attachPrior(&p, prev, pct)
+			for _, list := range p.Rows {
+				for i, r := range list {
+					change, ok := changes[full(r.C)]
+					list[i].Zdp, list[i].NoPct = change, !ok
+				}
+			}
+			attachPrior(&p, previous["zt"], changes)
 		}
 		markMissing(&p)
 		return p, nil
@@ -137,7 +143,7 @@ func attachPrior(p *poolSet, prev []poolRow, pct map[string]float64) {
 	p.Prior = prev
 	p.Rows["yzt"] = []poolRow{}
 	for _, r := range prev {
-		if change, ok := pct[full(r.C)]; ok || p.banded[full(r.C)] {
+		if change, ok := pct[full(r.C)]; ok || p.decided[full(r.C)] {
 			p.Rows["yzt"] = append(p.Rows["yzt"], poolRow{NoPct: !ok, C: r.C, N: r.N, Ylbc: r.Lbc, Zdp: change, Fbt: r.Fbt})
 		}
 	}
@@ -184,10 +190,7 @@ func poolSummary(day string, p poolSet) obj {
 				}
 				groups[level] = append(groups[level], r.N)
 			}
-			row := obj{"code": full(r.C), "name": r.N, "pct": round(r.Zdp, 2), "level": level}
-			if k == "yzt" {
-				row["pct"] = r.Zdp
-			}
+			row := obj{"code": full(r.C), "name": r.N, "pct": r.Zdp, "level": level}
 			if r.NoPct {
 				delete(row, "pct")
 			}

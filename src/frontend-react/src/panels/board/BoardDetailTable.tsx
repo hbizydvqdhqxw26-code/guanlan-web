@@ -18,7 +18,7 @@ export type BoardDetailRow = Pick<RelationInput, 'code' | 'name'> & Partial<Omit
 
 const RANK_COLUMNS = [
   {key: 'name', label: '板块', main: true, left: true},
-  {key: 'change', label: '涨幅', width: 70, keep: 1},
+  {key: 'change', label: '指数涨幅', width: 76, keep: 1},
   {key: 'count', label: '家数', width: 56, keep: 2},
   {key: 'main_net', label: '主力净额', width: 84, keep: 3},
   {key: 'ud', label: '涨/跌', width: 76, keep: 4},
@@ -80,12 +80,12 @@ function sampleCell(key:string, q: BoardDetailRow['quote']) {
     case 'relative':case 'deltaRelative':case 'deltaPct':case 'rankChange':
       return <span className={dirClass(q[key]??null)}>{fmtSigned(q[key]??null,key==='rankChange'?0:2)}</span>
     case 'amount':case 'deltaAmount':return fmtMoney(q[key]??null)
-    default:return fmtPct(q.changePct)
+    default:return fmtPct(q.memberMedianPct ?? null)
   }
 }
 
-function cellTone(key: string, q: BoardDetailRow['quote']): string {
-  if (key === 'change') return dirClass(q?.changePct ?? null)
+function cellTone(key: string, q: BoardDetailRow['quote'], aggregate?: boolean): string {
+  if (key === 'change') return dirClass((aggregate ? q?.memberMedianPct : q?.indexChangePct) ?? null)
   if (key === 'main_net') return dirClass(q?.mainNet ?? null)
   if (key === 'main_pct') return dirClass(q?.mainPct ?? null)
   return ''
@@ -93,7 +93,7 @@ function cellTone(key: string, q: BoardDetailRow['quote']): string {
 
 function cellValue(key: string, row: BoardDetailRow): ReactNode {
   const q = row.quote
-  if (key === 'change') return fmtPct(q?.changePct ?? null)
+  if (key === 'change') return fmtPct(q?.indexChangePct ?? null)
   if (key === 'main_net') return fmtMoney(q?.mainNet ?? null)
   if (key === 'main_pct') return fmtPct(q?.mainPct ?? null)
   if (key === 'count') return <span className={row.stockCount == null ? 'text-faint' : 'text-muted'}>{stockCountText(row.stockCount)}</span>
@@ -121,7 +121,7 @@ export function BoardDetailTable({
   const visible = plan.visibleAt(tableW)
   const columns = (aggregate ? SAMPLE_COLUMNS : mode === 'rank' ? RANK_COLUMNS : FUND_COLUMNS).filter(column => visible.has(column.key))
   const countInline = hierarchy && !visible.has('count')
-  const sortTitle = mode === 'fund' ? '切换流入/流出' : '切换涨幅升降序'
+  const sortTitle = mode === 'fund' ? '切换流入/流出' : aggregate ? '切换中位数升降序' : '切换指数涨幅升降序'
   const table = (
     <table className="tbl" aria-label="板块明细">
       <thead className="sticky top-0 z-(--z-sticky) bg-panel">
@@ -135,7 +135,7 @@ export function BoardDetailTable({
                 key={column.key}
                 data-align={left ? 'left' : undefined}
                 aria-sort={sortable ? (sort.ascending ? 'ascending' : 'descending') : undefined}
-                title={sortable ? (mode === 'fund' ? (sort.ascending ? '当前：净流出榜（流出最多在前），点击切流入榜' : '当前：净流入榜（流入最多在前），点击切流出榜') : '点击切换涨幅升降序') : undefined}
+                title={sortable ? (mode === 'fund' ? (sort.ascending ? '当前：净流出榜（流出最多在前），点击切流入榜' : '当前：净流入榜（流入最多在前），点击切流出榜') : sortTitle) : undefined}
                 style={fixedStyle(plan, column.key)}
                 className={cn(column.key === 'name' && 'min-w-0', left && 'text-left')}
               >
@@ -188,7 +188,7 @@ export function BoardDetailTable({
                 key={column.key}
                 data-align={'left' in column && column.left ? 'left' : undefined}
                 style={fixedStyle(plan, column.key)}
-                className={cn(column.key === 'leader' ? 'truncate text-left' : 'num', column.key === 'ud' && 'text-[11px]', cellTone(column.key, row.quote))}
+                className={cn(column.key === 'leader' ? 'truncate text-left' : 'num', column.key === 'ud' && 'text-[11px]', cellTone(column.key, row.quote, aggregate))}
               >
                 {aggregate ? sampleCell(column.key,row.quote) : cellValue(column.key,row)}
               </td>

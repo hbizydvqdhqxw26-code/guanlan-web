@@ -7,6 +7,16 @@ import (
 	"time"
 )
 
+func compareBoardPct(a, b any) int {
+	if a == nil && b != nil {
+		return 1
+	}
+	if a != nil && b == nil {
+		return -1
+	}
+	return cmp.Compare(num(b), num(a))
+}
+
 // A board's published return and rise/fall counts belong to that date.
 // Stock-level medians and turnover are computed only after loading its actual membership.
 func boardList(day, group string) (obj, error) {
@@ -40,7 +50,7 @@ func boardList(day, group string) (obj, error) {
 			return nil, fmt.Errorf("%s 缺少%s", day, category)
 		}
 		slices.SortFunc(rows, func(a, b obj) int {
-			return cmp.Or(cmp.Compare(num(b["pct"]), num(a["pct"])), cmp.Compare(str(a["code"]), str(b["code"])))
+			return cmp.Or(compareBoardPct(a["pct"], b["pct"]), cmp.Compare(str(a["code"]), str(b["code"])))
 		})
 		return obj{"date": day, "rows": rows, "source": "Tushare dc_index · " + category}, nil
 	})

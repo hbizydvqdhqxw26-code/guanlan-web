@@ -1,22 +1,15 @@
 package main
 
-import "math"
+import (
+	studies "guanlanweb/studies"
+	"math"
+)
 
 // Pure routines from guanlan-data a436361b. See README for sources.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
-// CalcDailyVWAP computes the unrounded daily transaction price from yuan and lots of 100 shares.
-func CalcDailyVWAP(amountYuan, volumeHands, low, high float64) (float64, bool) {
-	if !finite(amountYuan) || !finite(volumeHands) || !finite(low) || !finite(high) ||
-		amountYuan <= 0 || volumeHands <= 0 || low <= 0 || high < low {
-		return 0, false
-	}
-	price := amountYuan / (volumeHands * 100)
-	if !finite(price) || price <= 0 || price < low*0.98 || price > high*1.02 {
-		return 0, false
-	}
-	return price, true
-}
+// Daily market snapshots and time series report percentage points to four decimals.
+func pct(close, ref float64) float64 { return round(studies.Pct(close, ref), 4) }
 
 // BreadthBin 一个涨跌档位。Direction 供前端上色：up / flat / down。
 type BreadthBin struct {

@@ -12,13 +12,13 @@ func TestBounds(t *testing.T) {
 			t.Errorf("%v => %d", x, got)
 		}
 	}
-	if _, ok := CalcDailyVWAP(1, 0, 9, 11); ok {
+	if _, ok := studies.CalcDailyVWAP(1, 0, 9, 11); ok {
 		t.Fatal("no volume")
 	}
-	if price, ok := CalcDailyVWAP(11233335270.52, 551603.11, 197.8, 207.48); !ok || round(price, 3) != 203.649 {
+	if price, ok := studies.CalcDailyVWAP(11233335270.52, 551603.11, 197.8, 207.48); !ok || round(price, 3) != 203.649 {
 		t.Fatal("amount/volume units", price)
 	}
-	if _, ok := CalcDailyVWAP(11233335.27, 551603.11, 197.8, 207.48); ok {
+	if _, ok := studies.CalcDailyVWAP(11233335.27, 551603.11, 197.8, 207.48); ok {
 		t.Fatal("thousands used as yuan")
 	}
 	ma, err := studies.EvalExpr("ma(close,5)", &studies.Series{Close: []float64{198.8, 206.34}})

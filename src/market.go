@@ -3,26 +3,26 @@ package main
 import (
 	"cmp"
 	"fmt"
+	studies "guanlanweb/studies"
 	"maps"
 	"math"
 	"net/url"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
 type quote struct {
-	stamp                                                string
-	RefSource                                            string
-	FirstDay, NoPct                                      bool
-	Ret5, Vol5                                           *float64
-	Code, Name, Industry, Venue, Spell, Reason, Pool     string
-	Open, High, Low, Close, Prev, Pct, Vol, Amount, VWAP float64
-	Level, Bin                                           int
-	Yesterday                                            bool
-	Turn, Ratio, Cap, TotalCap, PE, PB                   *float64
+	stamp                                                        string
+	RefSource                                                    string
+	FirstDay, NoPct                                              bool
+	Ret5, Vol5                                                   *float64
+	Code, Name, Industry, Venue, Spell, Reason, Pool             string
+	Open, High, Low, Close, Prev, Pct, Vol, Shares, Amount, VWAP float64
+	Level, Bin                                                   int
+	Yesterday                                                    bool
+	Turn, Ratio, Cap, TotalCap, PE, PB                           *float64
 }
 type dayData struct {
 	Rows    []quote
@@ -36,11 +36,11 @@ type dayData struct {
 // OHLC and traded volume do not require a previous price. A listing-day
 // comparison uses a published trading reference, never a fictitious last close.
 func (q *quote) basis(u *universe, raw any, rt bool) {
-	q.Prev, q.RefSource = u.reference(q.Code, raw, rt)
+	q.Prev, q.RefSource = reference(raw, rt, u.refs[q.Code])
 	q.FirstDay = u.first[q.Code]
-	q.NoPct = q.Prev <= 0
+	q.NoPct = q.Prev <= 0 || !(q.Close > 0)
 	if !q.NoPct {
-		q.Pct = round((q.Close/q.Prev-1)*100, 4)
+		q.Pct = pct(q.Close, q.Prev)
 	}
 }
 func (q quote) describeReference(r obj) {
@@ -68,10 +68,7 @@ func (q quote) describeReference(r obj) {
 	}
 	r["referenceSource"] = q.RefSource
 	if q.FirstDay {
-		delete(r, "prev")
-		delete(r, "preClose")
-		r["referenceKind"] = "listingDay"
-		r["referencePrice"] = q.Prev
+		markListing(r, q.Prev)
 	} else if q.RefSource == "stk_limit.pre_close" {
 		delete(r, "prev")
 		delete(r, "preClose")
@@ -79,6 +76,12 @@ func (q quote) describeReference(r obj) {
 		r["referencePrice"] = q.Prev
 	}
 }
+func markListing(r obj, price float64) {
+	delete(r, "prev")
+	delete(r, "preClose")
+	r["referenceKind"], r["referencePrice"] = "listingDay", price
+}
+
 func (q quote) describeClose(day string, r obj) {
 	if q.stamp != "" {
 		r["priceSource"], r["tradeTime"] = "rt_k", iso(day)+" "+q.stamp
@@ -91,14 +94,14 @@ func (q quote) view() obj {
 	v := obj{"ret5": q.Ret5, "vol5": q.Vol5, "code": q.Code, "name": q.Name, "industry": q.Industry, "market": q.Venue, "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "pct": q.Pct, "prev": q.Prev, "amount": q.Amount, "vol": q.Vol, "level": q.Level, "pool": q.Pool, "turn": q.Turn, "cap": q.Cap, "float_mv": q.Cap, "total_mv": q.TotalCap, "ratio": q.Ratio, "pe": q.PE, "pb": q.PB, "reason": q.Reason, "yesterday": q.Yesterday}
 	q.describeReference(v)
 	if q.Vol > 0 {
-		v["volumeShares"] = math.Round(q.Vol * 100)
+		v["volumeShares"] = q.Shares
 	}
 	if q.VWAP > 0 {
 		v["vwap"] = round(q.VWAP, 4)
 		v["above"] = q.Close > q.VWAP
 	}
-	if q.Prev > 0 && q.High > 0 && q.Low > 0 {
-		v["amplitude"] = round((q.High-q.Low)*100/q.Prev, 2)
+	if a := studies.Amplitude(q.High, q.Low, q.Prev); finite(a) {
+		v["amplitude"] = round(a, 2)
 	}
 	return v
 }
@@ -110,6 +113,12 @@ func opt(v any, scale float64) *float64 {
 	n *= scale
 	return &n
 }
+func medianPct(values []float64) float64 {
+	slices.Sort(values)
+	n := len(values)
+	return (values[(n-1)/2] + values[n/2]) / 2
+}
+
 func summarize(rows []quote) obj {
 	var up, down, above, valid, amountCount int
 	var amount, mean float64
@@ -145,8 +154,7 @@ func summarize(rows []quote) obj {
 		delete(v, "amount")
 	}
 	if n > 0 {
-		sort.Float64s(change)
-		v["median"] = round((change[(n-1)/2]+change[n/2])/2, 2)
+		v["median"] = round(medianPct(change), 2)
 		v["mean"] = round(mean/float64(n), 2)
 		v["red"] = round(100*float64(up)/float64(n), 2)
 	}
@@ -240,16 +248,7 @@ func tags(reason string) []string {
 func dailyQuote(r []any, u *universe, s security, fallbackName string) quote {
 	c := str(r[0])
 	if s.Market == "" {
-		switch {
-		case strings.HasSuffix(c, ".BJ"):
-			s.Market = "北交所"
-		case strings.HasPrefix(c, "30"):
-			s.Market = "创业板"
-		case strings.HasPrefix(c, "68"):
-			s.Market = "科创板"
-		default:
-			s.Market = "主板"
-		}
+		s.Market = boardFor(c)
 	}
 	if s.Name == "" {
 		s.Name = fallbackName
@@ -257,12 +256,10 @@ func dailyQuote(r []any, u *universe, s security, fallbackName string) quote {
 	if s.Industry == "" {
 		s.Industry = "未分类"
 	}
-	q := quote{Code: c, Name: s.Name, Industry: s.Industry, Venue: s.Market, Spell: s.Spell, Open: num(r[2]), High: num(r[3]), Low: num(r[4]), Close: num(r[5]), Vol: num(r[8]), Amount: num(r[9]) * 1000}
+	q := quote{Code: c, Name: s.Name, Industry: s.Industry, Venue: s.Market, Spell: s.Spell, Open: num(r[2]), High: num(r[3]), Low: num(r[4]), Close: num(r[5]), Vol: num(r[8]), Amount: dailyYuan(num(r[9]))}
 	q.basis(u, r[6], false)
-	if !q.NoPct && numberPresent(r[7]) && math.Abs(num(r[7])-q.Pct) < 0.0001 {
-		q.Pct = num(r[7])
-	}
-	q.VWAP, _ = CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
+	q.Shares = math.Round(studies.Shares(q.Vol))
+	q.VWAP, _ = studies.CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
 
 	return q
 }
@@ -326,9 +323,6 @@ func dayFor(day string) (*dayData, error) {
 					q.Pool = k
 					q.Level = v.Lbc
 					q.Reason = p.Reasons[v.C]
-					if q.Turn == nil && v.Hs > 0 {
-						q.Turn = &v.Hs
-					}
 				}
 			}
 		}
@@ -341,7 +335,7 @@ func dayFor(day string) (*dayData, error) {
 		d.Summary["source"] = "Tushare daily"
 		d.Summary["catalog"] = names.AsOf
 		d.Summary["missingPools"] = p.Missing
-		cv.describe(d.Summary, 1000)
+		cv.describe(d.Summary)
 		d.Summary["basicCount"] = len(basic.Items)
 		d.Summary["dailyBasic"] = basicCoverage(day, d.ByCode, basic, basicErr)
 
@@ -399,9 +393,7 @@ func byField(x quote, k string) float64 {
 			return *x.PE
 		}
 	case "amplitude":
-		if x.Prev > 0 {
-			return 100 * (x.High - x.Low) / x.Prev
-		}
+		return studies.Amplitude(x.High, x.Low, x.Prev)
 	}
 	return math.NaN()
 }
@@ -456,6 +448,13 @@ func screen(day string, p url.Values) (obj, error) {
 			return nil, e
 		}
 	}
+	var st map[string]bool
+	if p.Get("nost") == "1" {
+		st, e = stockST(day)
+		if e != nil {
+			return nil, fmt.Errorf("%s 无法完整排除 ST：%w", day, e)
+		}
+	}
 	var trend map[string]window
 	if p.Get("study") == "1" || key == "vol5" || key == "ret5" || p.Has("minvol5") || p.Has("maxvol5") || p.Has("minret5") || p.Has("maxret5") {
 		trend, e = recent(day)
@@ -491,7 +490,7 @@ func screen(day string, p url.Values) (obj, error) {
 		if pool == "yzt" && !x.Yesterday || pool != "" && pool != "yzt" && x.Pool != pool {
 			continue
 		}
-		if p.Get("nost") == "1" && (strings.Contains(strings.ToUpper(x.Name), "ST") || x.Name == "") {
+		if st[x.Code] {
 			continue
 		}
 		if p.Get("above") == "1" && (x.VWAP == 0 || x.Close <= x.VWAP) {
@@ -580,7 +579,7 @@ func history(days []string, code, industry string) (obj, error) {
 			var e error
 			if code == "" && industry == "" {
 				r, e = memo("snapshot"+day, postTTL(day, 30*time.Minute), func() (obj, error) {
-					return cached("breadth-v1"+day, postTTL(day, ttl(day)), func() (obj, error) {
+					return cached("breadth-v2"+day, postTTL(day, ttl(day)), func() (obj, error) {
 						value, err := build()
 						missing, _ := value["missingPools"].([]string)
 						if err == nil && (value["sampleOnly"] == true || value["emotionSampleOnly"] == true || len(missing) > 0) {

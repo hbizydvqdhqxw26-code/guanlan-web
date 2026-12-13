@@ -110,6 +110,8 @@ func TestDailyRowsIndependent(t *testing.T) {
 	old := mem
 	mem = map[string]*entry{}
 	defer func() { mem = old }()
+	// Explicitly remove both sources of a reference even during a real-data run.
+	memo("bands"+day, time.Minute, func() (table, error) { return table{}, nil })
 	u := &universe{day: day, listed: map[string]bool{a: true, b: true}}
 	memo("identities:"+day, time.Minute, func() (*universe, error) { return u, nil })
 	memo("names"+today(), time.Minute, func() (directory, error) { return directory{}, nil })
@@ -144,13 +146,13 @@ func TestIndependentRollingFields(t *testing.T) {
 		data[i] = table{Items: [][]any{{code, d, 100., 103., 99., 101., 100., 1., 50., 150.}}}
 	}
 	data[0].Items[0][6] = nil
-	got := rollingFive(data, days)[code]
+	got := rollingFive(data, days, [6]map[string]float64{})[code]
 	if got.Return != nil || got.Vol == nil || *got.Vol != 1 {
 		t.Fatal("volume depended on reference")
 	}
 	data[0].Items[0][6] = 100.
 	data[1].Items[0][8] = nil
-	got = rollingFive(data, days)[code]
+	got = rollingFive(data, days, [6]map[string]float64{})[code]
 	if got.Vol != nil || got.Return == nil || *got.Return != 5.101 {
 		t.Fatal("return depended on volume")
 	}

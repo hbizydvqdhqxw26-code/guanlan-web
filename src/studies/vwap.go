@@ -1,13 +1,22 @@
 package screener
 
-// CalcDailyVWAP computes the unrounded daily transaction price from yuan and lots of 100 shares.
-func CalcDailyVWAP(amountYuan, volumeHands, low, high float64) (float64, bool) {
-	if !finite(amountYuan) || !finite(volumeHands) || !finite(low) || !finite(high) ||
-		amountYuan <= 0 || volumeHands <= 0 || low <= 0 || high < low {
+func Hands(shares float64) float64 { return shares / 100 }
+func Shares(hands float64) float64 { return hands * 100 }
+
+func TradeAverage(yuan, shares float64) (float64, bool) {
+	if !(yuan > 0 && shares > 0) || !finite(yuan) || !finite(shares) {
 		return 0, false
 	}
-	price := amountYuan / (volumeHands * 100)
-	if !finite(price) || price <= 0 || price < low*0.98 || price > high*1.02 {
+	price := yuan / shares
+	return price, finite(price) && price > 0
+}
+
+// CalcDailyVWAP computes the unrounded daily transaction price from yuan and lots of 100 shares.
+func CalcDailyVWAP(amountYuan, volumeHands, low, high float64) (float64, bool) {
+	price, ok := TradeAverage(amountYuan, Shares(volumeHands))
+	// Check the scale against any available raw bounds. The average itself
+	// needs only the amount and share count for the same transactions.
+	if !ok || low > 0 && price < low*0.98 || high > 0 && price > high*1.02 || high > 0 && low > high {
 		return 0, false
 	}
 	return price, true

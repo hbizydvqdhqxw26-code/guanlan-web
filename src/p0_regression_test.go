@@ -108,7 +108,7 @@ func TestP0CoverageGate(t *testing.T) {
 		}
 	}
 	d.Items[1][7] = 1.
-	if x := u.check(d, "", at); x.Invalid != 1 || x.err() == nil {
+	if x := u.check(d, "", at); x.Invalid != 0 || x.err() != nil || x.Comparable != x.Valid {
 		t.Fatal(x)
 	}
 	d.Items[1][7] = 0.
@@ -204,7 +204,7 @@ func TestP0RealClose(t *testing.T) {
 	mem = map[string]*entry{}
 	defer func() { dir = oldDir; mem = oldMem }()
 	const day = "20261211"
-	full, e := dailyData(day)
+	full, _, e := observedDaily(day)
 	if e != nil {
 		t.Fatal(e)
 	}

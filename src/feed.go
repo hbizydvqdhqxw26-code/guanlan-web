@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
-	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -384,7 +383,6 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 	f.lagging = cv.BadTime
 	f.suspended = u.suspended
 	f.shares = capital.rows
-	f.limits = map[string][2]float64{}
 	f.st = stList
 	f.stPartial = stErr != nil
 	if stErr != nil {
@@ -408,12 +406,6 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 		}
 		f.depth[str(r[0])] = l1{Time: str(r[2]), RawTrades: rawTrades, Trades: book[0], Bid: book[1], BidSize: book[2], Ask: book[3], AskSize: book[4]}
 	}
-	for _, row := range bounds.Items {
-		c := str(row[0])
-		if num(row[3]) > num(row[2]) && num(row[2]) > num(row[4]) && num(row[4]) > 0 {
-			f.limits[c] = [2]float64{num(row[3]), num(row[4])}
-		}
-	}
 	for i := range f.rows {
 		f.rows[i].Spell = d.Names[f.rows[i].Code].Spell
 	}
@@ -431,7 +423,7 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 			if row[0] == ind[0] && num(row[3]) > 0 {
 				item := obj{"name": ind[1], "code": ind[0], "time": str(row[1])[11:], "close": row[3]}
 				if num(row[2]) > 0 {
-					item["prev"], item["pct"] = row[2], round((num(row[3])/num(row[2])-1)*100, 4)
+					item["prev"], item["pct"] = row[2], pct(num(row[3]), num(row[2]))
 				}
 				f.index = append(f.index, item)
 			}
@@ -611,7 +603,7 @@ func (f *frame) dayBar(code string) obj {
 		if q.Code != code {
 			continue
 		}
-		bar := obj{"tsCode": code, "date": f.date, "asof": f.at, "tradeTime": f.depth[code].Time, "source": "rt_k", "period": "dayToDate", "final": false, "adjustment": "none", "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "preClose": q.Prev, "priceUnit": "CNY", "volumeShares": math.Round(q.Vol * 100), "amountYuan": q.Amount}
+		bar := obj{"tsCode": code, "date": f.date, "asof": f.at, "tradeTime": f.depth[code].Time, "source": "rt_k", "period": "dayToDate", "final": false, "adjustment": "none", "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "preClose": q.Prev, "priceUnit": "CNY", "volumeShares": q.Shares, "amountYuan": q.Amount}
 		q.describeReference(bar)
 		if q.Vol <= 0 {
 			delete(bar, "volumeShares")

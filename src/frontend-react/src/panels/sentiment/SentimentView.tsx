@@ -86,11 +86,11 @@ function Body({s,metrics}:{s:Snapshot;metrics:MetricRow[]}){
   const errZt=!d.zt
   const rungs=(d.rungs??[]).map(r=>({boards:r.level,label:r.level===1?'首板':r.level+'板',todayCount:r.count,prevBaseCount:r.base,prevAvgPct:r.avg,promoRate:r.rate,names:r.members.map(x=>x.name||x.code)}))
   const y=d.outcomes
-  const yztOutcome:YztOutcomeSummary|null=y?{limitUp:y.advanced,red:y.red,flat:y.flat,green:y.green,limitDown:y.limitDown,total:d.yztCount!,avgPct:d.premium??null,redRate:s.structure.redRate??null}:null
-  const yztRisk=y?{drop5:d.losses,limitOrDrop98:s.structure.risk?.length}:null
+  const yztOutcome:YztOutcomeSummary|null=y?{limitUp:y.advanced,red:y.red,flat:y.flat,green:y.green,limitDown:y.limitDown,total:y.advanced+y.red+y.flat+y.green+y.limitDown,avgPct:d.premium??null,redRate:s.structure.redRate??null}:null
+  const yztRisk=y?{drop5:d.losses,limitDown:s.structure.risk?.length}:null
   const {sealStructure:seal,sealKing,firstSealBuckets:buckets}=s.structure
   const highStocks=d.rungs?.find(r=>r.count)?.members.slice(0,2)??[]
-  const source=s.estimated?'当日限价推算 · 非封单':'limit_list_d · 不含 ST'
+  const source = s.estimated ? (d.stIncomplete ? '限价推算 · ST 排除不完整 · 非封单' : '当日限价推算 · 非封单') : 'limit_list_d · 不含 ST'
   const labels:Record<string,string>=s.estimated?{zt_count:'涨停价',zb_count:'触板未封',dt_count:'跌停价',seal_rate:'触后在板率'}:{}
   function pickMetric(id:string,label:string){
     const list=id==='dt_count'?d.dt:id==='zb_count'?d.zb:id==='max_board'?d.rungs?.find(r=>r.count)?.members:d.zt
@@ -168,11 +168,11 @@ function Body({s,metrics}:{s:Snapshot;metrics:MetricRow[]}){
                         ))}
                       </span>
                     )}
-                    {yztRisk && ((yztRisk.drop5 ?? 0) > 0 || (yztRisk.limitOrDrop98 ?? 0) > 0 || yztRisk.drop5 == null || yztRisk.limitOrDrop98 == null) && (
-                      <span className="text-faint" title="昨涨停池中：今日跌幅≥5%；今日在跌停池或跌幅≥9.8%。两个统计集合可重叠，后者不等同于严格跌停家数。">
+                    {yztRisk && ((yztRisk.drop5 ?? 0) > 0 || (yztRisk.limitDown ?? 0) > 0 || yztRisk.drop5 == null || yztRisk.limitDown == null) && (
+                      <span className="text-faint" title="昨板今日跌幅达到 5% 和今日跌停分别统计，两者可重叠。">
                         <button data-risk="5" className="hover:underline" onClick={()=>pick("昨板跌幅 ≥5%",d.yzt?.filter(x=>x.loss)??[])}>昨板跌幅≥5% <b className="font-medium text-down">{yztRisk.drop5 ?? '—'}</b></button>
                         <span className="mx-1 text-faint">/</span>
-                        <button className="hover:underline" onClick={()=>pick("跌停或跌幅 ≥9.8%",s.structure.risk??[])}>跌停或跌幅≥9.8% <b className="font-medium text-down">{yztRisk.limitOrDrop98 ?? '—'}</b></button>
+                        <button className="hover:underline" onClick={()=>pick("昨板今日跌停",s.structure.risk??[])}>今日跌停 <b className="font-medium text-down">{yztRisk.limitDown ?? '—'}</b></button>
                       </span>
                     )}
                   </div>

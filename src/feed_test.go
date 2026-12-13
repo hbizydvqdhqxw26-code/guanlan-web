@@ -204,7 +204,7 @@ func TestRealBoardComparison(t *testing.T) {
 			slices.Sort(vals)
 			n := len(vals)
 			t.Log("battery", string(toJSON(q)))
-			if round((vals[n/2]+vals[(n-1)/2])/2, 4) != q["changePct"] || round(total, 2) != q["amount"] || round(delta, 2) != q["deltaAmount"] {
+			if round((vals[n/2]+vals[(n-1)/2])/2, 4) != q["memberMedianPct"] || round(total, 2) != q["amount"] || round(delta, 2) != q["deltaAmount"] {
 				t.Fatal("membership reconciliation", total, delta)
 			}
 		}
@@ -268,7 +268,7 @@ func TestDirectClosedQuotes(t *testing.T) {
 			t.Fatal("first day or trade count", ipo, ty, level)
 		}
 		t.Logf("listing %s Tianye %s L1 %s", toJSON(ipo), toJSON(ty), toJSON(level))
-		rows, e := dailyData(first.date)
+		rows, _, e := observedDaily(first.date)
 		if e != nil {
 			t.Fatal(e)
 		}

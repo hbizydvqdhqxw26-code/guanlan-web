@@ -43,7 +43,7 @@ func stockFunds(day string) (map[string]obj, error) {
 			}
 			seen[c] = true
 			if numberPresent(r[4]) {
-				result[c] = obj{"code": c, "name": r[2], "pct": r[3], "net": num(r[4]) * 10000, "netRatio": r[5], "small": opt(r[6], 10000)}
+				result[c] = obj{"code": c, "name": r[2], "net": num(r[4]) * 10000, "netRatio": r[5], "small": opt(r[6], 10000)}
 			}
 		}
 		return result, nil

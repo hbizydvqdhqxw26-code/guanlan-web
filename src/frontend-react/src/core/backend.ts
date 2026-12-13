@@ -127,6 +127,7 @@ export interface Stock {
   outcome?: 'advanced' | 'red' | 'flat' | 'green' | 'limitDown'
 }
 export interface Mood {
+  stIncomplete?: boolean
   zt?: Stock[]
   zb?: Stock[]
   dt?: Stock[]
@@ -336,7 +337,7 @@ export interface BKConstituentPacketRow {
   main_net_pct: number | null
   /** 涨停价（元）；昨收未知时为 null。口径见后端 market.LimitPriceFor（R-WB-357） */
   limit_price: number | null
-  /** 后端按涨跌停价判定的涨停（ST 5%/10%、北交所取整已处理） */
+  /** 盘中按当日限价推算，盘后读正式池，未知时留空 */
   limit_up: boolean | null
 }
 export interface BKConstituentsData {

@@ -132,7 +132,7 @@ func scaleBar(b *studies.BarInput, ratio float64) {
 	b.High = b.RawHigh * ratio
 	b.HasAvgPrice = true
 	b.AvgPrice = math.NaN()
-	if avg, ok := CalcDailyVWAP(b.Amount, b.Volume, b.RawLow, b.RawHigh); ok {
+	if avg, ok := studies.CalcDailyVWAP(b.Amount, b.Volume, b.RawLow, b.RawHigh); ok {
 		b.AvgPrice = avg * ratio
 	}
 }
@@ -234,10 +234,13 @@ func (c chartWindow) daily() (chartSeries, error) {
 		if r[8] == 0.0 && num(r[9]) == 0 {
 			continue
 		}
-		b := studies.BarInput{Date: iso(d), RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), PrevClose: missingNumber(r[6]), Volume: positiveField(r[8]), Amount: positiveField(r[9]) * 1000, Turnover: math.NaN()}
-		if !c.index && !(b.PrevClose > 0) {
-			b.PrevClose = math.NaN()
-			b.UnverifiedPrevClose = true
+		b := studies.BarInput{Date: iso(d), RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), PrevClose: missingNumber(r[6]), Volume: positiveField(r[8]), Amount: dailyYuan(positiveField(r[9])), Turnover: math.NaN()}
+		if !c.index {
+			b.PrevClose, b.ReferenceSource = reference(r[6], false, 0)
+			b.UnverifiedPrevClose = !(b.PrevClose > 0)
+			if b.UnverifiedPrevClose {
+				b.PrevClose = math.NaN()
+			}
 		}
 		if !validCandle(b) {
 			return out, fmt.Errorf("%s 无效价格", d)
@@ -292,6 +295,22 @@ func (c chartWindow) daily() (chartSeries, error) {
 	}
 	if len(out.bars) == 0 {
 		return out, fmt.Errorf("窗口无成交")
+	}
+	// An alternate trading reference is not evidence about a missing factor.
+	if !c.index && c.period == "101" {
+		for i := range out.bars {
+			b := &out.bars[i]
+			if !b.UnverifiedPrevClose {
+				continue
+			}
+			day := strings.ReplaceAll(b.Date, "-", "")
+			if day > end {
+				continue
+			}
+			if ref, source := stockReference(day, c.code); ref > 0 {
+				b.PrevClose, b.ReferenceSource, b.UnverifiedPrevClose = ref, source, false
+			}
+		}
 	}
 	last = strings.ReplaceAll(out.bars[len(out.bars)-1].Date, "-", "")
 	if last != c.day {
@@ -411,7 +430,7 @@ func (c chartWindow) minutes() (chartSeries, error) {
 		if min(num(r[2]), num(r[3]), num(r[4]), num(r[5])) <= 0 {
 			continue
 		}
-		b := studies.BarInput{Date: d, RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), Volume: positiveField(r[6]) / 100, Amount: positiveField(r[7]), PrevClose: prev, Turnover: math.NaN()}
+		b := studies.BarInput{Date: d, RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), Volume: studies.Hands(positiveField(r[6])), Amount: positiveField(r[7]), PrevClose: prev, Turnover: math.NaN()}
 		if r[6] == 0.0 {
 			b.Volume = 0
 			b.Amount = math.NaN()
@@ -474,6 +493,32 @@ func (c chartWindow) series() (chartSeries, error) {
 	})
 }
 
+func (c chartWindow) describeCandle(b obj, i int, r studies.BarInput, prev float64) {
+	if c.index || c.period != "101" || !(prev > 0) {
+		return
+	}
+	if i == 0 && firstSession(c.code, strings.ReplaceAll(r.Date, "-", "")) {
+		markListing(b, prev)
+		b["referenceSource"] = r.ReferenceSource
+	} else if r.ReferenceSource == "stk_limit.pre_close" || r.ReferenceSource == "rt_k.pre_close" {
+		b["referenceSource"] = r.ReferenceSource
+	}
+}
+
+func (c chartWindow) candleFields(r studies.BarInput, prev float64) obj {
+	b := obj{"open": lineNumber(r.Open), "high": lineNumber(r.High), "low": lineNumber(r.Low), "close": lineNumber(r.Close), "amp": nil, "pct": nil, "openPct": nil}
+	if prev > 0 {
+		if c.period == "101" {
+			b["pct"] = lineNumber(pct(r.Close, prev))
+		} else {
+			b["pct"] = lineNumber(round(studies.Pct(r.Close, prev), 3))
+		}
+		b["openPct"] = lineNumber(round(studies.Pct(r.Open, prev), 3))
+		b["amp"] = lineNumber(round(studies.Amplitude(r.High, r.Low, prev), 3))
+	}
+	return b
+}
+
 func chartQuery(dates []string, day, code string, p url.Values) (obj, error) {
 	c, e := chartPoint(dates, day, code, p)
 	if e != nil {
@@ -519,28 +564,22 @@ func chartQuery(dates []string, day, code string, p url.Values) (obj, error) {
 	bars := make([]obj, 0, len(data.bars)-start)
 	for i := start; i < len(data.bars); i++ {
 		r := data.bars[i]
-		b := obj{"unfinished": i == len(data.bars)-1 && c.unfinished(r.Date), "day": r.Date[:10], "open": r.Open, "high": r.High, "low": r.Low, "close": r.Close, "volume": lineNumber(r.Volume), "amount": lineNumber(r.Amount), "turnover": lineNumber(r.Turnover), "rawOpen": lineNumber(r.RawOpen), "rawHigh": lineNumber(r.RawHigh), "rawLow": lineNumber(r.RawLow), "rawClose": lineNumber(r.RawClose), "preClose": lineNumber(r.PrevClose), "avgPrice": lineNumber(r.AvgPrice), "amp": nil, "pct": nil, "openPct": nil}
+		prev := s.PrevClose[i]
+		if c.period == "102" || c.period == "103" {
+			prev = r.PrevClose
+		}
+		b := c.candleFields(r, prev)
+		b["unfinished"], b["day"] = i == len(data.bars)-1 && c.unfinished(r.Date), r.Date[:10]
+		b["volume"], b["amount"], b["turnover"] = lineNumber(r.Volume), lineNumber(r.Amount), lineNumber(r.Turnover)
+		b["rawOpen"], b["rawHigh"], b["rawLow"], b["rawClose"] = lineNumber(r.RawOpen), lineNumber(r.RawHigh), lineNumber(r.RawLow), lineNumber(r.RawClose)
+		b["preClose"], b["avgPrice"] = lineNumber(r.PrevClose), lineNumber(r.AvgPrice)
 		if len(r.Date) > 10 {
 			b["time"] = r.Date[11:16]
 			if stamp := data.rawTimes[r.Date]; stamp != "" {
 				b["tradeTime"] = stamp
 			}
 		}
-		prev := s.PrevClose[i]
-		if c.period == "102" || c.period == "103" {
-			prev = r.PrevClose
-		}
-		if prev > 0 {
-			b["pct"] = round(100*(r.Close/prev-1), 3)
-			b["openPct"] = round(100*(r.Open/prev-1), 3)
-			b["amp"] = round(100*(r.High-r.Low)/prev, 3)
-		}
-		if c.period == "101" && i == 0 && !c.index && prev > 0 {
-			if cat, err := catalog(); err == nil && cat.Names[c.code].Listed == strings.ReplaceAll(r.Date, "-", "") {
-				delete(b, "preClose")
-				b["referenceKind"], b["referencePrice"] = "listingDay", prev
-			}
-		}
+		c.describeCandle(b, i, r, prev)
 		bars = append(bars, b)
 	}
 	custom, e := chartCustom(s, p.Get("custom"), start)

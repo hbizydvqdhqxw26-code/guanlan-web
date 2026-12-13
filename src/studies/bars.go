@@ -9,6 +9,7 @@ type BarInput struct {
 	Low                 float64
 	Close               float64
 	PrevClose           float64
+	ReferenceSource     string
 	Volume              float64
 	Amount              float64
 	Turnover            float64
@@ -87,30 +88,16 @@ func NewSeriesFromBars(code string, bars []BarInput) *Series {
 		if finite(b.RawClose) {
 			out.rawClose[i] = b.RawClose
 		}
-		if b.UnverifiedPrevClose {
-			out.strictPrevClose = true
+		// Keep the raw reference for source indicators. Daily pct must use
+		// the same price scale as Close, never the preceding bar as a substitute.
+		if b.UnverifiedPrevClose || !(b.PrevClose > 0) || !finite(b.PrevClose) {
 			continue
 		}
-		// 交易所原始昨收优先保留（除权日用于原式假阴真阳判定），缺测时仅在相邻两根同为原价或同无原价时回退前一日收盘
-		if finite(b.PrevClose) && b.PrevClose > 0 {
-			out.rawPrevClose[i] = b.PrevClose
-		} else if i > 0 && finite(b.RawClose) == finite(bars[i-1].RawClose) {
-			if prev := sourceRawOrPrice(out.rawClose, out.Close, i-1); finite(prev) && prev > 0 {
-				out.rawPrevClose[i] = prev
-			}
-		}
-		// 计算口径昨收（用于 pct）必须与当根 Close 同复权口径：
-		// 已知原始收盘与当根收盘时按同日复权比换算交易所昨收；未传原始价时按单口径采信；口径冲突则留缺测。
-		if finite(b.PrevClose) && b.PrevClose > 0 {
-			if finite(b.RawClose) {
-				if b.RawClose > 0 && finite(b.Close) && b.Close > 0 {
-					out.PrevClose[i] = b.PrevClose * (b.Close / b.RawClose)
-				}
-			} else {
-				out.PrevClose[i] = b.PrevClose
-			}
-		} else if i > 0 && finite(bars[i-1].Close) && bars[i-1].Close > 0 {
-			out.PrevClose[i] = bars[i-1].Close
+		out.rawPrevClose[i] = b.PrevClose
+		if !finite(b.RawClose) {
+			out.PrevClose[i] = b.PrevClose
+		} else if b.RawClose > 0 && finite(b.Close) && b.Close > 0 {
+			out.PrevClose[i] = b.PrevClose * (b.Close / b.RawClose)
 		}
 	}
 	if !hasTurnover {

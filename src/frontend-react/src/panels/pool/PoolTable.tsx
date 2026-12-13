@@ -106,9 +106,7 @@ export function PoolTable(props: PoolTableProps) {
           }
           if (details && (c.key === 'industry' || c.key === 'reason' || c.key === 'why' || c.key === 'board_type' || c.key === 'promote')) {
             const tip = c.key === 'reason' ? details.reason : c.key === 'why' ? (details.whyDisplay || details.why) : c.key === 'industry' ? details.industry : undefined
-            const isPromoted = details.promoted != null
-              ? details.promoted
-              : (r.price != null && details.limitPrice != null ? r.price >= details.limitPrice - 0.005 : null)
+            const isPromoted = details.promoted
             return (
               <td
                 key={c.key}

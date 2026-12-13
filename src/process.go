@@ -20,6 +20,24 @@ func priceBands(day string) (table, error) {
 	})
 }
 
+// Only unadjusted observations use the day's published stk_limit pair.
+// An unbounded session has no price at which a hit can be inferred.
+func limitPrices(row []any) (up, down float64) {
+	up, down = num(row[3]), num(row[4])
+	if !(up > down && down > 0) || up == 999999.999 && down == 0.01 {
+		return 0, 0
+	}
+	return up, down
+}
+
+func priceState(close, high, up, down float64) (known, touched, atUp, atDown bool) {
+	if !(down > 0 && close >= down && close <= up) || high > up {
+		return
+	}
+	atUp = close == up
+	return true, atUp || high == up, atUp, close == down
+}
+
 // Resolve labels as of the preceding session. A listing without such a
 // label remains a code. Names never decide eligibility in a replay.
 func priorNames(prev string) map[string]string {
@@ -103,7 +121,7 @@ func rebuild(day, prev, through string, step int, live bool) (processResult, err
 	if day == today() {
 		period = 5 * time.Minute
 	}
-	id := fmt.Sprintf("intraday-v10-%s-%d-%s", day, step, through)
+	id := fmt.Sprintf("intraday-v11-%s-%d-%s", day, step, through)
 	return memo(id, postTTL(day, 10*time.Minute), func() (processResult, error) {
 		// An incomplete reconstruction is usable now, but must not become
 		// a permanent day file or a prefix for the next observation.
@@ -159,7 +177,8 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	}
 	for _, row := range bands.Items {
 		if q := state[str(row[0])]; q != nil {
-			q.ref, q.up, q.down = num(row[2]), num(row[3]), num(row[4])
+			q.ref, _ = reference(nil, false, u.refs[str(row[0])])
+			q.up, q.down = limitPrices(row)
 		}
 	}
 	if len(codes) == 0 || len(slots) == 0 {
@@ -322,31 +341,31 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 		}
 		row := quote{NoPct: q.ref <= 0, Amount: q.amount}
 		if !row.NoPct {
-			row.Pct = round(100*(b.Close/q.ref-1), 4)
+			row.Pct = pct(b.Close, q.ref)
 		}
 		rows = append(rows, row)
 		if q.prior > 0 && !row.NoPct {
 			sum += row.Pct
 			yCount++
 		}
-		banded := q.up > q.down && q.down > 0 && b.Close >= q.down && b.Close <= q.up && q.high <= q.up
+		banded, touched, upper, lower := priceState(b.Close, q.high, q.up, q.down)
 		if !banded {
 			continue
 		}
 		denom++
-		if q.high == q.up || b.Close == q.up {
+		if touched {
 			touch++
 		}
-		if b.Close == q.up {
+		if upper {
 			atUp++
 			high = max(high, q.prior+1)
 		}
-		if b.Close == q.down {
+		if lower {
 			atDown++
 		}
 		if q.prior > 0 {
 			candidates++
-			if b.Close == q.up {
+			if upper {
 				yUp++
 			}
 		}

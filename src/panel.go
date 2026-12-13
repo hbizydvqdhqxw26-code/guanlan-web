@@ -60,18 +60,26 @@ func splitBreadth(rows []quote) obj {
 
 func sentimentDetails(s obj, estimated bool) obj {
 	d := obj{}
-	if outcomes, ok := s["outcomes"].(map[string]int); ok {
-		all := int(numeric(s["yztCount"]))
-		if all > 0 {
-			d["redRate"] = round(100*float64(outcomes["advanced"]+outcomes["red"])/float64(all), 2)
-		}
+	if prior, ok := s["yzt"].([]obj); ok {
+		red, priced := 0, 0
 		risk := []obj{}
-		for _, r := range s["yzt"].([]obj) {
-			if num(r["pct"]) <= -9.8 || r["outcome"] == "limitDown" {
+		for _, r := range prior {
+			if r["pct"] != nil {
+				priced++
+				if num(r["pct"]) > 0 {
+					red++
+				}
+			}
+			if r["outcome"] == "limitDown" {
 				risk = append(risk, r)
 			}
 		}
-		d["risk"] = risk
+		if priced > 0 {
+			d["redRate"] = round(100*float64(red)/float64(priced), 2)
+		}
+		if s["outcomes"] != nil {
+			d["risk"] = risk
+		}
 	}
 	if estimated {
 		return d
@@ -172,21 +180,14 @@ func panelTrend(v obj) (obj, error) {
 		jobs = append(jobs, func() {
 			c := str(x["code"])
 			data, _ := minuteIndex(c, d, end, current)
-			pc := num(x["prev"])
-			if bars, ok := x["bars"].([]obj); ok {
-				for _, b := range bars {
-					if b["date"] == prev {
-						pc = num(b["close"])
-					}
-				}
-			}
+			pc := indexReference(x, prev, current)
 			ps := []obj{}
 			for _, k := range sessionKeys(1, end) {
 				r := data[k]
 				if num(r["close"]) > 0 {
 					pt := obj{"time": k, "price": r["close"], "amount": r["value"]}
 					if pc > 0 {
-						pt["pct"] = round(100*(num(r["close"])/pc-1), 4)
+						pt["pct"] = pct(num(r["close"]), pc)
 					}
 					ps = append(ps, pt)
 				}

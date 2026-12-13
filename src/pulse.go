@@ -146,6 +146,19 @@ func amountChange(cur, prev any) any {
 	}
 	return round((a/num(prev)-1)*100, 2)
 }
+func indexReference(ind obj, prev string, live bool) float64 {
+	if live {
+		return num(ind["prev"])
+	}
+	bars, _ := ind["bars"].([]obj)
+	for _, r := range bars {
+		if r["date"] == prev {
+			return num(r["close"])
+		}
+	}
+	return 0
+}
+
 func findIndex(v obj, code string) obj {
 	for _, ind := range v["indices"].([]obj) {
 		if ind["code"] == code {
@@ -164,7 +177,6 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 		out["amountSource"] = "Tushare rt_idx_min_daily 或 idx_mins · 沪指 + 深综指累计"
 	}
 	var sh0, sz0, sh1, sz1, selected map[string]obj
-	var prior float64
 	var a processResult
 	var err error
 	slots := sessionKeys(observationStep, through)
@@ -191,17 +203,7 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 	if idx == 0 {
 		selected = sh0
 	}
-	ind := findIndex(v, code)
-	if live {
-		prior = num(ind["prev"])
-	} else {
-		bars, _ := ind["bars"].([]obj)
-		for _, r := range bars {
-			if r["date"] == prev {
-				prior = num(r["close"])
-			}
-		}
-	}
+	prior := indexReference(findIndex(v, code), prev, live)
 	if err != nil {
 		out["unavailable"] = err.Error()
 	}
@@ -231,7 +233,7 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 		}
 		maps.Copy(x, by[key])
 		if price := num(selected[key]["close"]); price > 0 && prior > 0 {
-			x["indexPct"] = round((price/prior-1)*100, 4)
+			x["indexPct"] = pct(price, prior)
 		}
 		x["today"] = pairAmount(sh0[key], sz0[key])
 		x["shAmount"], x["szAmount"] = sh0[key]["amount"], sz0[key]["amount"]
@@ -324,7 +326,7 @@ func buildCycle(v obj, dates []string, idx int) (obj, error) {
 			continue
 		}
 		jobs = append(jobs, func() {
-			p, _ := limitList(d)
+			p := pools(d).Rows
 			if p["zt"] == nil {
 				return
 			}
