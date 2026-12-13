@@ -43,6 +43,13 @@ func TestPartialDoesNotOverwriteMarket(t *testing.T) {
 	if err != nil || got != full || q.version != 1 || q.partial != part || part.dayBar("300750.SZ")["close"] != 206.34 || part.stats["sampleOnly"] != true || comparisonFields(part.stats)["up"] != nil {
 		t.Fatal(err, q.version, part.stats)
 	}
+	// A late sample may be newer than the published market but older than the latest subset.
+	late := sampleFrame("11:00:30", 4)
+	late.stats["sampleOnly"] = true
+	q.finish(late, nil, obj{"date": day}, time.Second)
+	if got, err := q.read(""); err != nil || got != full || q.version != 1 || q.partial != part || q.state["error"] == nil {
+		t.Fatal("late sample replaced a newer observation")
+	}
 	older := sampleFrame("11:05:00", 3)
 	older.date = "20261210"
 	older.stats["sampleOnly"] = true

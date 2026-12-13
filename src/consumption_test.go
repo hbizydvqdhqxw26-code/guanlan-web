@@ -175,6 +175,12 @@ func TestIndependentRollingFields(t *testing.T) {
 		days = append(days, d)
 		data[i] = table{Items: [][]any{{code, d, 100., 103., 99., 101., 100., 1., 50., 150.}}}
 	}
+	// The sixth session supplies volume only. Amount is not a rolling input.
+	data[5].Items[0][6] = nil
+	data[1].Items[0][9] = nil
+	if w := rollingFive(data, days, [6]map[string]float64{})[code]; w.Return == nil || *w.Return != 5.101 || w.Vol == nil || *w.Vol != 1 {
+		t.Fatal("rolling window depended on an unrelated field", w)
+	}
 	data[0].Items[0][6] = nil
 	got := rollingFive(data, days, [6]map[string]float64{})[code]
 	if got.Return != nil || got.Vol == nil || *got.Vol != 1 {
