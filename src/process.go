@@ -84,6 +84,7 @@ type processResult struct {
 	Step, Requested, Returned, BarCount, Batches int
 	Rows                                         []obj
 	Last, Previous                               []minutePoint
+	RawTimes                                     map[string]string `json:",omitempty"`
 	Partial                                      bool
 }
 
@@ -118,12 +119,21 @@ var prefix struct {
 	last processResult
 }
 
+func processKey(day, through string, step int) string {
+	// Earlier snapshots and their raw 15-minute batches have not changed.
+	version := 12
+	if step == observationStep && through == "15:00" {
+		version = 13
+	}
+	return fmt.Sprintf("intraday-v%d-%s-%d-%s", version, day, step, through)
+}
+
 func rebuild(day, prev, through string, step int, live bool) (processResult, error) {
 	period := time.Duration(0)
 	if day == today() {
 		period = 5 * time.Minute
 	}
-	id := fmt.Sprintf("intraday-v12-%s-%d-%s", day, step, through)
+	id := processKey(day, through, step)
 	return memo(id, postTTL(day, 10*time.Minute), func() (processResult, error) {
 		// An incomplete reconstruction is usable now, but must not become
 		// a permanent day file or a prefix for the next observation.
@@ -264,8 +274,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 				result.Partial = true
 				continue
 			}
-			pt := minutePoint{Code: c, Open: num(bar[2]), High: num(bar[3]), Low: num(bar[4]), Close: num(bar[5]), Shares: num(bar[6]), Amount: num(bar[7]),
-				MissingVolume: !numberPresent(bar[6]) || num(bar[6]) < 0, MissingAmount: !numberPresent(bar[7]) || num(bar[7]) < 0}
+			pt := readMinutePoint(bar)
 			if !pt.zero() && (u.suspended[c] || pt.Close <= 0) {
 				result.Partial = true
 				continue
@@ -274,6 +283,9 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 			result.BarCount++
 		}
 		tables[i] = table{}
+	}
+	if step == observationStep && through == "15:00" {
+		result.mergeBJClose(codes, grid[through], u.suspended)
 	}
 	if len(slots) == 1 {
 		result.Previous = base.Last
@@ -300,7 +312,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 			}
 		}
 		if r != nil {
-			if len(grid[timeKey]) < len(codes) {
+			if len(grid[timeKey]) < len(codes) || timeKey == "15:00" && result.Partial {
 				r["sampleOnly"], r["expected"] = true, len(codes)
 			}
 			result.Rows = append(result.Rows, r)
@@ -318,6 +330,94 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 		return processResult{}, fmt.Errorf("分钟覆盖不足，不汇总")
 	}
 	return result, nil
+}
+
+func readMinutePoint(bar []any) minutePoint {
+	return minutePoint{Code: str(bar[0]), Open: num(bar[2]), High: num(bar[3]), Low: num(bar[4]), Close: num(bar[5]), Shares: num(bar[6]), Amount: num(bar[7]),
+		MissingVolume: !numberPresent(bar[6]) || num(bar[6]) < 0, MissingAmount: !numberPresent(bar[7]) || num(bar[7]) < 0}
+}
+
+// The 15:00 quarter-hour bar already contains regular trades. Only the
+// separately timestamped auction can extend it, never a whole later bar.
+func (r *processResult) mergeBJClose(codes []string, last map[string]minutePoint, suspended map[string]bool) {
+	var eligible []string
+	for _, code := range codes {
+		if _, ok := last[code]; !ok || suspended[code] || r.RawTimes[code] != "" {
+			continue
+		}
+		if minuteEnd("stk_mins", code, "1", r.Through) != r.Through {
+			eligible = append(eligible, code)
+		}
+	}
+	start := iso(r.Date) + " " + r.Through + ":00"
+	for batch := range slices.Chunk(eligible, batchSize(2)) {
+		end := iso(r.Date) + " " + minuteEnd("stk_mins", batch[0], "1", r.Through) + ":00"
+		p := params{"ts_code": strings.Join(batch, ","), "freq": "1min", "start_date": start, "end_date": end}
+		r.Batches++
+		// A partial endpoint response must be retriable even for historical days.
+		raw, err := ts("stk_mins", p, chartMinuteFields, postTTL(r.Date, 10*time.Minute))
+		if err != nil {
+			r.Partial = true
+			continue
+		}
+		byCode := make(map[string][][]any, len(batch))
+		for _, row := range raw.Items {
+			if len(row) != 8 {
+				r.Partial = true
+				continue
+			}
+			code := str(row[0])
+			if _, ok := slices.BinarySearch(batch, code); !ok {
+				r.Partial = true
+				continue
+			}
+			byCode[code] = append(byCode[code], row)
+		}
+		for _, code := range batch {
+			tail, ok := bjClosingTrade(code, start, end, byCode[code])
+			if !ok {
+				r.Partial = true
+				continue
+			}
+			if tail == nil {
+				continue
+			}
+			var merged minuteState
+			merged.accumulate(last[code])
+			merged.accumulate(readMinutePoint(tail))
+			last[code] = merged.point(code)
+			if r.RawTimes == nil {
+				r.RawTimes = map[string]string{}
+			}
+			r.RawTimes[code] = end
+		}
+	}
+}
+
+// A confirmed empty tail (nil, true) differs from missing or ambiguous data.
+// Require the chart's mapping and a unique, empty 15:00 one-minute placeholder.
+func bjClosingTrade(code, start, end string, rows [][]any) ([]any, bool) {
+	if len(rows) != 2 {
+		return nil, false
+	}
+	first, next := rows[0], rows[1]
+	if first[1] == end {
+		first, next = next, first
+	}
+	if first[1] != start || next[1] != end || !numberPresent(next[6]) || !numberPresent(next[7]) {
+		return nil, false
+	}
+	if next[6] == 0.0 && next[7] == 0.0 {
+		return nil, true
+	}
+	if first[6] != 0.0 || first[7] != 0.0 || num(next[7]) <= 0 || !validPrice(next[2], next[3], next[4], next[5]) {
+		return nil, false
+	}
+	regular, labels := regularMinutes("stk_mins", code, "1", table{Items: rows})
+	if len(regular.Items) != 1 || labels[start] != end {
+		return nil, false
+	}
+	return regular.Items[0], true
 }
 
 func (b minutePoint) zero() bool {

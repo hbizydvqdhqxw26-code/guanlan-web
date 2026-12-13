@@ -139,7 +139,7 @@ func TestPanelMinuteSourceParity(t *testing.T) {
 	for _, tc := range []struct {
 		end           string
 		batches, bars int
-	}{{"11:00", 6, 39081}, {"15:00", 13, 94911}} {
+	}{{"11:00", 6, 39081}, {"15:00", 14, 94911}} {
 		start, calls, files := time.Now(), netCalls.Load(), reads.Load()
 		// Bypass the calculated process and every live prefix. Recompute solely
 		// from the raw window of stk_mins + morning prices + yesterday's pool.

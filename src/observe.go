@@ -420,7 +420,7 @@ func replayFrame(day, prev, until string) (*frame, error) {
 			if x.Amount <= 0 && !x.MissingAmount || x.Close <= 0 {
 				continue
 			}
-			q := quote{Code: x.Code, Name: names[x.Code], Close: x.Close, High: x.High, Open: x.Open, Low: x.Low, Amount: x.Amount}
+			q := quote{Code: x.Code, Name: names[x.Code], Close: x.Close, High: x.High, Open: x.Open, Low: x.Low, Amount: x.Amount, rawMinute: a.RawTimes[x.Code]}
 			if !x.MissingVolume && x.Shares > 0 {
 				q.Shares, q.Vol = x.Shares, studies.Hands(x.Shares)
 				q.VWAP, _ = studies.TradeAverage(q.Amount, q.Shares)
@@ -432,7 +432,7 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		if priorErr != nil && prior != nil {
 			f.sent["sampleOnly"], f.sent["priorError"] = true, priorErr.Error()
 		}
-		if len(f.rows) < len(u.listed)-len(u.suspended) || u.directoryIncomplete || u.suspensionUnknown {
+		if len(f.rows) < len(u.listed)-len(u.suspended) || u.directoryIncomplete || u.suspensionUnknown || until == "15:00" && a.Partial {
 			f.stats["sampleOnly"] = true
 			f.stats["coverage"] = coverage{Listed: len(u.listed), Expected: len(u.listed) - len(u.suspended), Suspended: len(u.suspended), Returned: a.Returned, Valid: len(f.rows), DirectoryIncomplete: u.directoryIncomplete, SuspensionUnknown: u.suspensionUnknown, State: "partial"}
 			f.sent["sampleOnly"] = true

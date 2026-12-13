@@ -345,6 +345,9 @@ type deskObservation struct {
 func (p *deskObservation) describePrice(q quote, row obj) {
 	if p.replay {
 		row["priceSource"] = "stk_mins"
+		if q.rawMinute != "" {
+			row["tradeTime"] = q.rawMinute
+		}
 		return
 	}
 	q.describeClose(p.date, row)

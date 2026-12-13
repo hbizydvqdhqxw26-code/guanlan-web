@@ -2,10 +2,9 @@ package main
 
 import (
 	"bytes"
-	"fmt"
+	"math"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,49 +157,20 @@ func TestColdMinuteWindows(t *testing.T) {
 		if end == "11:00" {
 			continue
 		}
-		closes := map[string]float64{}
+		if r.Partial || len(r.RawTimes) != 350 {
+			t.Fatalf("incomplete close: partial=%t mapped=%d", r.Partial, len(r.RawTimes))
+		}
+		byCode := map[string]minutePoint{}
 		for _, pt := range r.Last {
-			closes[pt.Code] = pt.Close
+			byCode[pt.Code] = pt
 		}
-		var diff []string
 		for _, q := range baseline.Rows {
-			if _, ok := closes[q.Code]; !ok {
-				t.Fatal("missing active", q.Code)
+			pt := byCode[q.Code]
+			if pt.Close != q.Close {
+				t.Fatal("replay close differs from daily", q.Code, pt.Close, q.Close)
 			}
-			if closes[q.Code] != q.Close {
-				diff = append(diff, q.Code)
-			}
-		}
-		slices.Sort(diff)
-		if len(diff) != 263 {
-			t.Fatal("recheck whether provider revised prices", len(diff))
-		}
-		for _, code := range diff {
-			if !strings.HasSuffix(code, ".BJ") {
-				t.Fatal("other venue", code)
-			}
-		}
-		for _, step := range []int{1, 5, 15} {
-			end := fmt.Sprintf("15:%02d", step)
-			v, e := ts("stk_mins", params{"ts_code": strings.Join(diff, ","), "freq": fmt.Sprint(step) + "min", "start_date": "2026-12-11 14:56:00", "end_date": "2026-12-11 " + end + ":00"}, "ts_code,trade_time,close,vol", 0)
-			if e != nil {
-				t.Fatal(e)
-			}
-			matched, prior := map[string]bool{}, map[string]bool{}
-			for _, bar := range v.Items {
-				c := str(bar[0])
-				k := str(bar[1])[11:16]
-				q := baseline.Rows[baseline.ByCode[c]]
-				if k == "15:00" && num(bar[2]) == closes[c] && (step != 1 || num(bar[3]) == 0) {
-					prior[c] = true
-				}
-				if k == end && num(bar[2]) == q.Close && num(bar[3]) > 0 {
-					matched[c] = true
-				}
-			}
-			t.Logf("%dmin 15:00 matches original minute=%d next %s nonzero volume matches daily=%d", step, len(prior), end, len(matched))
-			if len(prior) != len(diff) || len(matched) != len(diff) {
-				t.Fatal("closing data changed")
+			if strings.HasSuffix(q.Code, ".BJ") && (pt.Shares != q.Shares || math.Abs(pt.Amount-q.Amount) > 0.005) {
+				t.Fatal("BJ cumulative volume or amount differs from daily", q.Code, pt)
 			}
 		}
 	}

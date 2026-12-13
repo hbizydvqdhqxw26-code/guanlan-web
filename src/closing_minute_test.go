@@ -67,7 +67,7 @@ func TestBJCloseEvidence(t *testing.T) {
 			[]any{c, "2026-12-11 15:00:00", minute, v["m1_vol_1500"], v["m1_amount_1500"]},
 			[]any{c, "2026-12-11 15:01:00", v["m1_close_1501"], v["m1_vol_1501"], v["m1_amount_1501"]})
 	}
-	memo("intraday-v12-20261211-15-15:00", time.Minute, func() (processResult, error) { return a, nil })
+	memo(processKey(day, "15:00", observationStep), time.Minute, func() (processResult, error) { return a, nil })
 	for _, date := range []string{day, prev} {
 		for _, code := range []string{"000001.SH", "399106.SZ"} {
 			memo(fmt.Sprint("idxmin", code, date, "15:00", false), time.Minute, func() (map[string]obj, error) { return nil, nil })
@@ -150,6 +150,177 @@ func TestMinuteCloseAndCutoff(t *testing.T) {
 			if out["minuteTime"] != "2026-12-11 15:00:00" || out["minuteClose"] != 9.53 || replay && out["officialClose"] != nil || !replay && out["officialClose"] != 9.53 {
 				t.Error("minute endpoint", replay, out)
 			}
+		}
+	}
+}
+
+// An unchanged last price does not make the closing trade redundant. Exercise
+// both the full rebuild and a prefix ending immediately before the auction.
+func TestBJCloseReplayPrefix(t *testing.T) {
+	const day, bj, sz = "20261211", "920475.BJ", "300750.SZ"
+	const at = "2026-12-11 "
+	identitySample(t, day)
+	memo("identities:"+day, time.Minute, func() (*universe, error) {
+		return &universe{day: day, listed: map[string]bool{bj: true, sz: true}}, nil
+	})
+	bar := func(c, k string, px, n float64) []any { return []any{c, at + k + ":00", px, px, px, px, n, n * px} }
+	seed := func(codes, freq, from, to string, items [][]any) {
+		p := params{"ts_code": codes, "freq": freq, "start_date": at + from + ":00", "end_date": at + to + ":00"}
+		_, e := cached("ts2stk_mins"+string(toJSON(p))+chartMinuteFields, 0, func() (table, error) { return table{Items: items}, nil })
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	var rows [][]any
+	for _, key := range sessionKeys(observationStep, "15:00") {
+		rows = append(rows, bar(bj, key, 10, 100), bar(sz, key, 15, 200))
+	}
+	seed(sz+","+bj, "15min", "09:00", "14:45", rows[:len(rows)-2])
+	seed(sz+","+bj, "15min", "09:00", "15:00", rows)
+	seed(sz+","+bj, "15min", "15:00", "15:00", rows[len(rows)-2:])
+	seed(bj, "1min", "15:00", "15:01", [][]any{bar(bj, "15:01", 10, 30), bar(bj, "15:00", 10, 0)})
+	before := datasetReads.snapshot()["stk_mins"]
+	network := netCalls.Load()
+	earlier, e := marketProcess(day, "14:45", 15, table{}, nil, false, processResult{})
+	if e != nil || earlier.Partial || len(earlier.RawTimes) != 0 || datasetReads.snapshot()["stk_mins"] != before+1 || earlier.Last[1].Shares != 1600 {
+		t.Fatal("unexpected earlier observation", e, earlier)
+	}
+	original := string(toJSON(earlier))
+	for _, base := range []processResult{{}, earlier} {
+		r, e := marketProcess(day, "15:00", 15, table{}, nil, true, base)
+		if e != nil || r.Partial || r.Batches != 2 || len(r.RawTimes) != 1 || r.RawTimes[bj] != at+"15:01:00" || len(r.Rows) != 17 || len(r.Last) != 2 || r.BarCount != 34 || string(toJSON(r.Previous)) != string(toJSON(earlier.Last)) {
+			t.Fatal("terminal batch or prefix", e, r)
+		}
+		if x := r.Last[1]; x.Code != bj || x.Shares != 1730 || x.Amount != 17300 || x.Close != 10 || r.Last[0].Shares != 3400 {
+			t.Fatal("lost or double-counted volume", r.Last)
+		}
+	}
+	if string(toJSON(earlier)) != original || netCalls.Load() != network {
+		t.Fatal("prefix changed or unexpected request")
+	}
+	if processKey(day, "14:45", 15) != "intraday-v12-20261211-15-14:45" || processKey(day, "15:00", 15) == "intraday-v12-20261211-15-15:00" {
+		t.Fatal("cache migration must only invalidate the changed window")
+	}
+}
+
+func TestBJCloseEvidenceGaps(t *testing.T) {
+	const day, code = "20261211", "920000.BJ"
+	bar := func(k string, v any, amount float64) []any {
+		return []any{code, "2026-12-11 " + k + ":00", 10., 11., 9., 11., v, amount}
+	}
+	placeholder := bar("15:00", 0., 0)
+	tail := bar("15:01", 100., 1100)
+	for _, tc := range []struct {
+		name            string
+		rows            [][]any
+		partial, merged bool
+	}{
+		{"trade", [][]any{placeholder, tail}, false, true},
+		{"empty", [][]any{bar("15:01", 0., 0), placeholder}, false, false},
+		{"missing", [][]any{placeholder}, true, false},
+		{"duplicate", [][]any{tail, placeholder, tail}, true, false},
+		{"ambiguous", [][]any{bar("15:00", 100., 1100), tail}, true, false},
+		{"no volume", [][]any{placeholder, bar("15:01", nil, 1100)}, true, false},
+		{"later", [][]any{placeholder, bar("15:02", 100., 1100)}, true, false},
+		{"failed", nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := identitySample(t, day)
+			if tc.rows != nil {
+				data["stk_mins"] = table{Items: tc.rows}
+			}
+			original := minutePoint{Code: code, Open: 10, Low: 9.5, High: 10.5, Close: 10, Amount: 500, Shares: 50}
+			last := map[string]minutePoint{code: original}
+			r := processResult{Date: day, Through: "15:00", Step: 15}
+			r.mergeBJClose([]string{code}, last, nil)
+			if r.Partial != tc.partial || (len(r.RawTimes) > 0) != tc.merged {
+				t.Fatal(r)
+			}
+			if !tc.merged {
+				if last[code] != original {
+					t.Fatal("original bar changed", last)
+				}
+				return
+			}
+			r.mergeBJClose([]string{code}, last, nil)
+			if x := last[code]; x.Open != 10 || x.Low != 9 || x.High != 11 || x.Close != 11 || x.Shares != 150 || x.Amount != 1600 || r.Batches != 1 {
+				t.Fatal("invalid merge", x, r)
+			}
+		})
+	}
+}
+
+// Use the daily cross-section only as an independent control after replay.
+// The denominator for turnover remains the original premarket float.
+func TestBJReplayCloseReal(t *testing.T) {
+	chartHistoryTest(t)
+	const day = "20261211"
+	dates, err := calendar()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := url.Values{"view": {"table"}, "until": {"15:00"}, "venue": {"BJ"}, "fields": {"code,price,priceSource,tradeTime,volume,amount,turnover,float_shares,volume_ratio_rt,volume_ratio"}, "limit": {"6000"}}
+	replay, err := screenTable(dates, day, p)
+	if err != nil || replay["count"] != 359 || replay["sampleOnly"] == true {
+		t.Fatal(err, replay["count"], replay["sampleOnly"])
+	}
+	official, err := dayFor(day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shares, err := premarket(day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(p, "until")
+	closeTable, err := screenTable(dates, day, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ratios := map[string]any{}
+	for _, r := range closeTable["rows"].([]obj) {
+		ratios[str(r["code"])] = r["volume_ratio_rt"]
+	}
+	mapped, known := 0, 0
+	for _, r := range replay["rows"].([]obj) {
+		c := str(r["code"])
+		i, ok := official.ByCode[c]
+		if !ok || r["priceSource"] != "stk_mins" || r["volume_ratio"] != nil {
+			t.Fatal("replay source", r)
+		}
+		q := official.Rows[i]
+		if r["price"] != q.Close || r["volume"] != q.Vol || math.Abs(num(r["amount"])-q.Amount) > 0.005 {
+			t.Fatal("price/volume/amount", r)
+		}
+		floating := shares.rows[c].floating
+		if floating <= 0 || r["float_shares"] != floating || r["turnover"] != q.Shares/floating*100 || r["volume_ratio_rt"] != ratios[c] {
+			t.Fatal("dated turnover or five-day ratio", r)
+		}
+		if r["tradeTime"] != nil {
+			if r["tradeTime"] != "2026-12-11 15:01:00" {
+				t.Fatal("source time", r)
+			}
+			mapped++
+		}
+		if ratios[c] != nil {
+			known++
+		}
+		delete(ratios, c)
+	}
+	if len(ratios) != 0 || mapped != 350 || known != 357 {
+		t.Fatal(len(ratios), mapped, known)
+	}
+	t.Logf("BJ 359 checked, %d closing trades, %d valid ratios", mapped, known)
+	for _, tc := range []struct {
+		key, value    string
+		hits, unknown int
+	}{
+		{"minvolume_ratio_rt", "1.5", 774, 9}, {"minturnover", "3", 1588, 4}, {"minturnover", "5", 784, 4},
+	} {
+		query := url.Values{"view": {"table"}, "until": {"15:00"}, "fields": {"code"}, tc.key: {tc.value}}
+		hits, err := screenTable(dates, day, query)
+		if err != nil || hits["count"] != tc.hits || hits["unknown"] != tc.unknown {
+			t.Fatal(tc, err, hits["count"], hits["unknown"])
 		}
 	}
 }

@@ -277,6 +277,9 @@ func (r *securityRow) value(field string) any {
 			return r.source
 		}
 	case "tradeTime":
+		if r.rawMinute != "" {
+			return r.rawMinute
+		}
 		if r.stamp != "" {
 			return iso(r.date) + " " + r.stamp
 		}
