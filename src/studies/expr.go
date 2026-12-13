@@ -49,7 +49,7 @@ type Series struct {
 	historyOffset int
 	IsST          []bool
 	noPriceLimit  []bool
-	IsZT          []float64          // 逐日涨停事实：1=涨停，0=未涨停，NaN=未知（按当日未复权价与历史名称判定）
+	IsZT          []float64          // 逐日涨停事实：1=涨停，0=未涨停，NaN=未知（按当日未复权价与对应限价判定）
 	IsDT          []float64          // 逐日跌停事实：1=跌停，0=未跌停，NaN=未知
 	Scalars       map[string]float64 // 当日快照/四池标量（turnover, float_mv, main_net, board_count 等）
 	ScalarBounds  map[string]int     // 已确认完整窗口内缺席的有界标量下界（如 unlock_days=180, hot_rank=100）

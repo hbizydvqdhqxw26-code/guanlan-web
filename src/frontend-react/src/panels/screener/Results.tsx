@@ -15,14 +15,23 @@ import {
   dirClass,
   normalizeCode,
 } from '../../lib/format'
-import { filterable, ruleLabel, columns, units, pageSize, type Field, type Settings } from './model'
+import { filterable, ruleLabel, column, columns, units, pageSize, type Field, type Settings } from './model'
 import type { Security, Result } from './query'
 
 function cell(field: Field, value: Security[Field]) {
   if (value == null || value === '') return '—'
   if (typeof value === 'boolean') return value ? '是' : '否'
   if (typeof value === 'string') return field === 'list_date' ? iso(value) : value
+  if (field.startsWith('fx')) return fmtNum(value, 4)
   switch (columns[field][1]) {
+    case 'integer':
+      return String(value)
+    case 'point':
+      return fmtSigned(value) + '点'
+    case 'time':
+      return String(value)
+        .padStart(6, '0')
+        .replace(/(..)(..)(..)/, '$1:$2:$3')
     case 'money':
     case 'shares':
       return fmtMoney(value)
@@ -59,13 +68,13 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
   // Keep whole columns between the frozen identity and both scroll endpoints.
   const identity = viewport < 440 ? 102 : 166
   const space = viewport - identity
-  const width = visible.reduce((n, f) => n + columns[f][2], 0)
-  const widest = Math.max(...visible.map((f) => columns[f][2]), 1)
+  const width = visible.reduce((n, f) => n + column(f, settings)[2], 0)
+  const widest = Math.max(...visible.map((f) => column(f, settings)[2]), 1)
   const slot = width > space ? Math.max(widest, space / Math.max(1, Math.floor(space / widest))) : 0
   const missing = visible.filter((f) => rows.length && rows.every((r) => r[f] == null))
   const notes = [
     excluded.length ? '已排除 ' + excluded.length + ' 只' : '',
-    missing.length ? '本页缺 ' + missing.map((f) => columns[f][0]).join('、') : '',
+    missing.length ? '本页缺 ' + missing.map((f) => column(f, settings)[0]).join('、') : '',
   ]
     .filter(Boolean)
     .join(' · ')
@@ -76,8 +85,8 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
     return (
       <button
         className="screen-column-filter"
-        aria-label={'筛选' + columns[f][0]}
-        title={rule ? ruleLabel(rule) + (rule.enabled === false ? ' · 已停用' : '') : '添加条件'}
+        aria-label={'筛选' + column(f, settings)[0]}
+        title={rule ? ruleLabel(rule, settings) + (rule.enabled === false ? ' · 已停用' : '') : '添加条件'}
         data-state={rule ? (rule.enabled === false ? 'off' : 'on') : undefined}
         onClick={() => edit(f)}
       >
@@ -86,7 +95,7 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
     )
   }
   function heading(f: Field) {
-    const [label, format] = columns[f]
+    const [label, format] = column(f, settings)
     const Icon = order === 'asc' ? ArrowUp : ArrowDown
     return (
       <button
@@ -127,7 +136,7 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
             <colgroup>
               <col style={{ width: identity }} />
               {visible.map((f) => (
-                <col key={f} style={{ width: slot || columns[f][2] }} />
+                <col key={f} style={{ width: slot || column(f, settings)[2] }} />
               ))}
             </colgroup>
             <thead>
@@ -142,7 +151,7 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
                   <th
                     key={f}
                     aria-sort={by === f ? (order === 'desc' ? 'descending' : 'ascending') : undefined}
-                    data-align={columns[f][1] === 'text' ? 'left' : undefined}
+                    data-align={column(f, settings)[1] === 'text' ? 'left' : undefined}
                   >
                     {heading(f)}
                     {filterButton(f)}
@@ -167,7 +176,7 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
                   </td>
                   {visible.map((f) => {
                     const value = row[f]
-                    const [label, format] = columns[f]
+                    const [label, format] = column(f, settings)
                     const text = format === 'text' || format === 'bool'
                     const direction =
                       format === 'pct' || format === 'signed' ? value : f === 'price' ? row.change_pct : null
@@ -196,6 +205,7 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
         <span className="num">
           {time}
           {data.replay ? ' 回放' : data.live ? ' 实时' : ''}
+          {data.history?.forming ? ' · 含当前柱' : ''}
         </span>
         <span className="flex gap-3">
           <span>

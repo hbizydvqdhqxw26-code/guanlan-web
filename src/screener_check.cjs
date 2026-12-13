@@ -88,7 +88,7 @@ fs.mkdirSync(out, { recursive: true })
     await choose(a, '筛选排序字段', '涨跌幅')
     await ready()
     await confirmed('3', 1077)
-    await a.locator('.condition-plot').filter({ hasText: '5579 / 5583' }).waitFor()
+    await a.locator('.condition-plot').filter({ hasText: '1710 / 1710' }).waitFor()
     await shot('three')
     await label(a, '停用换手率条件').click()
     await ready()
@@ -111,11 +111,19 @@ fs.mkdirSync(out, { recursive: true })
       .evaluateAll((es) => es.map((e) => Number(e.getAttribute('aria-label').match(/，(\d+) 只/)[1])))
     assert.equal(
       bins.reduce((a, b) => a + b),
-      5579,
+      1710,
     )
     await plot.locator('button').nth(4).click()
     await label(a, '下限').waitFor()
-    assert.ok((await a.locator('.condition-plot').innerText()).includes('区间内 ' + bins[4] + ' 只'))
+    const sample = await api(
+      'screen?view=table&date=20261211&minamount=100000000&maxfloat_mv=15000000000&fields=turnover&limit=6000',
+    )
+    const from = Number(await label(a, '下限').inputValue()),
+      to = Number(await label(a, '上限').inputValue())
+    const picked = sample.rows.filter((r) => r.turnover >= from && r.turnover <= to).length
+    assert.ok(
+      picked >= bins[4] && (await a.locator('.condition-plot').innerText()).includes('区间内 ' + picked + ' 只'),
+    )
     const handle = label(a, '换手率分布上限')
     const box = await handle.boundingBox()
     await p.mouse.move(box.x + 6, box.y + 6)
@@ -137,6 +145,131 @@ fs.mkdirSync(out, { recursive: true })
     await firstRule('换手率', '≥ 3%')
     await label(a, '收起条件').click()
     await ready()
+  }
+  async function combinedScreen() {
+    const dialog = p.getByRole('dialog').last()
+    const maximize = async (el = a) => {
+      await el.locator('header').first().hover()
+      await label(el, '放大股票筛选').click()
+      await p.locator('[data-maximized]').waitFor()
+      await pause(350)
+    }
+    const restore = async () => {
+      await label(p, '还原').first().click()
+      await pause(350)
+    }
+
+    const pickField = async (el, name) => {
+      if (!(await el.locator('.condition-work').count())) await label(el, '添加条件').click()
+      if (await label(el, '查找其他条件').count()) await label(el, '查找其他条件').click()
+      if (!(await label(el, '选择' + name).count())) await label(el, '搜索条件').fill(name)
+      await label(el, '选择' + name).click()
+      await el.locator('.condition-heading strong').filter({ hasText: name }).waitFor()
+    }
+    const rule = async (el, field, value, op = 'min') => {
+      await pickField(el, field)
+      if (typeof value === 'boolean') await txt(el.locator('.condition-editor'), value ? '是' : '否').click()
+      else {
+        await label(el, '比较方式').selectOption(op)
+        await label(el, '条件值').fill(String(value))
+        await label(el, '应用条件').click()
+      }
+      await pause(180)
+      await ready(el)
+    }
+    const closeCond = async (el = a) => {
+      if (await label(el, '收起条件').count()) await label(el, '收起条件').click()
+    }
+
+    await label(p, '新建布局').click()
+    await add('screener')
+    await ready()
+    await maximize()
+    const waitRows = async () => {
+      await pause(400)
+      await ready()
+      console.log(await foot(a))
+    }
+    const fx = async (name) => {
+      if (!(await label(a, '搜索条件').count())) await label(a, '添加条件').click()
+      await label(a, '搜索条件').fill(name)
+      await label(a, '选择' + name).click()
+      await label(a, '技术模板').waitFor()
+      assert.equal(await label(a, '技术模板').inputValue(), name)
+    }
+    const apply = async () => {
+      await txt(a, '应用公式').click()
+      await waitRows()
+    }
+    await rule(a, '昨日涨停', true)
+    await rule(a, '触板未封', true)
+    await rule(a, '换手率', 3, 'gt')
+    await choose(a, '快速列配置', '短线与资金')
+    await waitRows()
+    assert.equal(await rows().count(), 4)
+    await shot('shortline')
+    await txt(a, '清空条件').click()
+    await choose(a, '快速列配置', '近期表现')
+    await waitRows()
+    await rule(a, '20日涨幅', '0', 'gt')
+    await fx('近期涨停')
+    await apply()
+    await fx('站上均线')
+    await apply()
+    await label(a, '清除条件搜索').click()
+    await txt(a.locator('.condition-categories'), '技术与公式').click()
+    await shot('history')
+    assert.match(await foot(a), /命中 292/)
+    await fx('自定义公式')
+    await label(a, '公式列名').fill('偏离MA20%')
+    await label(a, '公式表达式').fill('(close / ma(close,20) - 1) * 100')
+    await txt(a, '按此排序').click()
+    await apply()
+    await shot('numeric')
+    assert.equal(await first(), '002268.SZ')
+    await txt(a, '清空条件').click()
+    await closeCond()
+    await choose(a, '证券范围', '指定代码')
+    await label(p, '证券代码集合').fill(
+      '300750.SZ,000001.SZ,600519.SH,688027.SH,601869.SH,002685.SZ,002786.SZ,000858.SZ,300146.SZ,601318.SH,300059.SZ,002594.SZ',
+    )
+    await txt(dialog, '应用范围').click()
+    await choose(a, '快速列配置', '基础行情')
+    await waitRows()
+    await fx('底确认')
+    await apply()
+    await fx('箱体突破')
+    await apply()
+    await label(a, '切换箱体突破(1)连接方式').click()
+    await waitRows()
+    await label(a, '清除条件搜索').click()
+    await txt(a.locator('.condition-categories'), '技术与公式').click()
+    await shot('signal')
+    assert.ok((await rows().allTextContents()).some((s) => s.includes('华东重机')))
+    assert.ok((await rows().allTextContents()).some((s) => s.includes('汤臣倍健')))
+    await closeCond()
+    await restore()
+    await shot('signal-normal')
+    await txt(a, '清空条件').click()
+    await maximize()
+    await fx('均线多头')
+    await apply()
+    await fx('超过历史均量')
+    await apply()
+    await fx('MACD 金叉')
+    await apply()
+    await label(a, '切换MACD 金叉(12,26,9)连接方式').click()
+    await waitRows()
+    assert.ok((await rows().allTextContents()).some((s) => s.includes('宁德时代')))
+    await shot('macd')
+    await closeCond()
+    await restore()
+    await require('./replay_controls.cjs').setObservation(p, '11:00')
+    await a.locator('.screen-foot').filter({ hasText: '11:00' }).waitFor({ timeout: 60000 })
+    await maximize()
+    await shot('replay-history')
+    console.log('replay', await foot(a))
+    await restore()
   }
   const foot = (el) => el.locator('.screen-foot').innerText()
   try {
@@ -229,7 +362,7 @@ fs.mkdirSync(out, { recursive: true })
     assert.equal(data.rows[0].volume_ratio_rt, 1.2555)
     assert.equal(await rows().first().locator('[data-field=turnover]').innerText(), '0.48%')
     assert.equal(await rows().first().locator('[data-field=volume_ratio_rt]').innerText(), '1.26')
-    assert.equal(await rows().first().locator('[data-field=volume_ratio]').innerText(), '—')
+    assert.equal(await rows().first().locator('[data-field=volume_ratio]').count(), 0)
     await shot('morning')
     await choose(a, '快速列配置', '日内量价')
     await ready()
@@ -248,6 +381,8 @@ fs.mkdirSync(out, { recursive: true })
       )
     }
     await shot('morning-prices')
+    await require('./replay_controls.cjs').setObservation(p, '')
+    await combinedScreen()
     assert.deepEqual(errors, [])
     console.log('requests', requests.length, 'errors', errors.slice(0, 5))
   } catch (e) {

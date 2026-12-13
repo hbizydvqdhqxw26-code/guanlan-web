@@ -20,11 +20,21 @@ func priceBands(day string) (table, error) {
 	})
 }
 
+// Explicit no-limit sentinel pairs from the three exchange feeds.
+// A missing or malformed limit row does not establish an unbounded session.
+func unbounded(row []any) bool {
+	if len(row) != 5 || !numberPresent(row[3]) || !numberPresent(row[4]) {
+		return false
+	}
+	up, down := num(row[3]), num(row[4])
+	return (up == 999999.999 || up == 99999.999) && down == 0.01 || up == 99999.99 && down == 0
+}
+
 // Only unadjusted observations use the day's published stk_limit pair.
 // An unbounded session has no price at which a hit can be inferred.
 func limitPrices(row []any) (up, down float64) {
 	up, down = num(row[3]), num(row[4])
-	if !(up > down && down > 0) || up == 999999.999 && down == 0.01 {
+	if !(up > down && down > 0) || unbounded(row) {
 		return 0, 0
 	}
 	return up, down

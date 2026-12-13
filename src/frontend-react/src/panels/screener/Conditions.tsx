@@ -1,4 +1,5 @@
-import { useState, useLayoutEffect, useRef } from 'react'
+import { FormulaEditor, examples } from './FormulaEditor'
+import { Fragment, useState, useLayoutEffect, useRef } from 'react'
 import { Check, ChevronDown, Plus, Search, Info, X } from 'lucide-react'
 import { get } from '../../core/backend'
 import { useFeed } from '../../core/feed'
@@ -11,7 +12,11 @@ import {
   newRule,
   ruleLabel,
   ruleError,
-  scopeArgs,
+  column,
+  formulaTitle,
+  sampleArgs,
+  withoutRule,
+  type FormulaID,
   type Field,
   type Rule,
   type Settings,
@@ -23,11 +28,23 @@ interface Props {
   settings: Settings
   active: Field | null
   pick: (field: Field | null) => void
-  update: (rules: Rule[]) => void
+  patch: (settings: Partial<Settings>) => void
+  asof?: string
   watch?: string[]
 }
 
-export function Conditions({ settings: s, active, pick, update, watch }: Props) {
+export function Conditions({ settings: s, active, pick, patch, watch, asof }: Props) {
+  const update = (rules: Rule[]) => patch({ rules })
+  const [template, choose] = useState('')
+  function start(name: string) {
+    const id = Array.from({ length: 12 }, (_, i) => `fx${i + 1}` as FormulaID).find(
+      (id) => !s.formulas?.some((f) => f.id === id),
+    )
+    if (id) {
+      choose(name)
+      select(id)
+    }
+  }
   const { w } = usePanelContainerSize()
   const lane = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -55,54 +72,70 @@ export function Conditions({ settings: s, active, pick, update, watch }: Props) 
   function replace(rule: Rule) {
     update(
       s.rules.some((r) => r.field === rule.field)
-        ? s.rules.map((r) => (r.field === rule.field ? rule : r))
+        ? s.rules.map((r) => (r.field === rule.field ? { ...rule, or: r.or } : r))
         : [...s.rules, rule],
     )
   }
   function remove(f: Field) {
-    update(s.rules.filter((r) => r.field !== f))
+    update(withoutRule(s.rules, f))
   }
   return (
     <>
       {(!active || s.rules.length > 0) && (
         <div className="screen-rules" ref={lane}>
           {s.rules.length > 0 ? (
-            <span className="condition-label" title="同时满足已勾选的条件">
+            <span
+              className="condition-label"
+              title="点击条件之间的且或或切换。且优先，同组全部满足，不同组满足任一即可"
+            >
               已启用 {s.rules.filter((r) => r.enabled !== false).length}/{s.rules.length}
             </span>
           ) : (
             <span className="condition-label">常用条件</span>
           )}
-          {s.rules.map((r) => {
+          {s.rules.map((r, i) => {
             const enabled = r.enabled !== false
-            const name = columns[r.field][0]
+            const name = column(r.field, s)[0]
             return (
-              <span key={r.field} className="screen-chip" data-current={r.field === active} data-disabled={!enabled}>
-                <button
-                  role="checkbox"
-                  aria-checked={enabled}
-                  aria-label={(enabled ? '停用' : '启用') + name + '条件'}
-                  title={enabled ? '停用并保留参数' : '启用条件'}
-                  onClick={() => replace({ ...r, enabled: !enabled })}
-                >
-                  <span>{enabled && <Check size={10} strokeWidth={3} />}</span>
-                </button>
-                <button
-                  className="truncate hover:text-accent"
-                  aria-label={'编辑' + name + '条件'}
-                  title={ruleLabel(r)}
-                  onClick={() => select(r.field)}
-                >
-                  {ruleLabel(r)}
-                </button>
-                <button
-                  className="px-1.5 text-faint hover:text-fg"
-                  aria-label={'删除' + name + '条件'}
-                  onClick={() => remove(r.field)}
-                >
-                  <X size={12} />
-                </button>
-              </span>
+              <Fragment key={r.field}>
+                {i > 0 && (
+                  <button
+                    className="scan-join"
+                    aria-pressed={!!r.or}
+                    aria-label={'切换' + name + '连接方式'}
+                    title="切换且 / 或 · 且优先于或"
+                    onClick={() => update(s.rules.map((x, j) => (i === j ? { ...r, or: !r.or } : x)))}
+                  >
+                    {r.or ? '或' : '且'}
+                  </button>
+                )}
+                <span className="screen-chip" data-current={r.field === active} data-disabled={!enabled}>
+                  <button
+                    role="checkbox"
+                    aria-checked={enabled}
+                    aria-label={(enabled ? '停用' : '启用') + name + '条件'}
+                    title={enabled ? '停用并保留参数' : '启用条件'}
+                    onClick={() => replace({ ...r, enabled: !enabled })}
+                  >
+                    <span>{enabled && <Check size={10} strokeWidth={3} />}</span>
+                  </button>
+                  <button
+                    className="truncate hover:text-accent"
+                    aria-label={'编辑' + name + '条件'}
+                    title={ruleLabel(r, s)}
+                    onClick={() => select(r.field)}
+                  >
+                    {ruleLabel(r, s)}
+                  </button>
+                  <button
+                    className="px-1.5 text-faint hover:text-fg"
+                    aria-label={'删除' + name + '条件'}
+                    onClick={() => remove(r.field)}
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              </Fragment>
             )
           })}
           {s.rules.length > 0 ? (
@@ -121,7 +154,7 @@ export function Conditions({ settings: s, active, pick, update, watch }: Props) 
       )}
       {active && (
         <div className="condition-work" aria-label="条件编辑区">
-          {(!narrow || browse) && <Library selected={active} rules={s.rules} select={select} />}
+          {(!narrow || browse) && <Library selected={active} settings={s} select={select} start={start} />}
           {(!narrow || !browse) && (
             <div className="condition-main">
               {narrow && (
@@ -130,13 +163,23 @@ export function Conditions({ settings: s, active, pick, update, watch }: Props) 
                   <ChevronDown size={12} />
                 </button>
               )}
-              {def ? (
+              {active.startsWith('fx') ? (
+                <FormulaEditor
+                  key={active + template}
+                  id={active as FormulaID}
+                  initial={template}
+                  s={s}
+                  update={patch}
+                  close={() => pick(null)}
+                />
+              ) : def ? (
                 <RuleEditorFields
                   key={active}
                   field={active}
                   def={def}
                   saved={existing}
-                  scope={scopeArgs(s.scope, watch)}
+                  asof={asof}
+                  scope={sampleArgs(s, active, watch)}
                   save={replace}
                   remove={() => remove(active)}
                 />
@@ -153,10 +196,28 @@ export function Conditions({ settings: s, active, pick, update, watch }: Props) 
   )
 }
 
-function Library({ selected, rules, select }: { selected: Field; rules: Rule[]; select: (f: Field) => void }) {
+function Library({
+  selected,
+  settings,
+  select,
+  start,
+}: {
+  selected: Field
+  settings: Settings
+  select: (f: Field) => void
+  start: (name: string) => void
+}) {
+  const { rules, formulas = [] } = settings
   const [category, group] = useState('常用')
   const [search, find] = useState('')
   const q = search.trim().toLowerCase()
+  const technical = category === '技术与公式'
+  const templates = q
+    ? examples.filter((e) => (e.name + ' ' + e.build(e.params.map((a) => a[1]))).toLowerCase().includes(q))
+    : technical
+      ? examples
+      : []
+  const saved = q ? formulas.filter((f) => (f.name + f.expr).toLowerCase().includes(q)) : technical ? formulas : []
   const items = q
     ? fields.filter(
         (f) =>
@@ -168,7 +229,9 @@ function Library({ selected, rules, select }: { selected: Field; rules: Rule[]; 
       )
     : category === '常用'
       ? frequent
-      : categories[category as keyof typeof categories].filter(filterable)
+      : technical
+        ? []
+        : categories[category as keyof typeof categories].filter(filterable)
   return (
     <section className="condition-library" aria-label="条件库">
       <div className="flex items-center gap-2">
@@ -216,6 +279,29 @@ function Library({ selected, rules, select }: { selected: Field; rules: Rule[]; 
         ))}
       </div>
       <div className="condition-items">
+        {saved.map((f) => (
+          <button
+            key={f.id}
+            className="condition-choice col-span-2 min-w-0"
+            aria-pressed={selected === f.id}
+            title={formulaTitle(f) + ' · ' + f.expr}
+            onClick={() => select(f.id)}
+          >
+            <span className="truncate">ƒ {formulaTitle(f)}</span>
+          </button>
+        ))}
+        {templates.map((e) => (
+          <button
+            key={e.name}
+            className="condition-choice"
+            aria-label={'选择' + e.name}
+            disabled={formulas.length >= 12}
+            title={formulas.length >= 12 ? '已保存 12 个公式，请编辑已有公式' : e.name}
+            onClick={() => start(e.name)}
+          >
+            {e.name}
+          </button>
+        ))}
         {items.map((f) => {
           const item = rules.find((r) => r.field === f)
           return (
@@ -232,7 +318,9 @@ function Library({ selected, rules, select }: { selected: Field; rules: Rule[]; 
             </button>
           )
         })}
-        {!items.length && <span className="col-span-full p-2 text-muted">未找到可用条件</span>}
+        {!items.length && !templates.length && !saved.length && (
+          <span className="col-span-full p-2 text-muted">未找到可用条件</span>
+        )}
       </div>
     </section>
   )
@@ -241,6 +329,8 @@ function Library({ selected, rules, select }: { selected: Field; rules: Rule[]; 
 const ops = [
   ['min', '≥', '大于等于', '>='],
   ['max', '≤', '小于等于', '<='],
+  ['gt', '>', '大于', '>='],
+  ['lt', '<', '小于', '<='],
   ['range', '区间', '闭区间', 'between'],
   ['eq', '=', '等于', 'between'],
 ] as const
@@ -251,7 +341,9 @@ function RuleEditorFields({
   save,
   remove,
   scope,
+  asof,
 }: {
+  asof?: string
   field: Field
   def: Definition
   saved?: Rule
@@ -410,6 +502,7 @@ function RuleEditorFields({
       </form>
       {def.histogram && (
         <Distribution
+          asof={asof}
           scope={scope}
           draft={rule}
           set={(v) => {

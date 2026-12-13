@@ -7,20 +7,21 @@ import { bounds, displayInput, histogram } from './conditionModel'
 import { distribution } from './query'
 import { columns, type Rule } from './model'
 
-type Props = { scope: Record<string, string> | null; draft: Rule; set: (v: Rule) => void }
-export function Distribution({ scope, draft, set }: Props) {
-  const { point, snapshot } = useScene()
+type Props = { asof?: string; scope: Record<string, string> | null; draft: Rule; set: (v: Rule) => void }
+export function Distribution({ asof, scope, draft, set }: Props) {
+  const { point: scene, snapshot } = useScene()
+  const point = { ...scene, asof }
   const { field, unit } = draft
   const key =
     scope && snapshot.data
       ? 'web:screen:' +
-        JSON.stringify({ distribution: field, ...scope, date: point.date, until: point.until, live: !!point.asof })
+        JSON.stringify({ distribution: field, ...scope, date: point.date, until: point.until, asof: point.asof })
       : null
   const feed = useVersionedFeed(
     key,
     point.asof,
     async () => ({ data: await distribution({ ...scope, ...point }, field) }),
-    120000,
+    scope?.formulas ? 3600000 : 120000,
     (r) => r.asof,
   )
   const data = feed.data
@@ -36,9 +37,21 @@ export function Distribution({ scope, draft, set }: Props) {
   const { lo, hi } = bounds(draft)
   const i = lo == null ? 0 : bins.findIndex((b) => b.max >= lo)
   const j = hi == null ? bins.length : bins.reduce((last, b, k) => (b.min <= hi ? k + 1 : last), 0)
-  const within = data.values.filter((x) => (lo == null || x >= lo) && (hi == null || x <= hi)).length
+  const within = data.values.filter(
+    (x) =>
+      (lo == null || (draft.op === 'gt' ? x > lo : x >= lo)) && (hi == null || (draft.op === 'lt' ? x < hi : x <= hi)),
+  ).length
   function pick(a: number, b: number) {
-    set({ ...draft, op: 'range', value: displayInput(a, unit), end: displayInput(b, unit) })
+    const digits = unit === '亿元' || unit === '万元' ? 4 : unit === '手' || unit === '股' ? 2 : 3
+    // Round outwards. Count the displayed inclusive interval, including any
+    // neighbours it picked up, using exactly the draft sent to the server.
+    const endpoint = (x: number, upper: boolean) => {
+      const raw = displayInput(x, unit)
+      if ((raw.split('.')[1]?.length ?? 0) <= digits) return raw
+      const v = Number(raw) * 10 ** digits
+      return String((upper ? Math.ceil(v) : Math.floor(v)) / 10 ** digits)
+    }
+    set({ ...draft, op: 'range', value: endpoint(a, false), end: endpoint(b, true) })
   }
   function slide([from, to]: number[]) {
     const nonempty = bins.slice(from, to).filter((b) => b.count)
@@ -49,10 +62,14 @@ export function Distribution({ scope, draft, set }: Props) {
       <div className="flex flex-wrap items-center justify-between gap-x-2 text-muted">
         <span
           title={
-            '当前范围 ' + data.count + ' 只，未应用搜索词和条件 · ' + data.at + '。极端值集中于两端，柱高代表证券数'
+            '当前范围 ' +
+            data.count +
+            ' 只，已应用搜索和其余启用条件，不含当前字段 · ' +
+            data.at +
+            '。极端值集中于两端，柱高代表证券数'
           }
         >
-          筛选前 · 有效 {data.values.length} / {data.count}
+          其余条件 · 有效 {data.values.length} / {data.count}
         </span>
         <span className="text-accent" title="仅按编辑中的区间统计，点应用后与其他条件一起筛选">
           区间内 {within} 只

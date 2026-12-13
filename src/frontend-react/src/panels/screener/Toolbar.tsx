@@ -4,14 +4,14 @@ import { ArrowDownWideNarrow, ArrowUpNarrowWide, Columns3, SlidersHorizontal, Ch
 import { SelectMenu } from '../../ui/SelectMenu'
 import type { PanelInstance } from '../../core/appState'
 import { BoardEditor, CodeEditor, FieldEditor } from './Editors'
-import { fields, columns, scopes, presets, type Field, type Scope, type Settings } from './model'
+import { fields, column, scopes, presets, type Field, type Scope, type Settings } from './model'
 
-const sortOptions = fields.map((value) => ({ value, label: columns[value][0] }))
 const groups = Object.keys(presets).map((value) => ({ value, label: value }))
 type Editor = 'industry' | 'concept' | 'codes' | 'fields'
 
 export function Toolbar({
   panel,
+  asof,
   watch,
   active,
   pick,
@@ -20,11 +20,16 @@ export function Toolbar({
 }: {
   panel: PanelInstance
   watch?: string[]
+  asof?: string
   active: Field | null
   pick: (field: Field | null) => void
   settings: Settings
   update: (patch: Partial<Settings>) => void
 }) {
+  const sortOptions = [...(s.formulas ?? []).map((f) => f.id), ...fields].map((value) => ({
+    value,
+    label: column(value, s)[0],
+  }))
   const [editor, edit] = useState<Editor | null>(null)
   const [text, set] = useState(s.q)
   const close = () => edit(null)
@@ -142,8 +147,10 @@ export function Toolbar({
         </div>
       </div>
       {s.q && text !== s.q && <span className="truncate px-3 text-xs text-muted">当前搜索 · {s.q}</span>}
-      <Conditions settings={s} active={active} pick={pick} watch={watch} update={(rules) => update({ rules })} />
-      {editor === 'fields' && <FieldEditor visible={s.visible} apply={(visible) => apply({ visible })} close={close} />}
+      <Conditions settings={s} active={active} pick={pick} watch={watch} asof={asof} patch={update} />
+      {editor === 'fields' && (
+        <FieldEditor settings={s} visible={s.visible} apply={(visible) => apply({ visible })} close={close} />
+      )}
       {editor === 'codes' && <CodeEditor scope={s.scope} close={close} apply={scope} />}
       {(editor === 'concept' || editor === 'industry') && (
         <BoardEditor group={editor} panel={panel} close={close} apply={scope} />

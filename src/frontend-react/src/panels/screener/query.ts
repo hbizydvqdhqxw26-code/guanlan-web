@@ -29,6 +29,11 @@ export interface Result {
   directoryIncomplete: boolean
   suspensionUnknown: boolean
   stUnknown?: boolean
+  historyError?: string
+  history?: { forming: boolean; factorMissing: number; recursive: boolean }
+  poolError?: string
+  priorPoolError?: string
+  fundError?: string
   shareError?: string
   basicError?: string
   error?: string
@@ -57,6 +62,10 @@ export async function requestPage(args: Args) {
 
 export function partialMessage(data: Result) {
   if (data.error) return '行情暂不可用 · ' + data.error
+  if (data.historyError) return '历史序列未核全 · ' + data.historyError
+  if (data.history?.factorMissing) return data.history.factorMissing + ' 只复权因子不完整，相关读数留空'
+  if (data.poolError || data.priorPoolError || data.fundError)
+    return '正式名单或资金未核全 · ' + (data.poolError || data.priorPoolError || data.fundError)
   if (data.supplemented) return '收盘过渡 · 含实时补充报价，悬停查看成交时间'
   if (data.directoryIncomplete) return '证券目录未核全'
   if (data.sampleOnly || data.suspensionUnknown || data.stUnknown || data.shareError || data.basicError)
@@ -72,7 +81,7 @@ export async function chartList(args: Args, shown: Result) {
   return rows.map((r) => ({ code: r.code, name: r.name || r.code }))
 }
 
-// Distribution samples cover the entire selected universe, before q and conditions.
+// Distribution samples cover all matches of the search and remaining active rules.
 export async function distribution(args: Args, field: Field) {
   const query = {
     ...args,
@@ -84,7 +93,7 @@ export async function distribution(args: Args, field: Field) {
     offset: '0',
   }
   const first = await requestPage(query)
-  if (first.error || first.scopeCount !== first.count) throw new Error(first.error || '证券范围不完整')
+  if (first.error || first.historyError) throw new Error(first.error || first.historyError)
   const rows = await completeRows(query, first, first)
   return {
     values: rows.map((r) => r[field]).filter((x): x is number => typeof x === 'number' && Number.isFinite(x)),

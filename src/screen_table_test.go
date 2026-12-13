@@ -14,9 +14,9 @@ func TestTableConditions(t *testing.T) {
 		t.Fatal("condition metadata must not read market data", err)
 	}
 	fields := v.(obj)["fields"].(obj)
-	for _, id := range tableFields {
+	for _, id := range slices.Concat(tableFields, scanFields) {
 		d, ok := fields[id].(obj)
-		if ok != (tableNumber(id) || id == "is_st" || id == "suspended") {
+		if ok != (tableNumber(id) || tableBool(id)) {
 			t.Fatal("filter availability", id)
 		}
 		if ok && (str(d["summary"]) == "" || len(d["ops"].([]string)) == 0) {
@@ -158,6 +158,8 @@ func TestTableLiveVersion(t *testing.T) {
 		f.shares = readEquity(day, table{Items: [][]any{{a, day, nil, 80.}, {b, day, 120., nil}, {c, shift(day, -1), 100., 90.}}}).rows
 		f.st = map[string]bool{b: true}
 		f.applyLiveFacts(directory{Names: u.names})
+		f.sample = &sample{median: 1, rows: map[string]tick{a: {sec: 39601, pct: 2, amount: 2040000}}}
+		f.base = &sample{median: 0.25, rows: map[string]tick{a: {sec: 39301, pct: 1, amount: 2000000}}}
 		newer := *f
 		newer.at = iso(day) + " 11:00:02.000"
 		newer.rows = slices.Clone(f.rows)
@@ -189,6 +191,12 @@ func TestTableLiveVersion(t *testing.T) {
 		}
 		if got := queryTable(t, pin+"&minvolume_ratio_rt=1.1109&maxvolume_ratio_rt=1.1109"); got["count"] != 1 || got["unknown"] != 2 {
 			t.Fatal(got)
+		}
+		expressions := url.QueryEscape(`[{"id":"fx1","kind":"number","expr":"turnover + change_pct"},{"id":"fx2","kind":"bool","expr":"volume > ref(ma(volume,5),1)"}]`)
+		live := queryTable(t, pin+"&fields=code,delta_pct,delta_amount,relative,delta_relative,fx1,fx2,main_net,in_zt&codes="+a+"&formulas="+expressions)
+		row := live["rows"].([]obj)[0]
+		if row["fx1"] != 3.25 || row["fx2"] != false || row["delta_pct"] != 1. || row["delta_amount"] != 40000. || row["relative"] != 1. || row["delta_relative"] != 0.25 || row["in_zt"] != nil || row["main_net"] != nil {
+			t.Fatal(live)
 		}
 		if mem["raw"+day] != nil {
 			t.Fatal("read full observation-day daily to compute live ratio")

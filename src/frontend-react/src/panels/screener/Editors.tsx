@@ -7,13 +7,18 @@ import { useScene } from '../../core/projection'
 import { useStore } from '../../core/store'
 import { app, panelSector, type PanelInstance } from '../../core/appState'
 import { FeedGate } from '../../canvas/PanelStates'
-import { categories, columns, parseCodes, presets, scopes, type Field, type Scope } from './model'
+import { categories, column, type Settings, parseCodes, presets, scopes, type Field, type Scope } from './model'
 
 type Edit<T> = { close: () => void; apply: (value: T) => void }
 const choice =
   'rounded-ctl border border-line px-2.5 py-1.5 text-xs hover:bg-hover aria-pressed:border-accent/40 aria-pressed:bg-accent/10 aria-pressed:text-accent'
 
-export function FieldEditor({ visible, close, apply }: Edit<Field[]> & { visible: Field[] }) {
+export function FieldEditor({
+  settings,
+  visible,
+  close,
+  apply,
+}: Edit<Field[]> & { settings: Settings; visible: Field[] }) {
   const [selected, set] = useState(visible)
   const remove = (field: Field) => set(selected.filter((f) => f !== field))
   function move(index: number, by: number) {
@@ -53,7 +58,10 @@ export function FieldEditor({ visible, close, apply }: Edit<Field[]> & { visible
       </div>
       <div className="grid gap-5 text-xs sm:grid-cols-[minmax(0,1fr)_210px]">
         <div className="space-y-3">
-          {Object.entries(categories).map(([group, items]) => (
+          {Object.entries({
+            ...categories,
+            ...(settings.formulas?.length ? { 公式: settings.formulas.map((x) => x.id) as Field[] } : {}),
+          }).map(([group, items]) => (
             <div key={group}>
               <h4 className="mb-1 text-[11px] font-medium text-muted">{group}</h4>
               <div className="grid grid-cols-3 gap-x-1 md:grid-cols-4">
@@ -68,7 +76,7 @@ export function FieldEditor({ visible, close, apply }: Edit<Field[]> & { visible
                         checked={fixed || selected.includes(f)}
                         onChange={(e) => (e.target.checked ? set([...selected, f]) : remove(f))}
                       />
-                      {columns[f][0]}
+                      {column(f, settings)[0]}
                     </label>
                   )
                 })}
@@ -87,11 +95,11 @@ export function FieldEditor({ visible, close, apply }: Edit<Field[]> & { visible
             {selected.map((f, i) => (
               <li key={f} className="flex items-center gap-0.5 border-b border-row-line py-0.5">
                 <span className="num w-5 text-center text-faint">{i + 1}</span>
-                <span className="flex-1">{columns[f][0]}</span>
+                <span className="flex-1">{column(f, settings)[0]}</span>
                 <button
                   className="ib disabled:opacity-25"
                   disabled={!i}
-                  aria-label={'上移' + columns[f][0]}
+                  aria-label={'上移' + column(f, settings)[0]}
                   onClick={() => move(i, -1)}
                 >
                   <ArrowUp size={13} />
@@ -99,12 +107,12 @@ export function FieldEditor({ visible, close, apply }: Edit<Field[]> & { visible
                 <button
                   className="ib disabled:opacity-25"
                   disabled={i === selected.length - 1}
-                  aria-label={'下移' + columns[f][0]}
+                  aria-label={'下移' + column(f, settings)[0]}
                   onClick={() => move(i, 1)}
                 >
                   <ArrowDown size={13} />
                 </button>
-                <button className="ib" aria-label={'移除' + columns[f][0]} onClick={() => remove(f)}>
+                <button className="ib" aria-label={'移除' + column(f, settings)[0]} onClick={() => remove(f)}>
                   <X size={13} />
                 </button>
               </li>

@@ -162,6 +162,20 @@ func chartTable(api string, p params, fields, anchor string) (table, error) {
 	})
 }
 
+func rawChartBar(r []any, index bool) studies.BarInput {
+	d := str(r[1])
+	b := studies.BarInput{Date: iso(d), RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), PrevClose: missingNumber(r[6]), Volume: positiveField(r[8]), Amount: dailyYuan(positiveField(r[9])), Turnover: math.NaN()}
+	if !index {
+		b.PrevClose, b.ReferenceSource = reference(r[6], false, 0)
+		b.UnverifiedPrevClose = !(b.PrevClose > 0)
+		if b.UnverifiedPrevClose {
+			b.PrevClose = math.NaN()
+		}
+	}
+	checkPrices(&b)
+	return b
+}
+
 // The fixed prefix, including corporate actions, is independent of visible page count.
 func (c chartWindow) daily() (chartSeries, error) {
 	feed := "daily"
@@ -237,15 +251,7 @@ func (c chartWindow) daily() (chartSeries, error) {
 		if r[8] == 0.0 && r[9] == 0.0 {
 			continue
 		}
-		b := studies.BarInput{Date: iso(d), RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), PrevClose: missingNumber(r[6]), Volume: positiveField(r[8]), Amount: dailyYuan(positiveField(r[9])), Turnover: math.NaN()}
-		if !c.index {
-			b.PrevClose, b.ReferenceSource = reference(r[6], false, 0)
-			b.UnverifiedPrevClose = !(b.PrevClose > 0)
-			if b.UnverifiedPrevClose {
-				b.PrevClose = math.NaN()
-			}
-		}
-		checkPrices(&b)
+		b := rawChartBar(r, c.index)
 		if t, ok := turn[d]; ok {
 			b.Turnover = t
 		} else {

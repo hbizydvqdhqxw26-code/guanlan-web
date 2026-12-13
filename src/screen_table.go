@@ -22,7 +22,7 @@ var tableFields = strings.Fields(`code name exchange board list_date industry is
 // Derive both ratio controls from the same multiples, keeping their data sources distinct.
 func tableConditions() obj {
 	fields := obj{}
-	for _, id := range tableFields {
+	for _, id := range slices.Concat(tableFields, scanFields) {
 		key := id
 		switch id {
 		case "volume_ratio_rt":
@@ -31,10 +31,16 @@ func tableConditions() obj {
 			key = "price"
 		}
 		def, _ := studies.FieldByID(key)
-		if !tableNumber(id) && id != "is_st" && id != "suspended" {
+		if !tableNumber(id) && !tableBool(id) {
 			continue
 		}
 		kind := def.Kind
+		if tableBool(id) {
+			kind = "bool"
+		} else if kind == "time" {
+			kind = "number"
+			def.Presets = nil
+		}
 		if kind == "" {
 			kind = "number"
 		}
@@ -146,6 +152,9 @@ func tableConditions() obj {
 		case "vwap":
 			summary = "同一时段的成交额除以累计成交股数。"
 		}
+		if more := scanSummary(id); more != "" {
+			summary = more
+		}
 		fields[id] = obj{"kind": kind, "ops": ops, "scaleHint": def.ScaleHint, "presets": presets, "summary": summary,
 			"histogram": def.Histogram || id == "total_mv" || id == "price" || id == "amplitude" || id == "volume"}
 	}
@@ -153,6 +162,9 @@ func tableConditions() obj {
 }
 
 func tableNumber(field string) bool {
+	if slices.Contains(scanFields, field) {
+		return !tableBool(field)
+	}
 	if !slices.Contains(tableFields, field) {
 		return false
 	}
@@ -178,27 +190,35 @@ type tableRequest struct {
 	asc           bool
 	offset, limit int
 	conditions    []tableCondition
+	formulas      []tableFormula
+	custom        bool
+	where         *tableFilter
+	deps          map[string]bool
+	plan          scanPlan
 }
 
 func (s tableRequest) needs(field string) bool {
-	return field == s.sort || slices.Contains(s.fields, field) ||
+	return s.deps[field] || field == s.sort || slices.Contains(s.fields, field) ||
 		slices.ContainsFunc(s.conditions, func(c tableCondition) bool { return c.field == field })
 }
 
 func parseTableRequest(p url.Values) (tableRequest, error) {
 	s := tableRequest{fields: tableFields, sort: "amount", limit: 100}
+	if err := s.parseRules(p.Get("formulas"), p.Get("where")); err != nil {
+		return s, err
+	}
 	for k, values := range p {
 		if len(values) != 1 || k != "q" && strings.TrimSpace(values[0]) == "" {
 			return s, fmt.Errorf("参数 %s 须有唯一非空值", k)
 		}
 		v := strings.TrimSpace(values[0])
 		switch k {
-		case "view", "date", "asof", "until", "q", "board", "venue", "exchange", "codes":
+		case "formulas", "where", "view", "date", "asof", "until", "q", "board", "venue", "exchange", "codes":
 		case "fields":
 			s.fields = nil
 			for _, name := range strings.Split(v, ",") {
 				name = strings.TrimSpace(name)
-				if !slices.Contains(tableFields, name) {
+				if !s.allows(name) {
 					return s, fmt.Errorf("不支持的字段 %q", name)
 				}
 				if !slices.Contains(s.fields, name) {
@@ -206,7 +226,7 @@ func parseTableRequest(p url.Values) (tableRequest, error) {
 				}
 			}
 		case "sort":
-			if !slices.Contains(tableFields, v) {
+			if !s.allows(v) {
 				return s, fmt.Errorf("不支持的排序字段 %q", v)
 			}
 			s.sort = v
@@ -225,14 +245,16 @@ func parseTableRequest(p url.Values) (tableRequest, error) {
 			} else {
 				s.limit = min(n, 6000)
 			}
-		case "is_st", "suspended":
-			b, err := strconv.ParseBool(v)
-			if err != nil {
-				return s, fmt.Errorf("%s 须为布尔值", k)
-			}
-			s.conditions = append(s.conditions, tableCondition{k, "=", b})
 		default:
-			if !(strings.HasPrefix(k, "min") || strings.HasPrefix(k, "max")) || !tableNumber(k[3:]) {
+			if s.boolean(k) {
+				b, err := strconv.ParseBool(v)
+				if err != nil {
+					return s, fmt.Errorf("%s 须为布尔值", k)
+				}
+				s.conditions = append(s.conditions, tableCondition{k, "=", b})
+				continue
+			}
+			if !(strings.HasPrefix(k, "min") || strings.HasPrefix(k, "max")) || !s.numeric(k[3:]) {
 				return s, fmt.Errorf("不支持的证券表参数 %q", k)
 			}
 			n, err := checkedFloat(v)
@@ -242,7 +264,8 @@ func parseTableRequest(p url.Values) (tableRequest, error) {
 			s.conditions = append(s.conditions, tableCondition{k[3:], k[:3], n})
 		}
 	}
-	return s, nil
+	err := s.prepare()
+	return s, err
 }
 
 func exchangeCode(v string) string {
@@ -313,6 +336,12 @@ func tableScope(u *universe, anchor string, p url.Values) ([]string, []string, e
 // False dominates an unknown value in an AND, independent of parameter order.
 func (s tableRequest) matches(r *securityRow) studies.EvalOutcome {
 	result := studies.EvalHit
+	if s.where != nil {
+		result = s.where.matches(r)
+		if result == studies.EvalMiss {
+			return result
+		}
+	}
 	for _, rule := range s.conditions {
 		v := r.value(rule.field)
 		if v == nil {
@@ -399,11 +428,23 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	}
 	hits := make([]hit, 0, len(scope))
 	unknown := 0
+	candidates := make([]*securityRow, 0, len(scope))
 	for _, code := range scope {
 		row := facts.row(code)
 		if search != "" && !strings.Contains(strings.ToUpper(row.Name+" "+code+" "+row.Spell), search) {
 			continue
 		}
+		candidates = append(candidates, row)
+	}
+	if spec.plan.bars > 0 || slices.ContainsFunc(scanFields, spec.needs) {
+		facts.attachMarket(dates, spec, candidates, out)
+	}
+	if spec.plan.bars > 0 {
+		// A definitive miss cannot become a hit by adding a missing historical fact.
+		candidates = slices.DeleteFunc(candidates, func(r *securityRow) bool { return spec.matches(r) == studies.EvalMiss })
+		spec.history(dates, point, candidates, out)
+	}
+	for _, row := range candidates {
 		switch spec.matches(row) {
 		case studies.EvalHit:
 			hits = append(hits, hit{row, row.value(spec.sort)})

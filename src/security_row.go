@@ -50,7 +50,7 @@ func (p *deskObservation) tableFacts(u *universe, scope []string, spec tableRequ
 		_, cv, _ := u.observeDaily()
 		out["coverage"], t.refs = cv, cv.untradedRefs
 	}
-	if t.limits == nil && (spec.needs("limit_up") || spec.needs("limit_down") || spec.needs("limit_up_dist_pct")) {
+	if t.limits == nil && (spec.needs("limit_up") || spec.needs("limit_down") || spec.needs("limit_up_dist_pct") || spec.anyOf("is_zt", "is_dt", "opened", "touched") || spec.plan.events) {
 		t.limits = dailyLimits(p.date, u.bands)
 	}
 	if !p.live() && len(scope) > 0 {
@@ -105,6 +105,7 @@ type securityRow struct {
 	equity
 	up, down float64
 	ratioRT  any
+	extra    obj
 }
 
 func membership(set map[string]bool, c string, incomplete bool) any {
@@ -179,6 +180,9 @@ func optionalCell(v *float64) any {
 }
 
 func (r *securityRow) value(field string) any {
+	if value, ok := r.extra[field]; ok {
+		return value
+	}
 	switch field {
 	case "code":
 		return r.Code

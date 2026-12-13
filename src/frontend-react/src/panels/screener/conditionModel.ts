@@ -22,7 +22,20 @@ export const frequent: Field[] = [
   'is_st',
   'suspended',
 ]
-export const groups = ['常用', '基础价格', '成交与容量', '日内表现', '价格边界', '估值及量能', '身份']
+export const groups = [
+  '常用',
+  '基础价格',
+  '成交与容量',
+  '日内表现',
+  '价格边界',
+  '近期表现',
+  '短线状态',
+  '连板与资金',
+  '区间变化',
+  '技术与公式',
+  '估值及量能',
+  '身份',
+]
 
 // Shift decimal digits, including actual observed endpoints, without rounding into a neighbouring bucket.
 export function displayInput(n: number, unit: string) {
@@ -62,8 +75,13 @@ export function bounds(draft: Rule) {
   if (ruleError(draft) || ['yes', 'no'].includes(draft.op)) return {}
   const v = Number(toWire(draft.value, draft.unit))
   return {
-    lo: draft.op === 'max' ? undefined : v,
-    hi: draft.op === 'range' ? Number(toWire(draft.end, draft.unit)) : draft.op === 'min' ? undefined : v,
+    lo: draft.op === 'max' || draft.op === 'lt' ? undefined : v,
+    hi:
+      draft.op === 'range'
+        ? Number(toWire(draft.end, draft.unit))
+        : draft.op === 'min' || draft.op === 'gt'
+          ? undefined
+          : v,
   }
 }
 

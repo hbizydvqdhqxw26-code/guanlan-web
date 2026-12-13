@@ -404,6 +404,10 @@ func main() {
 		p.Set(k, s)
 	}
 	c := http.Client{Timeout: 120 * time.Second, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// A cold, full-prefix indicator scan can span thousands of market dates.
+	if route == "screen" && p.Get("view") == "table" && p.Has("formulas") {
+		c.Timeout = time.Hour
+	}
 	r, e := c.Get("http://" + addr + "/api/" + url.PathEscape(route) + "?" + p.Encode())
 	if e != nil {
 		log.Fatal("请先启动观澜。", e)

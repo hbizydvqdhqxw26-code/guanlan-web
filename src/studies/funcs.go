@@ -35,10 +35,18 @@ var allowedIdents = func() map[string]bool {
 	for name := range derivedRequiredBars {
 		names[name] = true
 	}
+	for name := range snapshotOnlyIdents {
+		names[name] = true
+	}
 	return names
 }()
 
 var snapshotOnlyIdents = map[string]bool{
+	"price": true, "pre_close": true, "change_pct": true, "change_amount": true, "open_pct": true,
+	"total_shares": true, "float_shares": true, "peak_pct": true, "from_high_pct": true, "vwap_bias_pct": true,
+	"limit_up": true, "limit_down": true, "limit_up_dist_pct": true, "volume_ratio_rt": true, "suspended": true,
+	"delta_pct": true, "delta_amount": true, "relative": true, "delta_relative": true,
+	"first_seal": true, "last_seal": true, "promoted": true, "touched": true, "opened": true,
 	"pe_ttm": true, "pe_static": true, "pb": true, "roe": true,
 	"revenue_yoy": true, "profit_yoy": true, "gross_margin": true,
 	"lhb_net_buy": true, "in_lhb": true, "seal_amount_ratio": true, "seal_mv_ratio": true,
@@ -57,6 +65,7 @@ var shareCapitalIdents = map[string]bool{"turnover": true, "float_mv": true, "to
 
 var derivedRequiredBars = func() map[string]int {
 	bars := map[string]int{
+		"pct_120d": 121, "pct_250d": 251, "pos_60d": 60,
 		"amplitude": 1, "pct_5d": 6, "pct_10d": 11, "pct_20d": 21, "pct_60d": 61,
 		"drawdown_20d": 20, "drawdown_60d": 60, "consec_up": 30,
 		"zt_count_10d": 10, "zt_count_20d": 20, "vol_ratio_5d": 5, "vol_ratio_20d": 20,
@@ -534,6 +543,14 @@ func evalIdent(name string, s *Series) []float64 {
 	if name == tdxMissingIdent {
 		return nanSlice(n)
 	}
+	// A table may supply formal pool membership independently of price hits.
+	if value, ok := s.Scalars[name]; ok && (name == "in_zt" || name == "in_dt" || name == "is_st") {
+		out := nanSlice(n)
+		if n > 0 {
+			out[n-1] = value
+		}
+		return out
+	}
 	if sourceRequiredBars[name] > 0 {
 		base, start := s.historySpan()
 		base.sourceOnce.Do(func() { base.sourceCache = computeSourceIndicators(base) })
@@ -548,6 +565,12 @@ func evalIdent(name string, s *Series) []float64 {
 			switch name {
 			case "amplitude":
 				value = d.Amplitude
+			case "pct_120d":
+				value = d.Pct120D
+			case "pct_250d":
+				value = d.Pct250D
+			case "pos_60d":
+				value = d.Pos60D
 			case "pct_5d":
 				value = d.Pct5D
 			case "pct_10d":

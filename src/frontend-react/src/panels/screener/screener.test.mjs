@@ -2,6 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   categories,
+  sampleArgs,
+  scanActive,
+  withoutRule,
   columns,
   defaults,
   filterable,
@@ -15,11 +18,11 @@ import {
 } from './model.ts'
 import { chartList, requestPage } from './query.ts'
 
-test('股票筛选 · 六类35字段，列顺序独立于查询顺序，隐藏字段仍可筛选和排序', () => {
+test('股票筛选 · 普通字段与近期表现，列顺序独立于查询顺序，隐藏字段仍可筛选和排序', () => {
   const fields = Object.values(categories).flat()
-  assert.equal(fields.length, 35)
+  assert.equal(fields.length, 74)
   assert.deepEqual(fields, Object.keys(columns))
-  assert.equal(fields.filter(filterable).length, 29)
+  assert.equal(fields.filter(filterable).length, 68)
   const settings = {
     ...defaults,
     sort: 'turnover',
@@ -218,4 +221,32 @@ test('分布按完整证券范围取数，跨批锁定版本，缺值不计入�
   const r = await distribution({ date: shown.date, asof: stamp, venue: 'SH' }, 'turnover')
   assert.equal(r.count, 3)
   assert.deepEqual(r.values, [0, 1.5])
+})
+
+test('严格边界与分组 · 停用分支首项保留分支关系，分布只移除正在编辑的条件', () => {
+  const rules = [
+    { ...newRule('turnover'), value: '3', op: 'gt' },
+    { ...newRule('opened'), or: true, enabled: false },
+    { ...newRule('float_mv'), value: '150', op: 'max' },
+  ]
+  const s = { ...defaults, q: '科技', rules }
+  const where = JSON.parse(pageArgs(s).where)
+  assert.equal(where.any.length, 2)
+  assert.deepEqual(where.any[0].all[0], { field: 'turnover', strict: true, min: 3 })
+  assert.deepEqual(where.any[1].all[0], { field: 'float_mv', max: 15e9 })
+  assert.deepEqual(sampleArgs(s, 'turnover'), { q: '科技', maxfloat_mv: '15000000000' })
+  assert.equal(withoutRule(rules, 'opened')[1].or, true)
+  assert.ok(!presets.基础行情.includes('volume_ratio'))
+})
+test('实例公式只发送实际依赖，隐藏排序列保留公式与版本模式', () => {
+  const formulas = [
+    { id: 'fx1', name: '均线', expr: 'ma(close,20)', kind: 'number', params: [20], template: '自定义公式' },
+  ]
+  const s = { ...defaults, formulas }
+  assert.equal(scanActive(s), false)
+  assert.equal(pageArgs(s).formulas, undefined)
+  assert.equal(scanActive({ ...s, sort: 'fx1' }), true)
+  const p = pageArgs({ ...s, sort: 'fx1' })
+  assert.deepEqual(JSON.parse(p.formulas), [{ id: 'fx1', expr: 'ma(close,20)', kind: 'number' }])
+  assert.ok(!p.fields.includes('fx1'))
 })

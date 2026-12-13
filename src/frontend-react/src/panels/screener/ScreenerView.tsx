@@ -11,14 +11,20 @@ import { FeedGate, PanelEmpty, PanelError } from '../../canvas/PanelStates'
 import { AddToWatchMenu, type AddToWatchTarget } from '../ranking/AddToWatchMenu'
 import { openChart } from '../superchart/open'
 import { chartList, partialMessage, requestPage, type Security } from './query'
-import { defaults, pageArgs, pageSize, type Field, type Settings } from './model'
+import { defaults, pageArgs, scanActive, pageSize, type Field, type Settings } from './model'
 import { Results } from './Results'
 import { Toolbar } from './Toolbar'
 import './screener.css'
 
 export function ScreenerView({ panel }: PanelProps) {
   const s = (panel.params?.screen as Settings | undefined) ?? defaults
-  const { point, snapshot } = useScene()
+  const { point: current, snapshot } = useScene()
+  const manual = scanActive(s) && !!current.asof
+  const [pinned, pin] = useState<typeof current>()
+  const point = manual && pinned?.date === current.date && pinned?.asof ? pinned : current
+  useLayoutEffect(() => {
+    pin(manual ? current : undefined)
+  }, [manual, current.date])
   const watch = useWatch(s.scope.kind === 'watch')
   const symbol = useSymbol(panel)
   const selected = symbol && tsCode(symbol.code)
@@ -26,7 +32,14 @@ export function ScreenerView({ panel }: PanelProps) {
   const args = { ...params, ...point }
   const key =
     params && snapshot.data
-      ? 'web:screen:' + JSON.stringify({ ...params, date: point.date, until: point.until, live: !!point.asof })
+      ? 'web:screen:' +
+        JSON.stringify({
+          ...params,
+          date: point.date,
+          until: point.until,
+          live: !!point.asof,
+          pinned: manual ? point.asof : undefined,
+        })
       : null
   const feed = useVersionedFeed(
     key,
@@ -35,7 +48,7 @@ export function ScreenerView({ panel }: PanelProps) {
       const data = await requestPage(args)
       return { data, asOf: iso(data.date) + ' ' + (data.asOf ?? data.cutoff), partial: partialMessage(data) }
     },
-    120000,
+    scanActive(s) ? 3600000 : 120000,
     (data) => data.asof,
   )
   const data = feed.data
@@ -141,7 +154,14 @@ export function ScreenerView({ panel }: PanelProps) {
   const results = !params ? (
     <PanelEmpty>{s.scope.kind === 'watch' ? '自选名单为空' : '代码集合为空，请指定证券'}</PanelEmpty>
   ) : (
-    <FeedGate feed={feed} loading={snapshot.error || '正在读取证券…'} showPartial>
+    <FeedGate
+      feed={feed}
+      loading={
+        snapshot.error ||
+        (scanActive(s) ? '正在读取有效日 K 并计算筛选结果，递推指标首次读取完整历史需较长时间…' : '正在读取证券…')
+      }
+      showPartial
+    >
       {(value) => (
         <Results
           data={value}
@@ -161,7 +181,23 @@ export function ScreenerView({ panel }: PanelProps) {
   )
   return (
     <div className="screener" tabIndex={0} ref={box} onKeyDown={step} aria-label="股票筛选观察区">
-      <Toolbar active={active} pick={pick} settings={s} panel={panel} update={update} watch={watch.data?.codes} />
+      <Toolbar
+        asof={point.asof}
+        active={active}
+        pick={pick}
+        settings={s}
+        panel={panel}
+        update={update}
+        watch={watch.data?.codes}
+      />
+      {manual && (
+        <div className="px-3 pb-1 text-xs text-muted">
+          日 K 筛选 · 锁定 {point.asof}{' '}
+          <button className="text-accent" onClick={() => pin(current)}>
+            更新到最新截面
+          </button>
+        </div>
+      )}
       {message && <PanelError>{message}</PanelError>}
       {s.scope.kind === 'watch' ? (
         <FeedGate feed={watch} loading="正在读取自选…">
