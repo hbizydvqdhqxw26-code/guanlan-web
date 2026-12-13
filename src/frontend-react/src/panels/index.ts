@@ -9,6 +9,7 @@ import { ZtPoolView } from './pool/ZtPoolView'
 import { BoardView } from './board/BoardView'
 import { ConstituentsView } from './constituents/ConstituentsView'
 import { RankingView } from './ranking/RankingView'
+import { ScreenerView } from './screener/ScreenerView'
 import { MinuteView, DayKView } from './Charts'
 function add(type: string, title: string, group: PanelDef['group'], View: PanelDef['View'], description: string) {
   definePanel({
@@ -19,7 +20,7 @@ function add(type: string, title: string, group: PanelDef['group'], View: PanelD
     description,
     projection: type,
     commands: [],
-    defaultW: type === 'comparison' || type === 'superchart' ? 8 : 4,
+    defaultW: ['comparison', 'superchart', 'screener'].includes(type) ? 8 : 4,
     defaultH: 10,
     minPxW: 236,
     minPxH: 194,
@@ -37,6 +38,7 @@ add('ladder', '连板天梯', '板块与连板', LadderView, '多日连板矩阵
 add('ztPool', '四池', '板块与连板', ZtPoolView, '涨停、炸板、跌停与昨日涨停')
 add('watchlist', '自选', '行情', RankingView, '本机自选股行情')
 add('ranking', '行情排行', '行情', RankingView, '按现价、涨幅、换手、量比、成交额或流通市值排序')
+add('screener', '股票筛选', '行情', ScreenerView, '按证券范围和量价条件筛选，自选列并连续切股')
 add('anomaly', '异动观察', '行情', RankingView, '相对日内最高价回落至少 5%')
 add('superchart', '超级图表', '图表', SuperchartPanel, '联动标的、多周期行情与指标')
 add('minute', '分时', '图表', MinuteView, '个股价格、均价与成交量')

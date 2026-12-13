@@ -1,0 +1,215 @@
+import { useState, type MouseEvent } from 'react'
+import { ChevronLeft, ChevronRight, ArrowDown, ArrowUp } from 'lucide-react'
+import { ScrollArea } from '../../ui/ScrollArea'
+import { iso } from '../../core/backend'
+import {
+  fmtMoney,
+  fmtNum,
+  fmtPct,
+  fmtPrice,
+  fmtRate,
+  fmtSigned,
+  fmtHandsShort,
+  fmtLots,
+  dirClass,
+  normalizeCode,
+} from '../../lib/format'
+import { columns, units, pageSize, type Field, type Settings } from './model'
+import type { Security, Result } from './query'
+
+function cell(field: Field, value: Security[Field]) {
+  if (value == null || value === '') return '—'
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  if (typeof value === 'string') return field === 'list_date' ? iso(value) : value
+  switch (columns[field][1]) {
+    case 'money':
+    case 'shares':
+      return fmtMoney(value)
+    case 'lots':
+      return value < 10000 ? fmtLots(value) : fmtHandsShort(value, true)
+    case 'price':
+      return fmtPrice(value)
+    case 'rate':
+      return fmtRate(value)
+    case 'pct':
+      return fmtPct(value)
+    case 'signed':
+      return fmtSigned(value)
+    default:
+      return fmtNum(value)
+  }
+}
+
+interface Props {
+  data: Result
+  settings: Settings
+  selected?: string
+  sort: (field: Field) => void
+  select: (row: Security) => void
+  menu: (row: Security, event: MouseEvent) => void
+  move: (page: number) => void
+}
+export function Results({ data, settings, selected, sort, select, menu, move }: Props) {
+  const { visible, order, sort: by, page } = settings
+  const { count, rows, unknown, scopeCount, excluded } = data
+  const pages = Math.max(1, Math.ceil(count / pageSize))
+  const [viewport, measure] = useState(0)
+  // Keep whole columns between the frozen identity and both scroll endpoints.
+  const identity = viewport < 440 ? 102 : 166
+  const space = viewport - identity
+  const width = visible.reduce((n, f) => n + columns[f][2], 0)
+  const widest = Math.max(...visible.map((f) => columns[f][2]), 1)
+  const slot = width > space ? Math.max(widest, space / Math.max(1, Math.floor(space / widest))) : 0
+  const missing = visible.filter((f) => rows.length && rows.every((r) => r[f] == null))
+  const notes = [
+    excluded.length ? '已排除 ' + excluded.length + ' 只' : '',
+    missing.length ? '本页缺 ' + missing.map((f) => columns[f][0]).join('、') : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const time = iso(data.date) + ' ' + (data.asOf ?? data.cutoff)
+  function heading(f: Field) {
+    const [label, format] = columns[f]
+    const Icon = order === 'asc' ? ArrowUp : ArrowDown
+    return (
+      <button
+        onClick={() => sort(f)}
+        aria-label={'按' + label + '排序'}
+        className={'inline-flex items-center gap-0.5 hover:text-fg ' + (by === f ? 'text-accent' : '')}
+      >
+        {label}
+        {format === 'lots' ? '(手)' : format === 'shares' ? '(股)' : ''}
+        {by === f && <Icon size={12} />}
+      </button>
+    )
+  }
+  return (
+    <>
+      {notes && (
+        <div className="truncate px-3 pb-1 text-[11px] text-muted" title={[notes, excluded.join('、')].join(' ')}>
+          {notes}
+        </div>
+      )}
+      {!rows.length ? (
+        <div role="status" className="grid min-h-0 flex-1 place-items-center px-4 text-center text-xs text-muted">
+          {data.error
+            ? '行情尚未可用'
+            : !scopeCount
+              ? '所选范围没有当日上市证券'
+              : unknown
+                ? '没有确定命中 · ' + unknown + ' 只缺少条件所需数据'
+                : '没有匹配证券，请调整条件或搜索词'}
+        </div>
+      ) : (
+        <ScrollArea onWidthChange={measure} className={identity === 102 ? 'screen-scroll compact' : 'screen-scroll'}>
+          <table
+            aria-label="筛选结果"
+            className="tbl screen-table"
+            style={{ minWidth: identity + (slot ? slot * visible.length : width) }}
+          >
+            <colgroup>
+              <col style={{ width: identity }} />
+              {visible.map((f) => (
+                <col key={f} style={{ width: slot || columns[f][2] }} />
+              ))}
+            </colgroup>
+            <thead>
+              <tr>
+                <th>
+                  <div className="flex items-center justify-between">
+                    {heading('name')}
+                    {heading('code')}
+                  </div>
+                </th>
+                {visible.map((f) => (
+                  <th
+                    key={f}
+                    aria-sort={by === f ? (order === 'desc' ? 'descending' : 'ascending') : undefined}
+                    data-align={columns[f][1] === 'text' ? 'left' : undefined}
+                  >
+                    {heading(f)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr
+                  key={row.code}
+                  data-row-code={row.code}
+                  aria-selected={selected === row.code}
+                  onClick={() => select(row)}
+                  onContextMenu={(e) => menu(row, e)}
+                >
+                  <td title={[row.name, row.code, row.priceSource, row.tradeTime].filter(Boolean).join(' · ')}>
+                    <div className="screen-id">
+                      <span className="truncate font-medium">{row.name || '—'}</span>
+                      <span className="num text-[11px] text-faint">{normalizeCode(row.code).slice(2)}</span>
+                    </div>
+                  </td>
+                  {visible.map((f) => {
+                    const value = row[f]
+                    const [label, format] = columns[f]
+                    const text = format === 'text' || format === 'bool'
+                    const direction =
+                      format === 'pct' || format === 'signed' ? value : f === 'price' ? row.change_pct : null
+                    const tone = typeof direction === 'number' ? dirClass(direction) : value == null ? 'text-faint' : ''
+                    const raw =
+                      value == null ? '—' : typeof value === 'number' ? String(value) + units[format] : cell(f, value)
+                    return (
+                      <td
+                        key={f}
+                        data-field={f}
+                        className={(text ? 'truncate ' : 'num ') + tone}
+                        data-align={format === 'text' ? 'left' : undefined}
+                        title={label + ' ' + raw + (row.tradeTime ? ' · ' + row.tradeTime : '')}
+                      >
+                        {cell(f, value)}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </ScrollArea>
+      )}
+      <footer className="screen-foot">
+        <span className="num">
+          {time}
+          {data.replay ? ' 回放' : data.live ? ' 实时' : ''}
+        </span>
+        <span className="flex gap-3">
+          <span>
+            范围 <b>{scopeCount}</b>
+          </span>
+          <span>
+            命中 <b className="text-accent">{count}</b>
+          </span>
+          <span title="缺少计算条件所需的读数">
+            未知 <b>{unknown}</b>
+          </span>
+        </span>
+        <span className="num ml-auto flex items-center gap-1">
+          <button
+            className="ib disabled:opacity-30"
+            aria-label="上一页"
+            disabled={!page}
+            onClick={() => move(page - 1)}
+          >
+            <ChevronLeft size={14} />
+          </button>
+          {page + 1} / {pages}
+          <button
+            className="ib disabled:opacity-30"
+            aria-label="下一页"
+            disabled={page + 1 >= pages}
+            onClick={() => move(page + 1)}
+          >
+            <ChevronRight size={14} />
+          </button>
+        </span>
+      </footer>
+    </>
+  )
+}

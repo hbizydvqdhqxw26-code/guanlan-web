@@ -1,0 +1,148 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  categories,
+  columns,
+  defaults,
+  filterable,
+  newRule,
+  pageArgs,
+  parseCodes,
+  predicates,
+  presets,
+  ruleError,
+  scopeArgs,
+} from './model.ts'
+import { chartList, requestPage } from './query.ts'
+
+test('股票筛选 · 六类34字段，列顺序独立于查询顺序，隐藏字段仍可筛选和排序', () => {
+  const fields = Object.values(categories).flat()
+  assert.equal(fields.length, 34)
+  assert.deepEqual(fields, Object.keys(columns))
+  assert.equal(fields.filter(filterable).length, 28)
+  const settings = {
+    ...defaults,
+    sort: 'turnover',
+    page: 1,
+    rules: [{ ...newRule('amount'), value: '1' }],
+    visible: presets.身份与估值,
+  }
+  const query = pageArgs(settings)
+  assert.deepEqual(query, pageArgs({ ...settings, visible: [...settings.visible].reverse() }))
+  assert.equal(query.offset, '80')
+  assert.equal(query.limit, '80')
+  assert.equal(query.minamount, '100000000')
+  assert.equal(query.sort, 'turnover')
+  assert.ok(!query.fields.includes('turnover') && !query.fields.includes('amount'))
+  assert.deepEqual(query.fields.split(',').slice(0, 2), ['code', 'name'])
+})
+
+test('股票筛选 · 自选未就绪、空名单和空代码范围均不查询全市场', () => {
+  assert.equal(scopeArgs({ kind: 'watch' }), null)
+  assert.equal(scopeArgs({ kind: 'watch' }, []), null)
+  assert.equal(pageArgs({ ...defaults, scope: { kind: 'codes', codes: parseCodes(' , ') } }), null)
+  assert.deepEqual(parseCodes('300750,sz000001 300750.SZ，000001.SH'), ['300750.SZ', '000001.SZ', '000001.SH'])
+  assert.throws(() => parseCodes('300750,abc'))
+  assert.deepEqual(scopeArgs({ kind: 'industry', board: 'BK1033.DC' }), { board: 'BK1033.DC' })
+})
+
+test('股票筛选 · 金额单位只在请求边界换算，数值等于、区间和布尔否保留零值', () => {
+  const rules = [
+    { ...newRule('amount'), value: '1.1' },
+    { ...newRule('float_mv'), op: 'max', value: '150' },
+    { ...newRule('total_mv'), op: 'range', value: '0.0001', end: '45', unit: '万元' },
+    { ...newRule('volume'), op: 'eq', value: '0' },
+    { ...newRule('change_pct'), op: 'range', value: '-1.5', end: '3' },
+    { ...newRule('is_st'), op: 'no' },
+  ]
+  assert.ok(rules.every((r) => !ruleError(r)))
+  assert.deepEqual(predicates(rules), {
+    minamount: '110000000',
+    maxfloat_mv: '15000000000',
+    mintotal_mv: '1',
+    maxtotal_mv: '450000',
+    minvolume: '0',
+    maxvolume: '0',
+    minchange_pct: '-1.5',
+    maxchange_pct: '3',
+    is_st: 'false',
+  })
+  for (const value of ['', 'NaN', 'Infinity', '1e1000', '1,000', '2.1.2'])
+    assert.ok(ruleError({ ...newRule('price'), value }))
+  assert.ok(ruleError({ ...newRule('price'), op: 'range', value: '20', end: '2' }))
+})
+
+const args = {
+  date: '20261211',
+  view: 'table',
+  offset: '0',
+  limit: '80',
+  minamount: '100000000',
+  sort: 'price',
+  order: 'asc',
+  q: '银行',
+}
+const stamp = '2026-12-11 11:00:01.000'
+const shown = {
+  date: args.date,
+  cutoff: '11:00',
+  anchor: '20261210',
+  live: true,
+  replay: false,
+  asof: stamp,
+  count: 3,
+  scopeCount: 5,
+  unknown: 1,
+  offset: 2,
+  rows: [{ code: '600000.SH' }],
+}
+function respond(body, status = 200) {
+  return new Response(JSON.stringify(body), { status })
+}
+
+test('股票筛选 · 依照返回分页大小取完同一快照名单，保留原条件、排序和当前页位置', async (t) => {
+  const offsets = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const query = Object.fromEntries(new URL(url, 'http://localhost').searchParams)
+    assert.deepEqual(query, {
+      ...args,
+      fields: 'code,name',
+      limit: '6000',
+      offset: String(offsets.length * 2),
+      asof: stamp,
+    })
+    const offset = Number(query.offset)
+    offsets.push(offset)
+    const rows = offset ? shown.rows : [{ code: '000001.SZ' }, { code: '601988.SH' }]
+    return respond({ ...shown, offset, limit: 2, rows })
+  })
+  const list = await chartList(args, shown)
+  assert.deepEqual(offsets, [0, 2])
+  assert.deepEqual(
+    list.map((r) => r.code),
+    ['000001.SZ', '601988.SH', '600000.SH'],
+  )
+})
+
+test('股票筛选 · 拒绝过期、换版、重复、漏行或页内顺序变化的图表来源', async (t) => {
+  const response = {
+    ...shown,
+    offset: 0,
+    limit: 6000,
+    rows: [{ code: '000001.SZ' }, { code: '601988.SH' }, ...shown.rows],
+  }
+  let packet
+  t.mock.method(globalThis, 'fetch', async () => packet)
+  for (const patch of [
+    { asof: 'later' },
+    { unknown: 0 },
+    { rows: shown.rows },
+    { rows: [...response.rows].reverse() },
+    { rows: [shown.rows[0], ...response.rows.slice(1)] },
+  ]) {
+    packet = respond({ ...response, ...patch })
+    await assert.rejects(chartList(args, shown), /刷新/)
+  }
+  packet = respond({ error: '快照已过期，请刷新后再查看' }, 422)
+  await assert.rejects(requestPage({ ...args, asof: stamp }), (e) => !e.retryable && e.message.includes('刷新筛选'))
+})

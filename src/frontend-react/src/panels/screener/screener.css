@@ -1,0 +1,226 @@
+.screener {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  container: screener / inline-size;
+}
+.screener:focus-visible {
+  outline: none;
+}
+.screen-scroll {
+  scroll-snap-type: x mandatory;
+  scroll-padding-left: 166px;
+}
+.screen-scroll.compact {
+  scroll-padding-left: 102px;
+}
+.screen-table th:not(:first-child) {
+  scroll-snap-align: none start;
+}
+.screen-tools,
+.screen-rules,
+.screen-pair,
+.screen-search,
+.screen-chip,
+.screen-tool,
+.screen-add,
+.screen-foot {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.screen-tools {
+  flex-wrap: wrap;
+  padding: 3px 10px 5px;
+  gap: 6px 10px;
+}
+.screen-pair {
+  gap: 3px;
+  min-width: 0;
+}
+.screen-pair.screen-scope {
+  flex: 1 1 240px;
+  gap: 5px;
+}
+.screen-tool,
+.screen-add {
+  height: 26px;
+  border-radius: 7px;
+  padding: 0 7px;
+  color: var(--muted);
+}
+.screen-tool:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.screen-search {
+  background: var(--tile);
+  color: var(--faint);
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 7px;
+  flex: 1 1 128px;
+  min-width: 96px;
+  max-width: 350px;
+  margin-right: auto;
+}
+.screen-search:focus-within {
+  outline: 1px solid var(--accent);
+}
+.screen-search input {
+  min-width: 0;
+  flex: 1;
+  outline: none;
+  color: var(--fg);
+}
+.screen-add {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  font-weight: 500;
+}
+.screen-add:hover {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+.screen-rules {
+  flex-wrap: wrap;
+  overflow-y: auto;
+  max-height: 62px;
+  padding: 1px 10px 6px;
+  gap: 5px;
+  font-size: 11.5px;
+}
+.screen-chip {
+  height: 24px;
+  gap: 0;
+  border: 1px solid var(--line);
+  background: var(--tile);
+  border-radius: 6px;
+  font-size: 11.5px;
+}
+.screen-chip button {
+  height: 100%;
+}
+.screen-table.tbl {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.screen-table.tbl th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.screen-table.tbl td:first-child,
+.screen-table.tbl th:first-child {
+  position: sticky;
+  left: 0;
+  border-right: 1px solid var(--line-soft);
+}
+.screen-table.tbl td:first-child {
+  z-index: 1;
+  background-color: var(--panel);
+}
+.screen-table.tbl th:first-child {
+  z-index: 3;
+}
+.screen-table.tbl tbody tr {
+  cursor: pointer;
+}
+.screen-table.tbl tr[aria-selected='true'] .screen-id {
+  color: var(--accent);
+}
+.screen-id {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 5px;
+}
+.screen-foot {
+  flex-wrap: wrap;
+  padding: 1px 10px;
+  gap: 0 18px;
+  font-size: 11px;
+  color: var(--muted);
+  border-top: 1px solid var(--row-line);
+}
+.screen-foot b {
+  font-family: var(--font-num);
+  font-weight: 600;
+}
+@container screener (width < 685px) {
+  .screen-pair.screen-scope {
+    flex-basis: 100%;
+  }
+  .screen-tools {
+    gap: 4px;
+  }
+  .screen-search {
+    max-width: none;
+  }
+  .screen-tools .screen-pair:nth-last-child(2) {
+    margin-right: auto;
+  }
+  .screen-tool {
+    padding: 0 5px;
+  }
+  .screen-foot {
+    gap: 0 10px;
+  }
+  .screen-foot > :first-child {
+    width: 100%;
+    padding-top: 3px;
+  }
+}
+@container screener (width < 440px) {
+  .screen-id {
+    flex-direction: column;
+    line-height: 16px;
+    gap: 0;
+    padding: 3px 0;
+  }
+  .screen-id span {
+    max-width: 100%;
+  }
+  .screen-table.tbl td:first-child,
+  .screen-table.tbl th:first-child {
+    padding-inline: 9px;
+  }
+  .screen-tool span {
+    display: none;
+  }
+  .screen-tools,
+  .screen-rules,
+  .screen-foot {
+    padding-inline: 6px;
+  }
+  .screen-tools button[aria-haspopup] {
+    padding-inline: 6px;
+  }
+  .screen-rules {
+    gap: 4px;
+  }
+  .screen-foot > :nth-child(2) {
+    gap: 6px;
+  }
+  .screen-foot button {
+    width: 18px;
+  }
+}
+@container screener (width < 320px) {
+  .screen-add span {
+    display: none;
+  }
+  .screen-tools .screen-pair:not(.screen-scope) {
+    max-width: calc(50% - 18px);
+  }
+  .screen-tools button[aria-haspopup] {
+    gap: 1px;
+    min-width: 0;
+    padding-inline: 4px;
+  }
+  .screen-chip {
+    font-size: 11px;
+  }
+}

@@ -119,7 +119,7 @@ function App() {
           (!selected.date || selected.date === c.date)
         ) {
           wakeActiveFeeds((key) => key.startsWith('web:observe:') ||
-            (c.phase === '已收盘' && (key.startsWith('web:desk:') || key.startsWith('web:chart:') || key.startsWith('web:cycle:') || key.startsWith('web:pulse:')) &&
+            (c.phase === '已收盘' && (key.startsWith('web:desk:') || key.startsWith('web:screen:') || key.startsWith('web:chart:') || key.startsWith('web:cycle:') || key.startsWith('web:pulse:')) &&
              !key.includes('"until":"') && !key.includes('"asof":"')))
         }
       } catch (e) {

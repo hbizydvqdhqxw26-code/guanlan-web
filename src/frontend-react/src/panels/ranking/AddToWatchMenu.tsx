@@ -13,6 +13,7 @@ export interface AddToWatchTarget {
   origin?: string
   day?: string
   onOpenContext?: () => void
+  onOpenChart?: () => void
 }
 export function AddToWatchMenu({ target, onClose }: { target: AddToWatchTarget; onClose: () => void }) {
   const watch = useWatch(),
@@ -41,6 +42,7 @@ export function AddToWatchMenu({ target, onClose }: { target: AddToWatchTarget; 
           className="rounded-ctl p-2 text-left text-accent hover:bg-tile"
           onClick={() => {
             onClose()
+            if (target.onOpenChart) return target.onOpenChart()
             const d = target.day || point.date
             if (d !== point.date) change(d)
             openChart(target, target.list ?? [target], target.origin ?? '个股', d, d === point.date ? point.until : undefined)
