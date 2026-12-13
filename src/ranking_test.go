@@ -89,8 +89,13 @@ func TestRankingObservations(t *testing.T) {
 				if r["float_mv"] != q.Cap || r["industry"] != q.Industry || r["turn"] != q.Turn || r["ratio"] != q.Ratio {
 					t.Fatal("daily fields", r)
 				}
-			} else if r["industry"] != nil || r["float_mv"] != (*float64)(nil) || r["turn"] != (*float64)(nil) || r["ratio"] != (*float64)(nil) {
-				t.Fatal("closing fields in replay", r)
+			} else {
+				if r["industry"] != nil || r["ratio"] != (*float64)(nil) || r["priceSource"] != "stk_mins" || q.Cap != nil || q.Turn != nil {
+					t.Fatal("replay source, shared quote or closing fields", r)
+				}
+				if code == "300750.SZ" && (*r["turn"].(*float64) != q.Shares/4260617083.*100 || *r["float_mv"].(*float64) != q.Close*4260617083.) {
+					t.Fatal("replay equity", r)
+				}
 			}
 			delete(byCode, code)
 		}

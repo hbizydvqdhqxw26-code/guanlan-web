@@ -13,6 +13,7 @@ export interface RankingTableRow {
   changePct: number | null
   turnover?: number | null
   volumeRatio?: number | null
+  volumeRatioRT?: number | null
   amount?: number | null
   floatMv?: number | null
   mainNet?: number | null
@@ -57,7 +58,8 @@ const COLUMNS: readonly Column[] = [
   {key: 'price', label: '现价', field: 'price'},
   {key: 'change_pct', label: '涨幅', field: 'change_pct', title: '当日涨跌幅'},
   {key: 'turnover', label: '换手', field: 'turnover'},
-  {key: 'volume_ratio', label: '量比', field: 'volume_ratio'},
+  {key: 'volume_ratio_rt', label: '量比', field: 'volume_ratio_rt', title: '当日每分钟成交量相对前五日均量'},
+  {key: 'volume_ratio', label: '日终量比', field: 'volume_ratio'},
   {key: 'amount', label: '成交额', field: 'amount'},
   {key: 'float_mv', label: '流通市值', field: 'float_mv'},
   {key: 'main_net', label: '主力净额', field: 'main_net'},
@@ -72,7 +74,8 @@ const RANK_SPECS: readonly TableColSpec[] = [
   {key: 'amount', width: 86, min: 78, keep: 3},
   {key: 'float_mv', width: 86, min: 78, keep: 4},
   {key: 'turnover', width: 70, keep: 5},
-  {key: 'volume_ratio', width: 58, keep: 6},
+  {key: 'volume_ratio_rt', width: 58, keep: 6},
+  {key: 'volume_ratio', width: 82, keep: 8},
   {key: 'industry', width: 84, keep: 7},
   {key: 'main_net', width: 86, keep: 3},
   {key: 'main_net_pct', width: 82, keep: 4},
@@ -81,7 +84,7 @@ const RANK_SPECS: readonly TableColSpec[] = [
 const SIGNED_SORT_FIELDS = new Set<RankField>(['change_pct', 'main_net', 'main_net_pct'])
 const VALUE_KEYS = {
   price: 'price', change_pct: 'changePct', turnover: 'turnover',
-  volume_ratio: 'volumeRatio', amount: 'amount', float_mv: 'floatMv',
+  volume_ratio_rt: 'volumeRatioRT', volume_ratio: 'volumeRatio', amount: 'amount', float_mv: 'floatMv',
   main_net: 'mainNet', main_net_pct: 'mainNetPct',
 } as const satisfies Record<RankField, keyof RankingTableRow>
 
@@ -96,6 +99,7 @@ function formatCell(row: RankingTableRow, field: RankField, value: number | null
     case 'float_mv':
     case 'main_net': return fmtMoney(value)
     case 'turnover': return fmtRate(value)
+    case 'volume_ratio_rt':
     case 'volume_ratio': return fmtNum(value)
     default: return fmtPct(value)
   }

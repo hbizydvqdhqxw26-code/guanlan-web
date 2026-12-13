@@ -1,20 +1,27 @@
+import { Conditions } from './Conditions'
 import { useState } from 'react'
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Columns3, Plus, Search, X } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Columns3, SlidersHorizontal, ChevronUp, Search, X } from 'lucide-react'
 import { SelectMenu } from '../../ui/SelectMenu'
 import type { PanelInstance } from '../../core/appState'
-import { BoardEditor, CodeEditor, FieldEditor, RuleEditor } from './Editors'
-import { fields, columns, scopes, presets, ruleLabel, type Field, type Scope, type Settings } from './model'
+import { BoardEditor, CodeEditor, FieldEditor } from './Editors'
+import { fields, columns, scopes, presets, type Field, type Scope, type Settings } from './model'
 
 const sortOptions = fields.map((value) => ({ value, label: columns[value][0] }))
 const groups = Object.keys(presets).map((value) => ({ value, label: value }))
-type Editor = 'industry' | 'concept' | 'codes' | 'fields' | { field?: Field }
+type Editor = 'industry' | 'concept' | 'codes' | 'fields'
 
 export function Toolbar({
   panel,
+  watch,
+  active,
+  pick,
   settings: s,
   update,
 }: {
   panel: PanelInstance
+  watch?: string[]
+  active: Field | null
+  pick: (field: Field | null) => void
   settings: Settings
   update: (patch: Partial<Settings>) => void
 }) {
@@ -88,9 +95,14 @@ export function Toolbar({
             )}
           </form>
         </div>
-        <button className="screen-add" aria-label="添加条件" onClick={() => edit({})}>
-          <Plus size={13} />
-          <span>添加条件</span>
+        <button
+          className="screen-add"
+          aria-expanded={!!active}
+          aria-label={active ? '收起条件' : '添加条件'}
+          onClick={() => pick(active ? null : 'amount')}
+        >
+          {active ? <ChevronUp size={13} /> : <SlidersHorizontal size={13} />}
+          <span>{active ? '收起条件' : '添加条件'}</span>
         </button>
         <div className="screen-pair">
           <SelectMenu
@@ -129,37 +141,12 @@ export function Toolbar({
           </button>
         </div>
       </div>
-      {(s.rules.length > 0 || (s.q && text !== s.q)) && (
-        <div className="screen-rules">
-          {s.rules.map((r) => (
-            <span className="screen-chip" key={r.field}>
-              <button className="pl-2 hover:text-accent" title="编辑条件" onClick={() => edit({ field: r.field })}>
-                {ruleLabel(r)}
-              </button>
-              <button
-                className="px-1.5 text-faint hover:text-fg"
-                aria-label={'删除' + columns[r.field][0] + '条件'}
-                onClick={() => update({ rules: s.rules.filter((x) => x !== r) })}
-              >
-                <X size={12} />
-              </button>
-            </span>
-          ))}
-          {!!s.rules.length && (
-            <button className="shrink-0 px-1 py-1 text-muted hover:text-fg" onClick={() => update({ rules: [] })}>
-              清空条件
-            </button>
-          )}
-          {s.q && text !== s.q && <span className="truncate text-muted">当前搜索 · {s.q}</span>}
-        </div>
-      )}
+      {s.q && text !== s.q && <span className="truncate px-3 text-xs text-muted">当前搜索 · {s.q}</span>}
+      <Conditions settings={s} active={active} pick={pick} watch={watch} update={(rules) => update({ rules })} />
       {editor === 'fields' && <FieldEditor visible={s.visible} apply={(visible) => apply({ visible })} close={close} />}
       {editor === 'codes' && <CodeEditor scope={s.scope} close={close} apply={scope} />}
       {(editor === 'concept' || editor === 'industry') && (
         <BoardEditor group={editor} panel={panel} close={close} apply={scope} />
-      )}
-      {editor && typeof editor === 'object' && (
-        <RuleEditor field={editor.field} rules={s.rules} close={close} apply={(rules) => apply({ rules })} />
       )}
     </>
   )

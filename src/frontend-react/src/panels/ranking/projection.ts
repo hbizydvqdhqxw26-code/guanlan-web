@@ -6,7 +6,8 @@ const STOCK_FIELDS = [
   { value: 'price', label: '现价' },
   { value: 'change_pct', label: '涨幅' },
   { value: 'turnover', label: '换手' },
-  { value: 'volume_ratio', label: '量比' },
+  { value: 'volume_ratio_rt', label: '量比' },
+  { value: 'volume_ratio', label: '日终量比' },
   { value: 'amount', label: '成交额' },
   { value: 'float_mv', label: '流通市值' },
 ] as const
@@ -19,6 +20,7 @@ const keys = {
   price: 'close',
   change_pct: 'pct',
   turnover: 'turn',
+  volume_ratio_rt: 'volume_ratio_rt',
   volume_ratio: 'ratio',
   amount: 'amount',
   float_mv: 'float_mv',

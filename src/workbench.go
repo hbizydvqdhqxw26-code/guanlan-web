@@ -121,6 +121,9 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 	board := strings.ToUpper(p.Get("board"))
 	// Include the actual market instant, never the time a component mounted.
 	key := fmt.Sprint("desk|", day, "|", anchor, "|", until, "|", f.at, "|", p.Encode())
+	if kind == "stocks" {
+		key += "|" + strings.Join(volumeDates(dates, day), ",")
+	}
 	out, e := memo(key, postTTL(day, 5*time.Minute), func() (obj, error) {
 		out := obj{"date": day, "cutoff": until, "anchor": anchor, "requested": now().Format(time.DateTime)}
 		if cv, ok := f.stats["coverage"]; ok {
@@ -151,13 +154,25 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			}
 			out["rows"] = matches
 		case "stocks":
+			pace := point.volumePace(dates)
+			var capital equityData
+			if f.replay {
+				var err error
+				capital, err = premarket(day)
+				if err != nil {
+					out["shareError"] = err.Error()
+				}
+			}
 			rows := make([]obj, 0, len(f.rows))
 			for _, q := range f.rows {
-				r := obj{"code": q.Code, "name": q.Name, "pct": q.Pct, "close": q.Close, "prev": q.Prev, "amount": q.Amount, "turn": q.Turn, "ratio": q.Ratio, "float_mv": q.Cap, "pool": q.Pool}
+				if f.replay {
+					q.applyFloating(capital.rows[q.Code].floating)
+				}
+				r := obj{"code": q.Code, "name": q.Name, "pct": q.Pct, "close": q.Close, "prev": q.Prev, "amount": q.Amount, "turn": q.Turn, "ratio": q.Ratio, "volume_ratio_rt": pace.ratio(q), "float_mv": q.Cap, "pool": q.Pool}
 				if q.Industry != "" && q.Industry != "未分类" {
 					r["industry"] = q.Industry
 				}
-				q.describeClose(day, r)
+				point.describePrice(q, r)
 				q.describeReference(r)
 				f.changes(q.Code, r)
 				if q.High > 0 && q.Close > 0 {
@@ -239,7 +254,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 					row["limit_up"] = q.Pool == "zt"
 				}
 				q.describeReference(row)
-				q.describeClose(day, row)
+				point.describePrice(q, row)
 				f.changes(q.Code, row)
 				if money := funds[q.Code]; money != nil {
 					row["main_net"], row["main_net_pct"] = money["net"], money["netRatio"]
@@ -325,6 +340,14 @@ type deskObservation struct {
 	*frame
 	formal        poolSet
 	anchor, until string
+}
+
+func (p *deskObservation) describePrice(q quote, row obj) {
+	if p.replay {
+		row["priceSource"] = "stk_mins"
+		return
+	}
+	q.describeClose(p.date, row)
 }
 
 // Resolve before caching or filtering. Even a repeated request for a pinned

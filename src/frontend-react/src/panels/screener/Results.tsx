@@ -1,3 +1,4 @@
+import { Funnel } from 'lucide-react'
 import { useState, type MouseEvent } from 'react'
 import { ChevronLeft, ChevronRight, ArrowDown, ArrowUp } from 'lucide-react'
 import { ScrollArea } from '../../ui/ScrollArea'
@@ -14,7 +15,7 @@ import {
   dirClass,
   normalizeCode,
 } from '../../lib/format'
-import { columns, units, pageSize, type Field, type Settings } from './model'
+import { filterable, ruleLabel, columns, units, pageSize, type Field, type Settings } from './model'
 import type { Security, Result } from './query'
 
 function cell(field: Field, value: Security[Field]) {
@@ -43,13 +44,14 @@ function cell(field: Field, value: Security[Field]) {
 interface Props {
   data: Result
   settings: Settings
+  edit: (field: Field) => void
   selected?: string
   sort: (field: Field) => void
   select: (row: Security) => void
   menu: (row: Security, event: MouseEvent) => void
   move: (page: number) => void
 }
-export function Results({ data, settings, selected, sort, select, menu, move }: Props) {
+export function Results({ data, settings, edit, selected, sort, select, menu, move }: Props) {
   const { visible, order, sort: by, page } = settings
   const { count, rows, unknown, scopeCount, excluded } = data
   const pages = Math.max(1, Math.ceil(count / pageSize))
@@ -68,6 +70,21 @@ export function Results({ data, settings, selected, sort, select, menu, move }: 
     .filter(Boolean)
     .join(' · ')
   const time = iso(data.date) + ' ' + (data.asOf ?? data.cutoff)
+  function filterButton(f: Field) {
+    if (!filterable(f)) return null
+    const rule = settings.rules.find((r) => r.field === f)
+    return (
+      <button
+        className="screen-column-filter"
+        aria-label={'筛选' + columns[f][0]}
+        title={rule ? ruleLabel(rule) + (rule.enabled === false ? ' · 已停用' : '') : '添加条件'}
+        data-state={rule ? (rule.enabled === false ? 'off' : 'on') : undefined}
+        onClick={() => edit(f)}
+      >
+        <Funnel size={11} />
+      </button>
+    )
+  }
   function heading(f: Field) {
     const [label, format] = columns[f]
     const Icon = order === 'asc' ? ArrowUp : ArrowDown
@@ -128,6 +145,7 @@ export function Results({ data, settings, selected, sort, select, menu, move }: 
                     data-align={columns[f][1] === 'text' ? 'left' : undefined}
                   >
                     {heading(f)}
+                    {filterButton(f)}
                   </th>
                 ))}
               </tr>

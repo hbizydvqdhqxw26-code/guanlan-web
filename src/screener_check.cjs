@@ -10,13 +10,18 @@ fs.mkdirSync(out, { recursive: true })
   const p = await b.newPage({ viewport: { width: 1610, height: 1040 }, locale: 'zh-CN' })
   p.setDefaultTimeout(20000)
   const errors = [],
-    requests = []
+    requests = [],
+    distributions = []
   p.on('pageerror', (e) => errors.push(e.message))
   p.on('console', (m) => {
     if (['error', 'warning'].includes(m.type())) errors.push(m.text().slice(0, 160))
   })
   p.on('request', (r) => {
-    if (r.url().includes('/api/screen?')) requests.push(new URL(r.url()))
+    const url = new URL(r.url())
+    if (url.pathname !== '/api/screen' || url.searchParams.get('view') !== 'table') return
+    if (url.searchParams.get('sort') === 'code' && url.searchParams.get('limit') === '6000') {
+      distributions.push(url.searchParams.get('fields'))
+    } else requests.push(url)
   })
   const api = async (path) => {
     const res = await p.request.get(base + '/api/' + path)
@@ -31,7 +36,6 @@ fs.mkdirSync(out, { recursive: true })
     a = screen.nth(0)
   const rows = (el = a) => el.locator('tbody tr')
   const first = async (el = a) => rows(el).first().getAttribute('data-row-code')
-  const dialog = p.getByRole('dialog').last()
   const shot = async (name, el = a) => {
     await p.mouse.move(1, 1)
     await pause(200)
@@ -60,25 +64,79 @@ fs.mkdirSync(out, { recursive: true })
     await pause(160)
     await ready(el)
   }
-  const rule = async (el, field, value, op = '大于等于', unit) => {
-    await txt(el, '添加条件').click()
-    await label(dialog, '条件字段').selectOption(field)
-    if (typeof value === 'boolean') await txt(dialog, value ? '是' : '否').click()
-    else {
-      await txt(dialog, op).click()
-      if (unit) await label(dialog, '金额单位').selectOption(unit)
-      await label(dialog, '条件值').fill(String(value))
-    }
-    await txt(dialog, '应用条件').click()
-    await pause(150)
-    await ready(el)
+  const work = a.locator('.condition-work')
+  const firstRule = async (field, value) => {
+    await label(a, '选择' + field).click()
+    await txt(a.locator('.condition-options'), value).click()
+    await ready()
   }
-  const combo = async (el = a) => {
-    await rule(el, 'amount', 1)
-    await rule(el, 'float_mv', 150, '小于等于')
-    await rule(el, 'turnover', 3)
-    await choose(el, '筛选排序字段', '涨跌幅')
-    await ready(el)
+  const confirmed = async (min, initial) => {
+    const url = requests.at(-1)
+    assert.equal(url.searchParams.get('minturnover'), min)
+    const v = await api('screen?' + url.searchParams)
+    assert.ok((await foot(a)).includes('命中 ' + v.count))
+    if (initial) assert.equal(v.count, initial)
+    return v.count
+  }
+  const combo = async () => {
+    await txt(a.locator('.screen-rules'), '成交额').click()
+    await txt(a.locator('.condition-options'), '≥ 1亿元').click()
+    await ready()
+    await firstRule('流通市值', '≤ 150亿元')
+    const previous = distributions.length
+    await firstRule('换手率', '≥ 3%')
+    await choose(a, '筛选排序字段', '涨跌幅')
+    await ready()
+    await confirmed('3', 1077)
+    await a.locator('.condition-plot').filter({ hasText: '5579 / 5583' }).waitFor()
+    await shot('three')
+    await label(a, '停用换手率条件').click()
+    await ready()
+    const paused = await confirmed(null)
+    assert.ok(paused > 1077)
+    await shot('paused')
+    await label(a, '启用换手率条件').click()
+    await ready()
+    await confirmed('3', 1077)
+    const n = requests.length
+    await label(a, '条件值').fill('4')
+    assert.equal(n, requests.length)
+    await label(a, '应用条件').click()
+    await ready()
+    const adjusted = await confirmed('4')
+    assert.ok(adjusted < 1077)
+    const plot = a.locator('.condition-hist')
+    const bins = await plot
+      .locator('button')
+      .evaluateAll((es) => es.map((e) => Number(e.getAttribute('aria-label').match(/，(\d+) 只/)[1])))
+    assert.equal(
+      bins.reduce((a, b) => a + b),
+      5579,
+    )
+    await plot.locator('button').nth(4).click()
+    await label(a, '下限').waitFor()
+    assert.ok((await a.locator('.condition-plot').innerText()).includes('区间内 ' + bins[4] + ' 只'))
+    const handle = label(a, '换手率分布上限')
+    const box = await handle.boundingBox()
+    await p.mouse.move(box.x + 6, box.y + 6)
+    await p.mouse.down()
+    await p.mouse.move(box.x + 100, box.y + 6, { steps: 15 })
+    await p.mouse.up()
+    await pause(150)
+    const lo = await label(a, '下限').inputValue(),
+      hi = await label(a, '上限').inputValue()
+    assert.ok(+hi > +lo)
+    assert.equal(n + 1, requests.length)
+    await label(a, '应用条件').click()
+    await ready()
+    const interval = await confirmed(lo)
+    assert.equal(requests.at(-1).searchParams.get('maxturnover'), hi)
+    await shot('interval')
+    assert.deepEqual(distributions.slice(previous), ['code,turnover'])
+    console.log({ paused, adjusted, lo, hi, interval })
+    await firstRule('换手率', '≥ 3%')
+    await label(a, '收起条件').click()
+    await ready()
   }
   const foot = (el) => el.locator('.screen-foot').innerText()
   try {
@@ -86,7 +144,12 @@ fs.mkdirSync(out, { recursive: true })
     assert.match(await foot(a), /范围 5583\s+命中 5583\s+未知 0/)
     assert.equal(await rows().count(), 80)
     await shot('normal')
-    await rule(a, 'suspended', true)
+    await label(a, '添加条件').click()
+    await label(a, '搜索条件').fill('停牌')
+    await label(a, '选择停牌').click()
+    await txt(a.locator('.condition-editor'), '是').click()
+    await ready()
+    await label(a, '收起条件').click()
     assert.equal(await rows().count(), 4)
     await choose(a, '快速列配置', '身份与估值')
     await ready()
@@ -163,19 +226,28 @@ fs.mkdirSync(out, { recursive: true })
     assert.equal(data.rows[0].price, 203.19)
     assert.equal(data.rows[0].amount, 4113340148.66)
     assert.equal(data.rows[0].change_pct, 0.5294)
-    assert.equal(await rows().first().locator('[data-field=turnover]').innerText(), '—')
+    assert.equal(data.rows[0].volume_ratio_rt, 1.2555)
+    assert.equal(await rows().first().locator('[data-field=turnover]').innerText(), '0.48%')
+    assert.equal(await rows().first().locator('[data-field=volume_ratio_rt]').innerText(), '1.26')
+    assert.equal(await rows().first().locator('[data-field=volume_ratio]').innerText(), '—')
     await shot('morning')
     await choose(a, '快速列配置', '日内量价')
     await ready()
-    for (const f of ['open', 'low', 'vwap', 'amplitude'])
+    for (const [field, value] of Object.entries({
+      open: '198.80',
+      low: '197.80',
+      vwap: '200.66',
+      amplitude: '2.79%',
+    })) {
       assert.equal(
         await rows()
           .first()
-          .locator('[data-field=' + f + ']')
+          .locator('[data-field=' + field + ']')
           .innerText(),
-        '—',
+        value,
       )
-    await shot('morning-empty')
+    }
+    await shot('morning-prices')
     assert.deepEqual(errors, [])
     console.log('requests', requests.length, 'errors', errors.slice(0, 5))
   } catch (e) {

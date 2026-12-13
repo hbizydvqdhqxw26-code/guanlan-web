@@ -15,11 +15,11 @@ import {
 } from './model.ts'
 import { chartList, requestPage } from './query.ts'
 
-test('股票筛选 · 六类34字段，列顺序独立于查询顺序，隐藏字段仍可筛选和排序', () => {
+test('股票筛选 · 六类35字段，列顺序独立于查询顺序，隐藏字段仍可筛选和排序', () => {
   const fields = Object.values(categories).flat()
-  assert.equal(fields.length, 34)
+  assert.equal(fields.length, 35)
   assert.deepEqual(fields, Object.keys(columns))
-  assert.equal(fields.filter(filterable).length, 28)
+  assert.equal(fields.filter(filterable).length, 29)
   const settings = {
     ...defaults,
     sort: 'turnover',
@@ -145,4 +145,77 @@ test('股票筛选 · 拒绝过期、换版、重复、漏行或页内顺序变�
   }
   packet = respond({ error: '快照已过期，请刷新后再查看' }, 422)
   await assert.rejects(requestPage({ ...args, asof: stamp }), (e) => !e.retryable && e.message.includes('刷新筛选'))
+})
+
+import { bounds, displayInput, histogram, quickRules, convertRule } from './conditionModel.ts'
+import { distribution } from './query.ts'
+
+test('停用只排除对应条件，恢复保留原始单位、精度与闭区间', () => {
+  const a = { ...newRule('amount'), value: '1.10000001' }
+  const b = { ...newRule('turnover'), op: 'range', value: '3', end: '7.7577', enabled: false }
+  assert.deepEqual(predicates([b, a]), { minamount: '110000001' })
+  const converted = convertRule(a, '万元')
+  assert.equal(converted.value, '11000.0001')
+  assert.deepEqual(bounds(converted), { lo: 110000001, hi: undefined })
+  assert.deepEqual(predicates([converted, { ...b, enabled: true }]), {
+    minamount: '110000001',
+    minturnover: '3',
+    maxturnover: '7.7577',
+  })
+  assert.equal(displayInput(-0.000000123, '元'), '-0.000000123')
+  const def = {
+    ops: ['>=', 'between'],
+    presets: [
+      { label: '区间', op: 'between', value: 0, value2: 5e9 },
+      { label: '严格小于', op: '<', value: 1e8 },
+    ],
+  }
+  const p = quickRules('float_mv', def, '亿元')
+  assert.equal(p.length, 1)
+  assert.deepEqual(predicates([p[0].rule]), { minfloat_mv: '0', maxfloat_mv: '5000000000' })
+})
+
+test('分布覆盖全部实际读数，尾部、重复值和零值按点击后的闭区间核对', () => {
+  for (const values of [
+    [],
+    [0, 0, 0],
+    [-3, 0, 1, 2, 2, 3],
+    [-999, ...Array.from({ length: 300 }, (_, i) => i / 7), 987654],
+  ]) {
+    const bins = histogram(values)
+    assert.equal(
+      bins.reduce((n, b) => n + b.count, 0),
+      values.length,
+    )
+    for (const b of bins.filter((x) => x.count))
+      assert.equal(values.filter((v) => v >= b.min && v <= b.max).length, b.count)
+  }
+})
+test('分布按完整证券范围取数，跨批锁定版本，缺值不计入有效数', async (t) => {
+  const results = [
+    { code: 'A', turnover: 0 },
+    { code: 'B', turnover: null },
+    { code: 'C', turnover: 1.5 },
+  ]
+  let seq = 0
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const q = new URL(url, 'http://localhost').searchParams
+    const offset = Number(q.get('offset'))
+    assert.equal(offset, seq++ * 2)
+    assert.equal(q.get('fields'), 'code,turnover')
+    assert.equal(q.get('venue'), 'SH')
+    assert.equal(q.get('asof'), stamp)
+    return respond({
+      ...shown,
+      scopeCount: 3,
+      count: 3,
+      unknown: 0,
+      offset,
+      limit: 2,
+      rows: results.slice(offset, offset + 2),
+    })
+  })
+  const r = await distribution({ date: shown.date, asof: stamp, venue: 'SH' }, 'turnover')
+  assert.equal(r.count, 3)
+  assert.deepEqual(r.values, [0, 1.5])
 })

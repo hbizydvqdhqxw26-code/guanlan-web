@@ -11,7 +11,7 @@ import { FeedGate, PanelEmpty, PanelError } from '../../canvas/PanelStates'
 import { AddToWatchMenu, type AddToWatchTarget } from '../ranking/AddToWatchMenu'
 import { openChart } from '../superchart/open'
 import { chartList, partialMessage, requestPage, type Security } from './query'
-import { defaults, pageArgs, pageSize, type Settings } from './model'
+import { defaults, pageArgs, pageSize, type Field, type Settings } from './model'
 import { Results } from './Results'
 import { Toolbar } from './Toolbar'
 import './screener.css'
@@ -41,6 +41,7 @@ export function ScreenerView({ panel }: PanelProps) {
   const data = feed.data
   const box = useRef<HTMLDivElement>(null)
   const pending = useRef<{ page: number; delta: number } | null>(null)
+  const [active, pick] = useState<Field | null>(null)
   const [menu, show] = useState<AddToWatchTarget | null>(null)
   const [message, setMessage] = useState('')
   const opening = useRef(0)
@@ -145,6 +146,7 @@ export function ScreenerView({ panel }: PanelProps) {
         <Results
           data={value}
           settings={s}
+          edit={pick}
           selected={selected ?? undefined}
           sort={(sort) => update({ sort, order: sort === s.sort && s.order === 'desc' ? 'asc' : 'desc' })}
           move={(page) => {
@@ -159,7 +161,7 @@ export function ScreenerView({ panel }: PanelProps) {
   )
   return (
     <div className="screener" tabIndex={0} ref={box} onKeyDown={step} aria-label="股票筛选观察区">
-      <Toolbar settings={s} panel={panel} update={update} />
+      <Toolbar active={active} pick={pick} settings={s} panel={panel} update={update} watch={watch.data?.codes} />
       {message && <PanelError>{message}</PanelError>}
       {s.scope.kind === 'watch' ? (
         <FeedGate feed={watch} loading="正在读取自选…">

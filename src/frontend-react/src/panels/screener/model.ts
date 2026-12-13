@@ -35,6 +35,7 @@ export const columns = {
   limit_up_dist_pct: ['距涨停空间', 'rate', 108],
   pe_ttm: ['PE TTM', 'number', 116],
   pb: ['PB', 'number', 96],
+  volume_ratio_rt: ['量比', 'number', 82],
   volume_ratio: ['日终量比', 'number', 94],
 } as const
 export type Field = keyof typeof columns
@@ -48,7 +49,7 @@ export const categories = {
   估值及量能: fields.slice(31),
 }
 export const presets: Record<string, Field[]> = {
-  基础行情: ['price', 'change_pct', 'amount', 'turnover', 'float_mv', 'volume_ratio'],
+  基础行情: ['price', 'change_pct', 'amount', 'turnover', 'float_mv', 'volume_ratio_rt', 'volume_ratio'],
   日内量价: [
     'open',
     'high',
@@ -72,7 +73,7 @@ export const units = {
   shares: '股',
   pct: '%',
   rate: '%',
-  number: '',
+  number: '倍',
   bool: '',
   text: '',
   date: '',
@@ -92,6 +93,7 @@ export const scopes = {
 }
 export type Scope = { kind: keyof typeof scopes; codes?: string[]; board?: string; name?: string }
 export type Rule = {
+  enabled?: boolean
   field: Field
   op: 'min' | 'max' | 'range' | 'eq' | 'yes' | 'no'
   value: string
@@ -173,7 +175,7 @@ export function ruleError(r: Rule) {
   return ''
 }
 // Move the decimal point without introducing binary rounding at inclusive bounds.
-function toWire(raw: string, unit: string) {
+export function toWire(raw: string, unit: string) {
   const places = unit === '万元' ? 4 : unit === '亿元' ? 8 : 0
   if (!places) return raw.trim()
   const [whole, fraction = ''] = raw.trim().split('.')
@@ -183,6 +185,7 @@ function toWire(raw: string, unit: string) {
 export function predicates(rules: Rule[]) {
   const args: Record<string, string> = {}
   for (const r of [...rules].sort((a, b) => a.field.localeCompare(b.field))) {
+    if (r.enabled === false) continue
     if (r.op === 'yes' || r.op === 'no') args[r.field] = String(r.op === 'yes')
     else {
       if (r.op !== 'max') args['min' + r.field] = toWire(r.value, r.unit)

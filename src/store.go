@@ -202,7 +202,7 @@ func ts(name string, p params, fields string, ttl time.Duration) (table, error) 
 				return v, fmt.Errorf("%s 字段顺序变化 %s", name, actual)
 			}
 		}
-		if name == "stk_mins" && fields == "ts_code,trade_time,close,high,amount" || name == "stock_basic" && p["list_status"] == "D" || p["trade_date"] != "" && (name == "limit_list_d" || name == "daily" || name == "stock_st" || name == "stk_limit" || name == "suspend_d") {
+		if name == "stk_mins" && fields == chartMinuteFields && strings.Contains(p["ts_code"], ",") || name == "stock_basic" && p["list_status"] == "D" || p["trade_date"] != "" && (name == "limit_list_d" || name == "daily" || name == "stock_st" || name == "stk_limit" || name == "suspend_d") {
 			return v, nil
 		}
 		for _, r := range v.Items {

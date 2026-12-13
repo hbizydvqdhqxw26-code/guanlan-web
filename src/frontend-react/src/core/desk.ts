@@ -11,6 +11,7 @@ export type Envelope = { code?: string; at?: string; date: string; cutoff: strin
 export type Quote = Stock & {
   prev?: number
   ratio?: number | null
+  volume_ratio_rt?: number | null
   float_mv?: number | null
   industry?: string
   spell?: string

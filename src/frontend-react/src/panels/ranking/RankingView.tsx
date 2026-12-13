@@ -48,7 +48,7 @@ export function RankingView({ panel }: PanelProps) {
     fund = useDesk<{ rows: Row[] }>('flow', { direction }, flow)
   const feed = flow ? fund : quotes
   const { data } = feed
-  const options = useMemo(() => stockFields(data?.rows ?? []), [data])
+  const options = useMemo(() => stockFields(data?.rows ?? []).filter((x) => ranking || x.value !== 'volume_ratio_rt'), [data, ranking])
   const preferredField = ranking ? panel.params?.field : localOrder.field
   const preferredAsc = ranking ? panel.params?.asc : localOrder.ascending
   const order = ranking || watch ? stockOrder(options, preferredField, preferredAsc) : localOrder
@@ -111,6 +111,7 @@ export function RankingView({ panel }: PanelProps) {
     mainNetPct: r.netRatio,
     turnover: r.turn,
     volumeRatio: r.ratio,
+    volumeRatioRT: r.volume_ratio_rt,
     floatMv: r.float_mv,
   }))
 

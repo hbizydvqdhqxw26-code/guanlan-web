@@ -41,6 +41,7 @@ var help = `观澜 Web • 本机行情研究
   papers code=300750.SZ kind=notice|report
   screen q=宁德 sector=电气设备 pool=zt nost=1 minpct=2 minamount=5 sort=amount order=desc limit=100 offset=0
   chart code=300750.SZ period=D|W|M|1|5|15|30|60 adj=qfq|hfq|raw count=420 [date=YYYYMMDD] [until=11:00] [studies=JSON] [custom=id,id] | indicators
+  screen view=conditions  证券表的条件类型、预设与口径
   screen view=table [date=20261211] [until=11:00|asof=版本] [codes=300750.SZ,000001.SZ] [board=BK1033.DC] [venue=创业板]
     fields=code,name,price,change_pct,amount,float_mv,turnover sort=amount order=desc offset=0 limit=100
     q=名称或代码 exchange=SZ is_st=false suspended=false minamount=100000000 maxfloat_mv=15000000000 minturnover=3
@@ -63,6 +64,9 @@ func query(route string, p url.Values) (any, error) {
 		return nil, fmt.Errorf("该接口不支持截止时点")
 	}
 
+	if route == "screen" && p.Get("view") == "conditions" {
+		return tableConditions(), nil
+	}
 	if route == "stats" {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)

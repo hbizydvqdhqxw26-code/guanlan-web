@@ -467,9 +467,12 @@ func observedDaily(day string) (table, coverage, error) {
 	return dailyUniverse(day).observeDaily()
 }
 
+func rawMarketDay(day string) (table, error) {
+	return memo("raw"+day, postTTL(day, 2*time.Minute), func() (table, error) { return ts("daily", params{"trade_date": day}, dailyFields, ttl(day)) })
+}
+
 func (u *universe) observeDaily() (table, coverage, error) {
-	day := u.day
-	t, e := memo("raw"+day, postTTL(day, 2*time.Minute), func() (table, error) { return ts("daily", params{"trade_date": day}, dailyFields, ttl(day)) })
+	t, e := rawMarketDay(u.day)
 	if e != nil {
 		return table{}, coverage{State: "unknown", Listed: len(u.listed), Expected: len(u.listed) - len(u.suspended), Suspended: len(u.suspended)}, e
 	}

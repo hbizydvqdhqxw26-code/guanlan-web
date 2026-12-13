@@ -18,6 +18,7 @@ type tableFacts struct {
 	stUnknown    bool
 	limits       map[string][2]float64
 	refs         map[string]float64
+	pace         volumePace
 }
 
 func (p *deskObservation) tableFacts(u *universe, scope []string, spec tableRequest, search bool, out obj) tableFacts {
@@ -103,6 +104,7 @@ type securityRow struct {
 	st, suspended        any
 	equity
 	up, down float64
+	ratioRT  any
 }
 
 func membership(set map[string]bool, c string, incomplete bool) any {
@@ -118,6 +120,7 @@ func (t *tableFacts) row(c string) *securityRow {
 	r.up, r.down = t.limits[c][0], t.limits[c][1]
 	if q := t.byCode[c]; q != nil && r.suspended != true {
 		r.quote = *q
+		r.ratioRT = t.pace.ratio(*q)
 		switch {
 		case t.replay:
 			r.source = "stk_mins"
@@ -152,7 +155,7 @@ func (t *tableFacts) row(c string) *securityRow {
 		}
 	}
 	// Preserve daily_basic values and already published realtime calculations.
-	// Missing trade volume in replay deliberately leaves turnover unknown.
+	// Replay applies its dated capital to this private copy.
 	r.applyFloating(r.floating)
 	if r.TotalCap == nil && r.Close > 0 && r.total > 0 {
 		mv := r.Close * r.total
@@ -255,6 +258,8 @@ func (r *securityRow) value(field string) any {
 		return optionalCell(r.PE)
 	case "pb":
 		return optionalCell(r.PB)
+	case "volume_ratio_rt":
+		return r.ratioRT
 	case "volume_ratio":
 		return optionalCell(r.Ratio)
 	case "referenceSource":

@@ -73,9 +73,10 @@ func aShare(code string) bool {
 }
 
 type minutePoint struct {
-	Code                string
-	Close, High, Amount float64
-	MissingAmount       bool `json:",omitempty"`
+	Code                                                  string
+	Close, High, Amount                                   float64
+	Open, Low, Shares                                     float64
+	MissingAmount, MissingVolume, MissingOpen, MissingLow bool `json:",omitempty"`
 }
 type processResult struct {
 	Date                                         string
@@ -97,9 +98,10 @@ func sessionKeys(step int, through string) []string {
 }
 
 type minuteState struct {
-	ref, up, down, high, amount float64
-	missingAmount               bool
-	prior                       int
+	ref, up, down, high, amount                           float64
+	open, low, shares, last                               float64
+	missingAmount, missingVolume, missingOpen, missingLow bool
+	prior                                                 int
 }
 
 const observationStep = 15
@@ -121,7 +123,7 @@ func rebuild(day, prev, through string, step int, live bool) (processResult, err
 	if day == today() {
 		period = 5 * time.Minute
 	}
-	id := fmt.Sprintf("intraday-v11-%s-%d-%s", day, step, through)
+	id := fmt.Sprintf("intraday-v12-%s-%d-%s", day, step, through)
 	return memo(id, postTTL(day, 10*time.Minute), func() (processResult, error) {
 		// An incomplete reconstruction is usable now, but must not become
 		// a permanent day file or a prefix for the next observation.
@@ -198,7 +200,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 			if q == nil {
 				continue
 			}
-			q.amount, q.high, q.missingAmount = pt.Amount, pt.High, pt.MissingAmount
+			q.resume(pt)
 		}
 		slots = slots[slices.Index(slots, base.Through)+1:]
 		start = slots[0]
@@ -212,7 +214,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	load := func(i int) {
 		p := params{"ts_code": strings.Join(batches[i], ","), "freq": fmt.Sprint(step) + "min", "start_date": iso(day) + " " + start + ":00", "end_date": iso(day) + " " + through + ":00"}
 		for attempt := 0; attempt < 2; attempt++ {
-			tables[i], errs[i] = ts("stk_mins", p, "ts_code,trade_time,close,high,amount", ttl(day))
+			tables[i], errs[i] = ts("stk_mins", p, chartMinuteFields, ttl(day))
 			var network *url.Error
 			if !errors.As(errs[i], &network) {
 				break
@@ -239,7 +241,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	}
 	for i, t := range tables {
 		for _, bar := range t.Items {
-			if len(bar) != 5 {
+			if len(bar) != 8 {
 				result.Partial = true
 				continue
 			}
@@ -262,12 +264,13 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 				result.Partial = true
 				continue
 			}
-			missingAmount := !numberPresent(bar[4]) || num(bar[4]) < 0
-			if (missingAmount || num(bar[4]) > 0) && (u.suspended[c] || num(bar[2]) <= 0) {
+			pt := minutePoint{Code: c, Open: num(bar[2]), High: num(bar[3]), Low: num(bar[4]), Close: num(bar[5]), Shares: num(bar[6]), Amount: num(bar[7]),
+				MissingVolume: !numberPresent(bar[6]) || num(bar[6]) < 0, MissingAmount: !numberPresent(bar[7]) || num(bar[7]) < 0}
+			if !pt.zero() && (u.suspended[c] || pt.Close <= 0) {
 				result.Partial = true
 				continue
 			}
-			g[c] = minutePoint{Code: c, Close: num(bar[2]), High: num(bar[3]), Amount: num(bar[4]), MissingAmount: missingAmount}
+			g[c] = pt
 			result.BarCount++
 		}
 		tables[i] = table{}
@@ -278,7 +281,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	for pos, timeKey := range slots {
 		for _, code := range codes {
 			if _, ok := grid[timeKey][code]; !ok && !u.suspended[code] {
-				state[code].missingAmount = true
+				state[code].gap()
 				result.Partial = true
 			}
 		}
@@ -293,9 +296,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 				if !ok {
 					continue
 				}
-				x.Amount, x.MissingAmount = state[c].amount, state[c].missingAmount
-				x.High = state[c].high
-				result.Previous = append(result.Previous, x)
+				result.Previous = append(result.Previous, state[c].point(x.Code))
 			}
 		}
 		if r != nil {
@@ -310,9 +311,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 		if !ok {
 			continue
 		}
-		point.High = state[code].high
-		point.Amount, point.MissingAmount = state[code].amount, state[code].missingAmount
-		result.Last = append(result.Last, point)
+		result.Last = append(result.Last, state[code].point(point.Code))
 	}
 	result.Returned = len(result.Last)
 	if len(result.Rows) == 0 {
@@ -320,22 +319,74 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	}
 	return result, nil
 }
+
+func (b minutePoint) zero() bool {
+	// A carried price on an explicitly empty interval is not a new trade.
+	return b.Amount <= 0 && b.Shares <= 0 && !b.MissingAmount
+}
+
+func (q *minuteState) resume(pt minutePoint) {
+	q.amount, q.high, q.open, q.low, q.shares, q.last = pt.Amount, pt.High, pt.Open, pt.Low, pt.Shares, pt.Close
+	q.missingAmount, q.missingVolume, q.missingOpen, q.missingLow = pt.MissingAmount, pt.MissingVolume, pt.MissingOpen, pt.MissingLow
+}
+
+func (q *minuteState) point(code string) minutePoint {
+	return minutePoint{Code: code, Close: q.last, High: q.high, Open: q.open, Low: q.low, Amount: q.amount, Shares: q.shares,
+		MissingAmount: q.missingAmount, MissingVolume: q.missingVolume, MissingOpen: q.missingOpen, MissingLow: q.missingLow}
+}
+
+func (q *minuteState) gap() {
+	q.missingVolume, q.missingAmount, q.missingLow = true, true, true
+	q.amount, q.shares, q.low = 0, 0, 0
+	if q.open == 0 {
+		q.missingOpen = true
+	}
+}
+
+func (q *minuteState) accumulate(b minutePoint) {
+	if b.zero() {
+		return
+	}
+	if q.open == 0 && !q.missingOpen {
+		if b.Open > 0 {
+			q.open = b.Open
+		} else {
+			q.missingOpen = true
+		}
+	}
+	if b.Low <= 0 {
+		q.missingLow = true
+		q.low = 0
+	}
+	if !q.missingLow && (q.low == 0 || b.Low < q.low) {
+		q.low = b.Low
+	}
+	if b.Close > 0 {
+		q.last = b.Close
+	}
+	q.high = max(q.high, b.High, b.Close)
+	q.missingAmount = q.missingAmount || b.MissingAmount || b.Amount <= 0
+	if q.missingAmount {
+		q.amount = 0
+	} else {
+		q.amount += b.Amount
+	}
+	q.missingVolume = q.missingVolume || b.MissingVolume || b.Shares <= 0
+	if q.missingVolume {
+		q.shares = 0
+	} else {
+		q.shares += b.Shares
+	}
+}
+
 func processMinute(key string, g map[string]minutePoint, state map[string]*minuteState, prior int) obj {
 	var rows []quote
 	var sum float64
 	denom, touch, atUp, atDown, yCount, yUp, high, candidates := 0, 0, 0, 0, 0, 0, 0, 0
 	for c, b := range g {
 		q := state[c]
-		// A missing interval makes only the cumulative value unknown.
-		q.missingAmount = q.missingAmount || b.MissingAmount
-		if q.missingAmount {
-			q.amount = 0
-		} else {
-			q.amount += b.Amount
-		}
-		if b.Amount > 0 || b.MissingAmount {
-			q.high = max(q.high, b.High, b.Close)
-		}
+		q.accumulate(b)
+		b.Close = q.last
 		if q.amount <= 0 && !q.missingAmount || b.Close <= 0 {
 			continue
 		}

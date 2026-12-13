@@ -66,19 +66,50 @@ export function partialMessage(data: Result) {
 
 // Pin the list to the *rendered* response, even if the next publication has arrived.
 export async function chartList(args: Args, shown: Result) {
-  const list: { code: string; name: string }[] = []
+  const rows = await completeRows({ ...args, fields: 'code,name' }, shown)
+  if (shown.rows.some((r, i) => r.code !== rows[shown.offset + i]?.code))
+    throw new Error('筛选名单已变化，请刷新筛选结果后重试')
+  return rows.map((r) => ({ code: r.code, name: r.name || r.code }))
+}
+
+// Distribution samples cover the entire selected universe, before q and conditions.
+export async function distribution(args: Args, field: Field) {
+  const query = {
+    ...args,
+    view: 'table',
+    fields: 'code,' + field,
+    sort: 'code',
+    order: 'asc',
+    limit: '6000',
+    offset: '0',
+  }
+  const first = await requestPage(query)
+  if (first.error || first.scopeCount !== first.count) throw new Error(first.error || '证券范围不完整')
+  const rows = await completeRows(query, first, first)
+  return {
+    values: rows.map((r) => r[field]).filter((x): x is number => typeof x === 'number' && Number.isFinite(x)),
+    count: first.count,
+    at: first.asOf ?? first.cutoff,
+    asof: first.asof,
+  }
+}
+
+async function completeRows(args: Args, shown: Result, first?: Result) {
+  const list: Security[] = []
   const codes = new Set<string>()
   const changed = '筛选名单已变化，请刷新筛选结果后重试'
   if (shown.live && !shown.asof) throw new Error(expired)
   while (list.length < shown.count) {
-    const page = await requestPage({
-      ...args,
-      date: shown.date,
-      asof: shown.asof,
-      fields: 'code,name',
-      offset: String(list.length),
-      limit: '6000',
-    })
+    const page =
+      first && !list.length
+        ? first
+        : await requestPage({
+            ...args,
+            date: shown.date,
+            asof: shown.asof,
+            offset: String(list.length),
+            limit: '6000',
+          })
     if (
       page.error ||
       !page.rows.length ||
@@ -95,10 +126,9 @@ export async function chartList(args: Args, shown: Result) {
     for (const r of page.rows) {
       if (!r.code || codes.has(r.code)) throw new Error(changed)
       codes.add(r.code)
-      list.push({ code: r.code, name: r.name || r.code })
+      list.push(r)
     }
   }
-  if (list.length !== shown.count || shown.rows.some((r, i) => r.code !== list[shown.offset + i]?.code))
-    throw new Error(changed)
+  if (list.length !== shown.count) throw new Error(changed)
   return list
 }

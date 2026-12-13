@@ -7,6 +7,27 @@ import (
 	"time"
 )
 
+func TestTableConditions(t *testing.T) {
+	before := netCalls.Load()
+	v, err := query("screen", url.Values{"view": {"conditions"}})
+	if err != nil || before != netCalls.Load() {
+		t.Fatal("condition metadata must not read market data", err)
+	}
+	fields := v.(obj)["fields"].(obj)
+	for _, id := range tableFields {
+		d, ok := fields[id].(obj)
+		if ok != (tableNumber(id) || id == "is_st" || id == "suspended") {
+			t.Fatal("filter availability", id)
+		}
+		if ok && (str(d["summary"]) == "" || len(d["ops"].([]string)) == 0) {
+			t.Fatal("missing condition definition", id, d)
+		}
+	}
+	if fields["volume_ratio_rt"].(obj)["summary"] == fields["volume_ratio"].(obj)["summary"] {
+		t.Fatal("separate live and vendor definitions")
+	}
+}
+
 func queryTable(t *testing.T, args string) obj {
 	t.Helper()
 	p, err := url.ParseQuery("view=table&" + args)
@@ -114,6 +135,13 @@ func TestTableLiveVersion(t *testing.T) {
 		day := today()
 		const a, b, c = "300750.SZ", "000001.SZ", "600000.SH"
 		u := &universe{day: day, listed: map[string]bool{a: true, b: true, c: true}, suspended: map[string]bool{}, names: map[string]security{a: {Industry: "电气设备", Spell: "NDSD"}, c: {Name: "浦发银行"}}}
+		dates := []string{day, "19991231", "19991230", "19991229", "19991228", "19991227"}
+		memo("calendar"+day, time.Minute, func() ([]string, error) { return dates, nil })
+		for _, d := range dates[1:] {
+			memo("raw"+d, time.Hour, func() (table, error) {
+				return table{Items: [][]any{{a, d, nil, nil, nil, nil, nil, nil, 240., nil}}}, nil
+			})
+		}
 		stamp := iso(day) + " 11:00:01"
 		raw := table{Items: [][]any{
 			{a, "宁德时代", stamp, 200., 203., 205., 201., 204., 10000., 2040000., nil, nil, nil, nil, nil},
@@ -144,10 +172,10 @@ func TestTableLiveVersion(t *testing.T) {
 		if v["live"] != true || v["asof"] != f.at || v["cutoff"] != "11:00" || v["count"] != 3 {
 			t.Fatal(v)
 		}
-		if r := rs[0]; r["price"] != 204. || r["float_mv"] != 163200000. || r["turnover"] != 1.25 || r["total_mv"] != nil || r["volume"] != 100. || r["vwap"] != 204. || r["vwap_bias_pct"] != 0. || r["from_high_pct"] != -0.49 || r["industry"] != "电气设备" || r["tradeTime"] != stamp || r["priceSource"] != "rt_k" {
+		if r := rs[0]; r["volume_ratio_rt"] != 1.1109 || r["volume_ratio"] != nil || r["price"] != 204. || r["float_mv"] != 163200000. || r["turnover"] != 1.25 || r["total_mv"] != nil || r["volume"] != 100. || r["vwap"] != 204. || r["vwap_bias_pct"] != 0. || r["from_high_pct"] != -0.49 || r["industry"] != "电气设备" || r["tradeTime"] != stamp || r["priceSource"] != "rt_k" {
 			t.Fatal(r)
 		}
-		if r := rs[1]; r["total_mv"] != 12000000. || r["float_mv"] != nil || r["turnover"] != nil || r["change_pct"] != 0. || r["is_st"] != true || r["amount"] != 100000. {
+		if r := rs[1]; r["volume_ratio_rt"] != nil || r["total_mv"] != 12000000. || r["float_mv"] != nil || r["turnover"] != nil || r["change_pct"] != 0. || r["is_st"] != true || r["amount"] != 100000. {
 			t.Fatal(r)
 		}
 		if r := rs[2]; r["price"] != nil || r["pre_close"] != 13. || r["referenceSource"] != "rt_k.pre_close" || r["float_shares"] != nil || r["name"] != "浦发银行" {
@@ -158,6 +186,12 @@ func TestTableLiveVersion(t *testing.T) {
 		}
 		if got := queryTable(t, pin+"&sort=total_mv&fields=code&is_st=false"); got["count"] != 2 || got["rows"].([]obj)[0]["code"] != a {
 			t.Fatal(got)
+		}
+		if got := queryTable(t, pin+"&minvolume_ratio_rt=1.1109&maxvolume_ratio_rt=1.1109"); got["count"] != 1 || got["unknown"] != 2 {
+			t.Fatal(got)
+		}
+		if mem["raw"+day] != nil {
+			t.Fatal("read full observation-day daily to compute live ratio")
 		}
 		stream.frames = stream.frames[:1]
 		if _, err := query("screen", url.Values{"view": {"table"}, "asof": {f.at}}); err == nil {
@@ -208,7 +242,7 @@ func TestTableHistoricalObservations(t *testing.T) {
 				t.Fatal("current industry", r)
 			}
 			if until != "" {
-				for _, key := range []string{"open", "low", "volume", "vwap", "turnover", "volume_ratio", "pe_ttm", "pb", "open_pct", "amplitude", "vwap_bias_pct"} {
+				for _, key := range []string{"volume_ratio", "pe_ttm", "pb"} {
 					if r[key] != nil {
 						t.Fatal("future data", key, r)
 					}

@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { PAGE_SIZE, rankRows, stockFields, stockOrder } from './projection.ts'
 
-test('行情按完整范围提供六项排序，字段仅在第 81 行有值也保留', () => {
+test('行情按完整范围提供七项排序，字段仅在第 81 行有值也保留', () => {
   const rows = Array.from({ length: 81 }, (_, i) => ({ code: String(100000 + i), amount: 81 - i }))
-  Object.assign(rows[80], { close: 10, pct: 0, turn: 0, ratio: 0, float_mv: 800000 })
+  Object.assign(rows[80], { close: 10, pct: 0, turn: 0, ratio: 0, volume_ratio_rt: 1.5, float_mv: 800000 })
   const options = stockFields(rows)
-  assert.deepEqual(options.map((o) => o.value), ['price', 'change_pct', 'turnover', 'volume_ratio', 'amount', 'float_mv'])
+  assert.deepEqual(options.map((o) => o.value), ['price', 'change_pct', 'turnover', 'volume_ratio_rt', 'volume_ratio', 'amount', 'float_mv'])
   assert.deepEqual(stockOrder(options), { field: 'amount', ascending: false })
   for (const { value } of options) {
     const result = rankRows([...rows], { field: value, ascending: true }, false)

@@ -420,7 +420,11 @@ func replayFrame(day, prev, until string) (*frame, error) {
 			if x.Amount <= 0 && !x.MissingAmount || x.Close <= 0 {
 				continue
 			}
-			q := quote{Code: x.Code, Name: names[x.Code], Close: x.Close, High: x.High, Amount: x.Amount}
+			q := quote{Code: x.Code, Name: names[x.Code], Close: x.Close, High: x.High, Open: x.Open, Low: x.Low, Amount: x.Amount}
+			if !x.MissingVolume && x.Shares > 0 {
+				q.Shares, q.Vol = x.Shares, studies.Hands(x.Shares)
+				q.VWAP, _ = studies.TradeAverage(q.Amount, q.Shares)
+			}
 			q.basis(u, nil, false)
 			f.rows = append(f.rows, q)
 		}

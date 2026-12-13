@@ -16,7 +16,141 @@ var tableFields = strings.Fields(`code name exchange board list_date industry is
 	price pre_close open high low change_pct change_amount open_pct amplitude
 	volume amount vwap total_shares float_shares total_mv float_mv turnover
 	peak_pct from_high_pct vwap_bias_pct limit_up limit_down limit_up_dist_pct
-	pe_ttm pb volume_ratio referenceKind referenceSource priceSource tradeTime`)
+	pe_ttm pb volume_ratio volume_ratio_rt referenceKind referenceSource priceSource tradeTime`)
+
+// Expose only the catalog parameters that this table can actually evaluate.
+// Derive both ratio controls from the same multiples, keeping their data sources distinct.
+func tableConditions() obj {
+	fields := obj{}
+	for _, id := range tableFields {
+		key := id
+		switch id {
+		case "volume_ratio_rt":
+			key = "volume_ratio"
+		case "open", "high", "low", "pre_close", "limit_up", "limit_down":
+			key = "price"
+		}
+		def, _ := studies.FieldByID(key)
+		if !tableNumber(id) && id != "is_st" && id != "suspended" {
+			continue
+		}
+		kind := def.Kind
+		if kind == "" {
+			kind = "number"
+		}
+		var ops []string
+		if kind == "bool" {
+			ops = []string{"=="}
+		} else {
+			for _, op := range []string{">=", "<=", "between"} {
+				if len(def.Ops) == 0 || slices.Contains(def.Ops, op) {
+					ops = append(ops, op)
+				}
+			}
+		}
+		// Table-specific shortcuts use the same units and inclusive operators
+		// as the query. Never turn a strict catalog comparison into an inclusive one.
+		minimum := func(v float64) studies.FieldBucket { return studies.FieldBucket{Op: ">=", Value: v} }
+		maximum := func(v float64) studies.FieldBucket { return studies.FieldBucket{Op: "<=", Value: v} }
+		var presets []studies.FieldBucket
+		switch id {
+		case "amount":
+			presets = []studies.FieldBucket{minimum(1e8)}
+		case "float_mv":
+			presets = []studies.FieldBucket{maximum(150e8)}
+		case "turnover":
+			presets = []studies.FieldBucket{minimum(3)}
+		case "volume_ratio_rt":
+			presets = []studies.FieldBucket{minimum(1)}
+		case "change_amount":
+			presets = []studies.FieldBucket{minimum(1), maximum(-1)}
+		case "open_pct", "vwap_bias_pct":
+			presets = []studies.FieldBucket{minimum(1), minimum(3), maximum(-2)}
+		case "peak_pct":
+			presets = []studies.FieldBucket{minimum(3), minimum(5), minimum(10)}
+		case "from_high_pct":
+			presets = []studies.FieldBucket{maximum(-2), maximum(-5), maximum(-8)}
+		case "volume":
+			presets = []studies.FieldBucket{minimum(10000), minimum(100000), minimum(500000)}
+		case "total_shares", "float_shares":
+			presets = []studies.FieldBucket{maximum(1e8), maximum(5e8), minimum(1e9)}
+		case "vwap":
+			presets = []studies.FieldBucket{maximum(10), maximum(20), minimum(50)}
+		}
+		for _, b := range def.Presets {
+			if slices.Contains(ops, b.Op) {
+				presets = append(presets, b)
+			}
+		}
+		summary := ""
+		if def.Glossary != nil {
+			summary = def.Glossary.Summary
+		}
+		switch id {
+		case "price":
+			if summary == "" {
+				summary = "截至观察时点的最新原始成交价。"
+			}
+		case "open":
+			summary = "当日首笔有效成交价，含开盘集合竞价。"
+		case "high":
+			summary = "当日截至观察时点的最高成交价。"
+		case "low":
+			summary = "当日截至观察时点的最低成交价。"
+		case "pre_close":
+			summary = "当日交易参考价，上市首日使用发行价。"
+		case "change_amount":
+			summary = "现价减去当日交易参考价，单位为元。"
+		case "amplitude":
+			summary = "（日内最高价 − 日内最低价）÷ 当日交易参考价 × 100%。"
+		case "limit_up", "limit_down":
+			summary = "当日有效的涨跌停价格，无价格限制时留空。"
+		case "float_shares":
+			summary = "当日有效流通股本，单位为股。"
+		case "total_shares":
+			summary = "当日有效总股本，单位为股。"
+		case "pe_ttm":
+			summary = "供应商日终滚动市盈率，按最近十二个月盈利计算。盘中和回放留空。"
+		case "pb":
+			summary = "供应商日终市净率，反映价格与每股净资产的比值。盘中和回放留空。"
+		case "volume_ratio_rt":
+			summary = "截至当前的每分钟成交量 ÷ 前五个交易日每分钟平均成交量。午休不计时，五日不齐时留空。"
+		case "volume_ratio":
+			summary = "供应商随日终数据发布的量比，盘中和回放不提供。"
+		case "turnover":
+			summary = "盘中累计成交股数 ÷ 当日流通股本 × 100%。普通收盘优先使用日终换手率。"
+		case "change_pct":
+			summary = "现价相对当日交易参考价的涨跌幅。"
+		case "amount":
+			summary = "截至观察时点的累计成交额。"
+		case "float_mv":
+			summary = "流通股本对应的市值。盘中按原始成交价计算。"
+		case "total_mv":
+			summary = "总股本对应的市值。盘中按原始成交价计算。"
+		case "from_high_pct":
+			summary = "现价相对日内最高价的变动。回撤 5% 以上选 ≤ −5%。"
+		case "open_pct":
+			summary = "开盘价相对当日交易参考价的涨跌幅。"
+		case "vwap_bias_pct":
+			summary = "现价相对当日成交均价的涨跌幅。"
+		case "peak_pct":
+			summary = "日内最高价相对交易参考价的涨跌幅。"
+		case "volume":
+			summary = "截至观察时点的累计成交量，1 手为 100 股。"
+		case "limit_up_dist_pct":
+			summary = "从现价到涨停价还需上涨的百分比。无价格限制时留空。"
+		case "is_st":
+			summary = "按观察日风险警示名单判断。名单不全时，未确认的证券计为未知。"
+		case "suspended":
+			summary = "按观察日全天停牌名单判断，临时停牌不计入。"
+		case "vwap":
+			summary = "同一时段的成交额除以累计成交股数。"
+		}
+		fields[id] = obj{"kind": kind, "ops": ops, "scaleHint": def.ScaleHint, "presets": presets, "summary": summary,
+			"histogram": def.Histogram || id == "total_mv" || id == "price" || id == "amplitude" || id == "volume"}
+	}
+	return obj{"fields": fields}
+}
 
 func tableNumber(field string) bool {
 	if !slices.Contains(tableFields, field) {
@@ -256,6 +390,9 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	}
 	search := strings.ToUpper(strings.TrimSpace(p.Get("q")))
 	facts := point.tableFacts(u, scope, spec, search != "", out)
+	if spec.needs("volume_ratio_rt") && len(scope) > 0 {
+		facts.pace = point.volumePace(dates)
+	}
 	type hit struct {
 		row *securityRow
 		key any
