@@ -1,43 +1,162 @@
-# 观澜 Web · React 交易工作台
+# 观澜 Web｜人和 AI 共用的看盘指南
 
-本地 `main` 为唯一开发和验收基线，包含组合提交 `d92ae9b`。网页、CLI 和[盘中验收](docs/实时链路验收.md)共用 17866 的同一进程。原两个候选端口仅见于历史记录，不再启动。
+观澜把 A 股市场、板块、个股和超级图表放在同一个工作台里。人用浏览器看盘，AI 用命令行或本机 HTTP 读取同一服务。两边核对行情时，先对齐**交易日、上海时间、证券范围、周期和复权方式**。
 
-[打开看盘](http://127.0.0.1:17866/) · [12 月 11 日收盘](http://127.0.0.1:17866/?date=20261211) · [11 点回放](http://127.0.0.1:17866/?date=20261211&until=11:00) · [服务计数](http://127.0.0.1:17866/api/stats)
+[打开工作台](http://127.0.0.1:17866/) · [看 12 月 11 日 11:00 的市场](http://127.0.0.1:17866/?date=20261211&until=11:00) · [直接看当时的宁德时代](http://127.0.0.1:17866/?date=20261211&until=11:00&chart=300750.SZ) · [检查服务](http://127.0.0.1:17866/api/stats)
 
-看盘、盘中盯盘、盘后、个股行情共用交易日和时点。默认按后端上海时钟和交易日历选日。上方切日期与 15 分钟回放，点指数切分时，点分布柱查全部股票。点晋级阶梯可在当日梯队与昨板样本间切换，点击股票检查跨日板位。点矩阵日期回到该日，点涨停数量直接查当日名单。浏览器地址可用于复现回放。
+[看盘指南](#看盘指南) · [AI 查询指南](#ai-查询指南) · [数据口径](#数据口径) · [常见问题](#常见问题) · [维护与验证](#维护与验证)
 
-顶栏「布局中心」选择预设。用「新建布局」按钮另开页签，点选或拖入左侧组件。拖标题移动，拖右下角缩放，右键设置联动组。Ctrl+K 搜股票联动第 1 组，Ctrl+数字切页，Ctrl+Z 撤销，Ctrl+S 保存。布局自动保存于本机浏览器同一来源，换浏览器配置或端口不会继承。股票菜单可打开行情浮窗、加入或移出自选。自选名单独立写在程序的 data/watch.json。
+适用版本为 Windows 64 位 `3ab82f9`。唯一服务地址为 `http://127.0.0.1:17866/`。链接在运行观澜的电脑上生效。
 
-[操作路径、口径和实测结果](docs/交易工作台验收.md) · [浏览器交互检查](src/workbench.cjs)
+## 先把页面打开
 
-## 超级图表
+**已经能打开工作台**，直接使用。每台电脑只需启动一个观澜 Web 服务，AI 查询和 CLI 不需要再开一个。
 
-[直接打开宁德时代](http://127.0.0.1:17866/?date=20261211&chart=300750.SZ) · [操作、指标内核、验收与边界](docs/超级图表验收.md) · [时点与计算验收](docs/超级图表时点与计算验收.md) · [真实 Chrome 复验](src/superchart.cjs)
+**第一次在新电脑使用**，按下面三步操作。
 
-右键板块成分、四池、排行或自选的股票，点击「超级图表」。从涨跌分布或天梯点进名单，也可直接打开。用 ↑ ↓ 连续看股，点「组合」选择「4组原式」。「分钟」下可选 1、5、15、30、60 分钟。顶栏盘中时点可看当日未完成日线和同步周月柱。普通翻页保留复权基准。进入图内回放后，所有窗格按盲训游标重新取数，来源名单隔离，可按当时证券目录搜索换股。图表与 CLI 共用 [Go 行情窗口](src/chart.go) 和 [指标计算](src/studies/calculate.go)。
+1. 完整解压到可写目录。找到同一层的 `start.cmd` 和 `output` 文件夹。发布包已带程序，无需安装 Go、Node.js 或 npm。
+2. 在 Windows 的“编辑账户的环境变量”中设置用户变量 `GUANLAN_TUSHARE_TOKEN`，值填自己的 Tushare 令牌。已有可用的 `TUSHARE_TOKEN` 也可使用。配置后从新窗口启动。令牌只在本机设置，不发给 AI，不写入脚本或共享文件。
+3. 双击 [start.cmd](start.cmd)，保持服务窗口运行，用 Chrome 打开 [工作台](http://127.0.0.1:17866/)。首次查询需要联网，数据范围取决于账号权限。
 
-## 在 Windows 运行
+已有兼容配置文件时，可在根目录的 `local-config.path` 第一行写入配置文件的绝对路径。这里填写**文件路径**。程序优先用 `GUANLAN_TUSHARE_TOKEN`，再读取指定配置中的 Tushare MCP 地址，最后使用 `TUSHARE_TOKEN`。
 
-在本目录运行 `.\start.cmd`。已有实例直接打开上面的地址。程序只监听 `127.0.0.1:17866`。启动时从进程环境 `GUANLAN_TUSHARE_TOKEN`、显式的本地配置路径或 `TUSHARE_TOKEN` 读取已有凭据。也可用 `.\start.cmd "配置文件绝对路径"` 或在已忽略的 `local-config.path` 中存放路径。请勿将密钥写入项目。缓存属于此实例，位于程序旁的 `data` 目录。
+## 看盘指南
 
-更新源码后需重新构建。已有程序时，`start.cmd` 直接启动现有文件。切换前后用 `go version -m .\output\guanlan-web.exe` 对照 `git rev-parse HEAD`，并核对 17866 监听进程的路径。
+**2026 年 12 月 11 日 11:00，电池板块有多少只股票上涨？宁德时代当时多少钱？**
 
-源码首次运行调用 [build.cmd](build.cmd)。需 Go 1.26、Node 24 与 npm，首次获取依赖可能需要网络。可独立执行 `.\build.cmd` 构建，或使用 `.\build.cmd preview` 在有实例运行时生成 `output\guanlan-web-next.exe`。预览文件也使用 17866，仅供切换前备置，请勿并行启动。TypeScript 检查和 Vite 构建完成后，Go 将 React 产物嵌入可执行文件。开发和验收均不需要启动 Vite 服务。原 Web 试验代码留在第一阶段快照，正式构建只嵌入 `src/frontend-react/dist`。
+1. **定时间。** 打开[这次回放](http://127.0.0.1:17866/?date=20261211&until=11:00)，确认右上角是 `2026-12-11` 和 `11:00 回放`。先看涨跌分布，点击柱子可展开对应名单。
+2. **看板块。** 在「板块排行」选择「行业」，找到「电池」并点击。看「板块成分股」的名单日期、有效家数和涨平跌。这里用 **12 月 10 日的成分名单** 匹配 **12 月 11 日 11:00 的行情**。
+3. **打开图表。** 在成分股里找到宁德时代，右键选「超级图表」。选择「日」和「前复权」，核对日期、末柱和现价。用 ↑、↓ 按来源名单连续切股。从天梯、四池或涨跌分布打开也可以连续看股。
+4. **分清两种回放。** 顶栏回放让市场、板块和图表共用一个截止时点。图内「回放」用于盲训，会按游标重新取数并隔离原名单。若要沿电池板块继续切股，先退出图内回放。
 
-## 数据接线
+这次实测的市场涨、平、跌分别为 **1,332、198、4,049 家**。电池板块 108 只中 **20 涨、1 平、87 跌**。宁德时代为 **203.19 元**。11:00 的日 K 仍在形成，5 分钟图已闭合到 11:00。以上是历史核对样例，数据源后续可能修订。
 
-- [workbench.go](src/workbench.go) 的 `desk` 为股票、板块、成分、同组分钟、分时、日 K 和资金提供同源查询。例如 `.\output\guanlan-web.exe desk view=members date=20261211 until=11:00 board=BK1033.DC`。回放用前一交易日的真实名单匹配截止时点报价。自选只读名单使用 `watch list=1`。前端按日期、报价标识和查询条件合并在途读取，离开布局后保留 45 秒。
+### 常用操作
 
-- [src/frontend-react/src/core/backend.ts](src/frontend-react/src/core/backend.ts) 仅访问本机同源 HTTP，检查交易日及截止时点。[projection.ts](src/frontend-react/src/core/projection.ts) 以日期、截止时点及实时报价标识订阅共享查询。主视图使用原 React Query / Feed、ECharts、主题和网格。没有桌面桥、旧行情服务、采集进程和模拟取数后备路径。
-- [src/panel.go](src/panel.go) 提供分市场广度、封板结构、同口径历史分位和指数曲线。沿用 [observe.go](src/observe.go)、[process.go](src/process.go) 和 [pulse.go](src/pulse.go) 的行情、名单、分钟重算和历史比较。首屏 `calendar` 之后只读一次 `observe`、`cycle`、`trend`、`pulse`。前两项分别给出截面与历史，后两项允许指数和沪深成交先画，全市场分钟随后补齐。后端合并同键请求。
-- `observe`、`cycle`、`pulse` 用 `panels=1` 返回面板投影。CLI 通过同一 Go 服务工作。例如运行 `.\output\guanlan-web.exe observe date=20261211 until=11:00 panels=1`。完整名单按需用 `group=down` 或 `group=bin.0_2`，最新快照须携带原 `asof`。涨停、晋级和昨板去向使用截面中已有名单。
-- 每分钟指数与沪深累计成交取对应日、上日同刻，沪深口径用上证和深综，不含北交所。矩阵的全 A 量变取全市场有效股票日线，与沪深成交范围不同。最近十日分位按有效前序收盘中不大于当前值的比例计算，至少五日。回放不拿未走完的当日和完整前日作差。
-- 历史广度与触板过程取 `stk_mins`、当日 `stk_limit` 和上一交易日正式池。分钟末价、累计触板后末价低于上限均含 ST，不能据此判断真实封单。收盘正式池取 `limit_list_d`，排除 ST。未返回、无有效成交和有效零值分列。15 点分钟末价与日线不合的股票可点状态栏核对。回放简称取前一交易日，盘后历史的普通股票名称可能取自较新证券目录，名称不参与历史选样。未获当日批量分钟时显示可用快照和指数并提示缺失，不插造盘中过程。
+| 想做什么 | 在哪里操作 |
+|---|---|
+| 找一只股票 | `Ctrl+K` 搜索，或在图表内搜索证券代码 |
+| 看分时或成交细节 | 点击指数，或在股票菜单打开行情浮窗 |
+| 切换周期和指标 | 图表顶栏选日、周、月，或 1、5、15、30、60 分钟。点「指标」或「组合」选择所需指标 |
+| 保留常用界面 | 在「布局中心」选预设或新建布局。拖标题移动组件，右键设置联动组，`Ctrl+S` 保存 |
+| 检查收盘结果 | 切回当日快照，分别查看日线、每日指标、四池和资金的到达及覆盖情况 |
 
-## 复验
+浏览器布局按浏览器配置和站点保存。自选名单在 `output/data/watch.json`，自定义指标在 `output/data/chart-indicators.json`。这些文件按需生成。迁移前先备份，清理缓存时不要整目录删除。
 
-先完成构建。`src` 下运行 `go vet ./...` 和 `go test ./... -count=1`。设置 `WEB_LIVE=http://127.0.0.1:17866`、`OBSERVE_CONFIG` 为本地配置路径后可运行真实接口、分钟重算和回放测试。`src/frontend-react` 下执行 `npm.cmd test` 运行原组件模型测试。另有 [src/browser.cjs](src/browser.cjs) 在真实 Chrome 实测，请保证本机可解析 Playwright 或把 `PW` 设为该包路径，在根目录运行 `node src/browser.cjs`。随后执行 `node src/workbench.cjs` 复验联动、成分分布、四池和天梯。脚本在隔离 Chrome 中用固定交易日，临时加入测试标的并恢复自选。用 `node src/workbench.cjs save` 创建测试配置的自定义布局。在隔离验收环境重启服务后执行 `node src/workbench.cjs restore` 核对。验收产物写入 `output/verify`。如需独立冷取验证，设置 `VERIFY_MINUTES_NETWORK=1` 和 `OBSERVE_CONFIG`，在 src 下执行 `go test -v -run TestColdMinuteWindows -count=1`，会重新请求两个分钟窗口和三组北交所样本。
+## AI 查询指南
 
-## 复用说明
+默认做只读查询。先确认用户看的是实时、某日收盘、盘中回放还是图内盲训。页面链接能确定日期、时点和股票时，直接沿用。无法访问用户电脑的 AI 不能通过自己的 `127.0.0.1` 读取用户的观澜，可使用用户提供的脱敏 JSON 或截图。无需把本机服务开放到公网。
 
-本版本源自 guanlan-web 的第一阶段本地快照 `884065e`。组件取自原观澜 [investment-workbench-go-source](https://github.com/hbizydvqdhqxw26-code/investment-workbench-go-source) 对应的本地源码 `a436361b`，目录 `src/desktop/frontend-react`，沿用原项目对 [ArvinLovegood/go-stock](https://github.com/ArvinLovegood/go-stock) 的署名及 [GPL-3.0 许可证](src/frontend-react/LICENSE)。本版本修改入口、取数、原组件中的名单事件和时间口径，增加逐日对照及名单轨迹。开发依赖和运行库版本见 [package-lock.json](src/frontend-react/package-lock.json)。基础 K 线渲染沿用 TradingView Lightweight Charts™，见 [署名和 Apache 许可](src/frontend-react/public/TradingView-NOTICE.txt)。仅限本地使用，未对外发布。
+### 用 PowerShell 复现上面的观察
+
+在解压后的 `guanlan-web` 根目录打开 PowerShell。以下命令连接已经运行的 17866，按顺序执行。`help` 可独立运行。`calendar` 显示日历与当前阶段，`feed` 显示共享行情的状态。
+
+```powershell
+$gl = '.\output\guanlan-web.exe'
+& $gl help
+& $gl calendar | ConvertFrom-Json | Format-List date, phase, cutoff, slots
+& $gl feed | ConvertFrom-Json | Format-List phase, available, version, stale, sampleAt
+```
+
+同一组参数贯穿市场、板块和图表。下例先检查三个查询的退出码和时点，再显示摘要。AI 需要继续计算时，直接读取 `$market`、`$board`、`$chart` 三个对象。
+
+```powershell
+$point = @('date=20261211', 'until=11:00')
+
+$market = & $gl observe @point | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw $market.error }
+$board = & $gl desk view=members board=BK1033.DC @point | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw $board.error }
+$chart = & $gl chart code=300750.SZ period=D adj=qfq @point | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw $chart.error }
+
+foreach ($result in @($market, $board, $chart)) {
+    if ($result.date -ne '20261211' -or $result.cutoff -ne '11:00') {
+        throw '返回时点与请求不一致，暂停比较'
+    }
+}
+$members = $board.packet.data.rows
+$stock = $members | Where-Object code -eq '300750.SZ'
+$market.market | Format-List traded, total, up, flat, down
+$board | Format-List date, cutoff, anchor
+$board.packet.data | Format-List source_total, fetched
+$members | Where-Object { $null -ne $_.change_pct } |
+    Group-Object { [Math]::Sign([double]$_.change_pct) } | Format-Table Name, Count
+$stock | Format-List code, name, price, change_pct
+$chart | Format-List code, klt, adjust, factorDate, through, partialNote
+$chart.bars[-1] | Format-List day, close, rawClose, unfinished
+"MACD hist = $($chart.series.macd.hist[-1])"
+```
+
+分组的 `1`、`0`、`-1` 分别表示涨、平、跌。缺涨跌幅的证券不计入平盘。样例里 `anchor=20261210` 是名单日期，`factorDate=20261211` 是图表复权基准，`unfinished=true` 表示末柱未闭合。日线 MACD 柱约为 `0.345501`，只代表当时的指标状态。
+
+不使用 PowerShell 时，可以直接请求下列同源 GET 接口。HTTP 非 200 或 CLI 退出码非零时先读 `error`，不要按 0 处理。
+
+| 目的 | 请求 | 重点读取 |
+|---|---|---|
+| 交易日与可选时点 | [calendar](http://127.0.0.1:17866/api/calendar) | `date`、`phase`、`cutoff`、`slots` |
+| 当前共享行情 | [feed](http://127.0.0.1:17866/api/feed) · [单股快照](http://127.0.0.1:17866/api/feed?code=300750.SZ) | `available`、`version`、`stale`、`sampleAt`、`dayBar` |
+| 市场及情绪 | [observe](http://127.0.0.1:17866/api/observe?date=20261211&until=11:00) | `market`、`emotion`、`sampleOnly`、`estimated` |
+| 板块成分 | [desk](http://127.0.0.1:17866/api/desk?view=members&board=BK1033.DC&date=20261211&until=11:00) | `anchor` 和 `packet.data` 下的 `rows`、`source_total`、`fetched` |
+| K 线和指标 | [日线](http://127.0.0.1:17866/api/chart?code=300750.SZ&period=D&adj=qfq&date=20261211&until=11:00) · [5 分钟](http://127.0.0.1:17866/api/chart?code=300750.SZ&period=5&adj=raw&date=20261211&until=11:00) | `bars`、`series`、`through`、`unfinished`、`quote` |
+
+### 实时和历史怎样对齐
+
+- **查实时行情时**，先读 `observe`。当 `live=true` 时，把响应的完整 `at` 原样传给后续同一快照的 `asof`，包括空格和毫秒。例如先执行 `$live = & $gl observe | ConvertFrom-Json`，确认 `$live.live`、`$live.current` 为真且有 `at`，再执行 `& $gl observe group=up "asof=$($live.at)"`。如果 `sampleOnly=true`，只描述样本。HTTP 需对参数值做 URL 编码。遇到版本过期，重新读取截面及依赖它的名单，避免新旧报价拼接。
+- **回看历史时**，市场和板块使用 `date=YYYYMMDD`，盘中再带 `until=HH:mm`，选已结束的 15 分钟时点。历史回放不传实时 `asof` 或 `mode=live`。不要拿当日收盘名单、未来复权基准、最新盘口或资金数据解释早盘。
+- **查图表时**，`period` 可填 `D`、`W`、`M`，依次为日、周、月。`adj` 可填 `qfq`、`hfq`、`raw`，依次为前复权、后复权、不复权。分钟和指数用 `adj=raw`。`count` 只控制展示根数，范围 1–8000。核对指标优先读 `series`，用很短的可见窗口重算 EMA、MACD 或 RSI 会改变递推起点。
+- **回答用户时**，先说交易日、截止时点和样本覆盖，再列观察事实与推断。标明缺失项、是否推算、复权基准和末柱状态。用户明确要求可复现的研究样本时，再单独保存查询参数和对应响应。
+
+**可以直接给 AI 的任务示例**
+
+> 请用本机观澜复盘 2026-12-11 11:00 的电池板块。先核对市场、成分名单日期和覆盖，再查宁德时代当时的原价及前复权日线 MACD。标出未闭合的柱、缺失字段和数据来源。只用截至该时点可见的信息，分开写事实与推断。
+
+## 数据口径
+
+| 现象 | 怎样解释 |
+|---|---|
+| 已收盘，部分数据仍缺 | 交易时段已经结束。日线、四池、资金可能分批到达或被修订，分别看各自的覆盖与时点 |
+| `sampleOnly=true` | 只能描述已取得的样本。合法个股仍可查看。`market.traded`、`market.total`、`market.amountCount` 分别对应成交、可算涨跌、可算成交额的家数 |
+| 昨收或参考价缺失 | 涨跌额、日涨跌幅、振幅可能留空。合法 OHLC 仍可画 K 线，价格指标继续使用有效价格序列 |
+| 成交笔数或市值为空 | 笔数缺失不否定已有量额。`total_mv` 和 `float_mv` 分别代表总市值和流通市值，不互相填补 |
+| 实时报价与分钟末价不同 | `quote` 可比最近闭合的分钟柱更新。按 `through` 和 `minuteStatus` 判断，不从一个现价推造分钟 OHLC |
+| 历史涨停统计和盘后四池有差异 | 分钟回放按价格和限价推算，包含 ST，无法证明真实封单。盘后正式池另有来源，排除 ST |
+| 沪深成交和全 A 成交不同 | 沪深累计成交不含北交所，全 A 统计使用对应有效股票样本。比较前先对齐范围和截止时间 |
+
+`feed` 的 `version` 代表全市场版本。`sampleAt` 是局部样本时点，`stale` 提醒报价可能过期。判断行情新鲜度时，分开看源端时间 `start` / `end`、快照标识 `at` 和服务发布时间 `publishedMs`。查询时间 `requested` 不能代替行情时间。
+
+`chart.bars` 的价格单位是元，成交量为手，成交额为元。`volumeShares` 的单位是股。`change_pct=0.5294` 表示上涨 0.5294%。`screen` 的金额和市值筛选阈值用亿元，返回值用元。
+
+## 常见问题
+
+| 问题 | 处理方法 |
+|---|---|
+| 网页打不开 | 在服务所在电脑检查 [服务状态](http://127.0.0.1:17866/api/stats)。若已运行，直接打开工作台。若没有监听，运行 `.\start.cmd` 并查看窗口提示 |
+| 提示令牌或权限错误 | 检查启动服务的进程是否能读取配置、账号是否有对应接口权限。分享错误时遮去令牌和配置文件内容 |
+| 休市时 `feed.version=0` | 本次进程可能尚未收到实时版本。用明确交易日查询历史，不能由此断言历史行情缺失 |
+| 历史页为空或显示 422 | 核对交易日、时点、证券代码及周期与复权组合。检查 `error`、`partialNote` 和最后一根柱的日期，缺失时不要悄悄切到另一交易日 |
+| 两边价格或指标不同 | 依次比对代码、`date`、`cutoff`、实时 `at`、`klt`、`adjust`、`factorDate`、`through` 和末柱状态。名单原价与复权柱比较时先看 `rawClose` |
+
+## 维护与验证
+
+本地 `main` 是后续开发基线。运行、脚本与验收共用 17866。早期验收文档中的其他端口只代表当时的隔离环境。
+
+| 要核对的内容 | 从这里开始 |
+|---|---|
+| 网页、CLI、HTTP 与共享快照 | [main.go](src/main.go) · [feed.go](src/feed.go) · [coverage.go](src/coverage.go) |
+| 市场统计、历史分钟与板块 | [observe.go](src/observe.go) · [process.go](src/process.go) · [workbench.go](src/workbench.go) · [feed_boards.go](src/feed_boards.go) |
+| 动态 K 线、复权与指标 | [chart.go](src/chart.go) · [chart_intraday.go](src/chart_intraday.go) · [指标计算](src/studies/calculate.go) · [公式求值](src/studies/expr.go) |
+| 前端数据消费 | [同源请求](src/frontend-react/src/core/backend.ts) · [观察时点](src/frontend-react/src/core/projection.ts) · [版本订阅](src/frontend-react/src/core/useVersionedFeed.ts) |
+
+源码构建使用 Go 1.26、Node.js 24 和 npm。在根目录运行 [build.cmd](build.cmd) 构建前端并嵌入 Go 程序。已有可执行文件时，`start.cmd` 直接使用已有文件。服务运行中可用 `.\build.cmd preview` 生成 `output\guanlan-web-next.exe`，它也监听 17866，不要与正式程序同时启动。可用 `go version -m .\output\guanlan-web.exe` 核对发布程序的内嵌提交号。
+
+构建后在 `src` 运行 `go vet ./...` 和 `go test -count=1 ./...`，在 `src/frontend-react` 运行 `npm.cmd test`。真实 Chrome 检查需要 Chrome 和 Playwright，`WEB_LIVE` 指向正在验收的服务，`PW` 可指定 Playwright 包路径。涉及修改自选、重启或清缓存的测试只在明确授权的验收环境执行。
+
+- 从根目录运行 `node src/feed_check.cjs` 核对历史板块和快照状态。更多入口见 [工作台](src/workbench.cjs) 和 [超级图表](src/superchart.cjs) 的浏览器检查脚本。`workbench.cjs` 的交互测试会临时修改自选，需与日常看盘隔离。
+- 开发时，`observe`、`cycle`、`pulse` 可加 `panels=1` 获取面板数据。`trend` 查询指数与成交进度，`watch list=1` 只读自选，`indicators` 查看指标目录。即使界面尚未打开，CLI 也使用同一服务。
+
+[工作台操作与验证](docs/交易工作台验收.md) · [超级图表](docs/超级图表验收.md) · [时点和计算](docs/超级图表时点与计算验收.md) · [实时验收](docs/实时链路验收.md) · [字段缺失回归](src/consumption_test.go)
+
+### 组件与依赖
+
+观澜 Web 的工作台组件来自原观澜的 React 前端（`a436361b`）。依赖版本见 [package-lock.json](src/frontend-react/package-lock.json)。K 线使用 TradingView Lightweight Charts™，详见 [TradingView 署名和 Apache 2.0 许可](src/frontend-react/public/TradingView-NOTICE.txt)。
