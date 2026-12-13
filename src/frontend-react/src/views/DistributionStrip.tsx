@@ -78,7 +78,7 @@ export function DistributionStrip({
                 <span>（昨 {active.prevCount.toLocaleString('en-US')}）</span>
               )}
             </>
-          ) : (
+          ) : bins.length > 0 && (
             bins.some(b=>b.prevCount!=null)?'虚线为上日收盘 · 点击查名单':'点击柱子查看对应个股'
           )}
         </span>

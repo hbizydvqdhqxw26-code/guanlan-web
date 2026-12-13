@@ -89,8 +89,6 @@ export interface MarketOverview {
   flat: number
   suspended?: number
   unknown?: number
-  limit_up?: number
-  limit_down?: number
   bins: BreadthBin[]
   median?: number | null
   sample: number
@@ -178,6 +176,8 @@ export interface Snapshot {
     down: number
     median: number
     bins: BreadthBin[]
+    binSource?: string
+    binSample?: number
     ratio?: number
     red: number
   }

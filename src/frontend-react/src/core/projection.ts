@@ -108,8 +108,6 @@ export function useOverview() {
     quoted: s.market.total,
     universe: s.universe,
     markets: s.breadth.markets,
-    limit_up: s.emotion.ztCount,
-    limit_down: s.emotion.dtCount,
     as_of: iso(s.date) + ' ' + s.cutoff,
     date: iso(s.date),
     indices: s.indices.map((i) => ({
@@ -150,19 +148,23 @@ export function useMetrics() {
   const { snapshot } = useScene()
   const cycle = useCycle()
   const s = snapshot.data
-  if (cycle.data || !s) return { data: cycle.data?.metrics ?? null }
+  if (!s) return { data: null }
+  const history = cycle.data?.metrics
+  const comparison = history?.trade_date === iso(s.date) && history.as_of === s.cutoff
+    ? history.metrics : undefined
   const m = s.market,
     d = s.emotion
   const values = {
-    up_count: m.up,
-    flat_count: m.flat,
-    down_count: m.down,
+    up_count: m.total > 0 ? m.up : null,
+    flat_count: m.total > 0 ? m.flat : null,
+    down_count: m.total > 0 ? m.down : null,
     median_pct: m.median,
     zt_count: d.ztCount,
     zb_count: d.zbCount,
     dt_count: d.dtCount,
     seal_rate: s.estimated ? d.atLimitPct : d.seal,
     max_board: d.height,
+    sh_index_pct: s.indices.find(i => i.code === '000001.SH')?.pct,
   }
   return {
     data: {
@@ -171,14 +173,19 @@ export function useMetrics() {
       phase: s.phase,
       prev_date: s.previous,
       units: {},
-      metrics: Object.entries(values).map(([id, v]) => ({
-        id,
-        value: v ?? null,
-        prev_value: null,
-        prev_status: 'unavailable' as const,
-        compare_mode: 'prev_close' as const,
-        prev_date: s.previous,
-      })),
+      metrics: Object.entries(values).map(([id, v]) => {
+        // Comparison fields belong only to the same observed value.
+        const prev = comparison?.find(row => row.id === id)
+        if (v != null && prev?.value === v) return { ...prev, value: v }
+        return {
+          id,
+          value: v ?? null,
+          prev_value: null,
+          prev_status: 'unavailable' as const,
+          compare_mode: 'prev_close' as const,
+          prev_date: s.previous,
+        }
+      }),
     },
   }
 }

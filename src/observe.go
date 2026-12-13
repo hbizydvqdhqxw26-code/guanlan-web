@@ -270,7 +270,9 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 				p.Rows[q.Pool] = append(p.Rows[q.Pool], poolRow{NoPct: q.NoPct, C: q.Code[:6], N: q.Name, Zdp: q.Pct, Lbc: q.Level})
 			}
 		}
-		q.Bin = msBreadthBinIndex(q.Pct, q.Pool == "zt", q.Pool == "dt")
+		if known {
+			q.classifyBin(q.Pool == "zt", q.Pool == "dt")
+		}
 	}
 	if f.limitCoverage > 0 {
 		for _, k := range []string{"zt", "dt", "zb"} {
@@ -293,6 +295,12 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 		}
 	}
 	f.stats = summarize(f.rows)
+	f.stats["binSource"] = "价格推算 · 涨跌停不含 ST"
+	if f.replay {
+		f.stats["binSource"] = "价格推算 · 含 ST"
+	} else if f.st == nil || f.stPartial {
+		f.stats["binSource"] = "价格推算 · ST 排除不完整"
+	}
 	f.stats["date"] = f.date
 	f.stats["source"] = "Tushare rt_k"
 	if f.depth != nil {
@@ -314,7 +322,7 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 func sampleMembers(rows []quote, group string) ([]obj, error) {
 	result := []obj{}
 	for _, q := range rows {
-		if q.NoPct && group != "above" && group != "all" {
+		if q.NoPct && group != "above" && group != "all" && !strings.HasPrefix(group, "bin.") {
 			continue
 		}
 		var hit bool
@@ -339,7 +347,7 @@ func sampleMembers(rows []quote, group string) ([]obj, error) {
 			if !strings.HasPrefix(group, "bin.") || !slices.ContainsFunc(msBreadthBinDefs, func(b breadthBinDef) bool { return b.key == group[4:] }) {
 				return nil, fmt.Errorf("未知分组")
 			}
-			hit = msBreadthBinDefs[q.Bin].key == group[4:]
+			hit = q.Bin == group[4:]
 		}
 		if hit {
 			r := obj{"code": q.Code, "name": q.Name, "pct": q.Pct, "close": q.Close, "amount": q.Amount}
@@ -356,6 +364,9 @@ func sampleMembers(rows []quote, group string) ([]obj, error) {
 // Resolve a single process group from the requested replay frame. The same
 // pool rows drive the displayed totals, including a touch followed by limit down.
 func (f *frame) members(group string) ([]obj, error) {
+	if strings.HasPrefix(group, "bin.") && (len(f.rows) == 0 || f.stats["binSample"] == 0) {
+		return nil, fmt.Errorf("缺少涨跌分档依据")
+	}
 	keys := map[string][]string{"atUp": {"zt"}, "atDown": {"dt"}, "offHigh": {"zb"}, "touched": {"zt", "zb"}, "priorMatched": {"yzt"}}
 	if keys[group] == nil {
 		return sampleMembers(f.rows, group)

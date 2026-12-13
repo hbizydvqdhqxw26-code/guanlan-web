@@ -134,6 +134,7 @@ fs.mkdirSync(root, { recursive: true })
   try {
     if (mode === 'versions') {
       await p.goto(base + '/?date=20261211')
+      await p.locator('header').first().getByText('个股行情', {exact:true}).click()
       await select('300750')
       const daily = canvas(day)
       await wait(daily, v => v.count===420)
@@ -169,6 +170,7 @@ fs.mkdirSync(root, { recursive: true })
       return
     }
     await p.goto(base + '/?date=20261211&until=11:00')
+    await p.locator('header').first().getByText('个股行情', {exact:true}).click()
     await select('300750')
     await minute.getByText(/91 点/).waitFor()
     await wait(canvas(day), v => v.scope === '300750.SZ|101|none|20261211|11:00')

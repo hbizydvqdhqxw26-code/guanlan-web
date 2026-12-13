@@ -348,14 +348,14 @@ export function toDistributionBins(
   prevBins: readonly number[] | null | undefined,
 ): DistributionBin[] {
   const ordered = [...bins].reverse()
-  return ordered.map(b => ({
+  return ordered.flatMap(b => b.count == null ? [] : [{
     key: b.key,
     label: b.label,
     shortLabel: SHORT_BIN_LABELS[b.key] ?? b.label,
-    count: b.count ?? 0,
+    count: b.count,
     prevCount: prevBinCount(b.key, prevBins),
     tone: b.direction,
-  }))
+  }])
 }
 
 /** 将历史广度记录转为紧凑近 10 日强弱热力块输入。 */

@@ -16,6 +16,7 @@ type universe struct {
 	day                                    string
 	listed, suspended, first               map[string]bool
 	refs                                   map[string]float64
+	bands                                  table
 	skipped                                int
 	directoryIncomplete, suspensionUnknown bool
 }
@@ -119,6 +120,7 @@ func identities(day string) (*universe, error) {
 }
 
 func (u universe) withBands(bands table) *universe {
+	u.bands = bands
 	u.refs = make(map[string]float64, len(bands.Items))
 	bjCodes := map[string]bool{}
 	needMapping := false

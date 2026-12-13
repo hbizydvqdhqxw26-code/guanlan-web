@@ -90,17 +90,16 @@ export function overviewFrom(res: MarketOverview | null | undefined): OverviewDa
   const rawIndices = (res as {indices?: unknown} | null | undefined)?.indices
   const sample = num(res?.sample)
   const hasSample = sample != null && sample > 0
+  const bins = Array.isArray(res?.bins) ? res.bins.map(binFrom) : []
   return {
     up: hasSample ? num(res?.up) : null,
     down: hasSample ? num(res?.down) : null,
     flat: hasSample ? num(res?.flat) : null,
     sample,
-    limitUp: hasSample ? num(res?.limit_up) : null,
-    limitDown: hasSample ? num(res?.limit_down) : null,
+    limitUp: bins.find(b => b.key === 'limit_up')?.count ?? null,
+    limitDown: bins.find(b => b.key === 'limit_down')?.count ?? null,
     median: hasSample ? num(res?.median) : null,
-    bins: Array.isArray(res?.bins)
-      ? res.bins.map(b => ({...binFrom(b), count: hasSample ? num(b?.count) : null}))
-      : [],
+    bins,
     markets: Array.isArray(res?.markets)
       ? res.markets.flatMap(m => {
         const up = num(m?.up), down = num(m?.down), flat = num(m?.flat)

@@ -20,7 +20,8 @@ type quote struct {
 	Ret5, Vol5                                                   *float64
 	Code, Name, Industry, Venue, Spell, Reason, Pool             string
 	Open, High, Low, Close, Prev, Pct, Vol, Shares, Amount, VWAP float64
-	Level, Bin                                                   int
+	Level                                                        int
+	Bin                                                          string
 	Yesterday                                                    bool
 	Turn, Ratio, Cap, TotalCap, PE, PB                           *float64
 }
@@ -91,7 +92,10 @@ func (q quote) describeClose(day string, r obj) {
 }
 
 func (q quote) view() obj {
-	v := obj{"ret5": q.Ret5, "vol5": q.Vol5, "code": q.Code, "name": q.Name, "industry": q.Industry, "market": q.Venue, "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "pct": q.Pct, "prev": q.Prev, "amount": q.Amount, "vol": q.Vol, "level": q.Level, "pool": q.Pool, "turn": q.Turn, "cap": q.Cap, "float_mv": q.Cap, "total_mv": q.TotalCap, "ratio": q.Ratio, "pe": q.PE, "pb": q.PB, "reason": q.Reason, "yesterday": q.Yesterday}
+	v := obj{"ret5": q.Ret5, "vol5": q.Vol5, "code": q.Code, "name": q.Name, "industry": q.Industry, "market": q.Venue, "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "pct": q.Pct, "prev": q.Prev, "amount": q.Amount, "vol": q.Vol, "pool": q.Pool, "turn": q.Turn, "cap": q.Cap, "float_mv": q.Cap, "total_mv": q.TotalCap, "ratio": q.Ratio, "pe": q.PE, "pb": q.PB, "reason": q.Reason, "yesterday": q.Yesterday}
+	if q.Level > 0 {
+		v["level"] = q.Level
+	}
 	q.describeReference(v)
 	if q.Vol > 0 {
 		v["volumeShares"] = q.Shares
@@ -122,7 +126,8 @@ func medianPct(values []float64) float64 {
 func summarize(rows []quote) obj {
 	var up, down, above, valid, amountCount int
 	var amount, mean float64
-	counts := make([]int, 11)
+	counts := make(map[string]int, len(msBreadthBinDefs))
+	classified := 0
 	change := make([]float64, 0, len(rows))
 	for _, q := range rows {
 		if q.VWAP > 0 {
@@ -135,6 +140,10 @@ func summarize(rows []quote) obj {
 			amount += q.Amount
 			amountCount++
 		}
+		if q.Bin != "" {
+			counts[q.Bin]++
+			classified++
+		}
 		if q.NoPct {
 			continue
 		}
@@ -145,11 +154,13 @@ func summarize(rows []quote) obj {
 		}
 		mean += q.Pct
 		change = append(change, q.Pct)
-		counts[q.Bin]++
 	}
 	n := len(change)
 	v := obj{"traded": len(rows), "up": up, "down": down, "flat": n - up - down, "total": n, "amount": math.Round(amount), "above": above, "valid": valid, "bins": msBreadthBins(counts)}
 	v["amountCount"] = amountCount
+	if classified != len(rows) {
+		v["binSample"] = classified
+	}
 	if amountCount == 0 {
 		delete(v, "amount")
 	}
@@ -185,6 +196,9 @@ func covers(m obj, field string) bool {
 }
 func comparisonFields(m obj) obj {
 	v := maps.Clone(m)
+	if m["binSource"] != nil || m["binSample"] != nil {
+		delete(v, "bins")
+	}
 	if !covers(m, "total") {
 		for _, k := range []string{"median", "mean", "red", "up", "down", "flat", "ratio", "bins"} {
 			delete(v, k)
@@ -277,6 +291,32 @@ func (q *quote) applyBasic(r []any) {
 	}
 }
 
+// A missing close list changes only the distribution. Never manufacture
+// pool rows, streaks or seal data from the day's prices.
+func (d *dayData) summarizeDay(bands table) {
+	p := d.Pools
+	if p.Rows["zt"] != nil && p.Rows["dt"] != nil && p.PoolError == "" {
+		for i := range d.Rows {
+			q := &d.Rows[i]
+			q.classifyBin(q.Pool == "zt", q.Pool == "dt")
+		}
+		d.Summary = summarize(d.Rows)
+		return
+	}
+	// Same unique, dated rows as the trading references. Includes ST.
+	for _, r := range bands.Items {
+		if i, ok := d.ByCode[str(r[0])]; ok {
+			q := &d.Rows[i]
+			up, down := limitPrices(r)
+			if known, _, upper, lower := priceState(q.Close, q.High, up, down); known {
+				q.classifyBin(upper, lower)
+			}
+		}
+	}
+	d.Summary = summarize(d.Rows)
+	d.Summary["binSource"] = "价格推算 · 含 ST"
+}
+
 func dayFor(day string) (*dayData, error) {
 	return memo("day"+day, postTTL(day, 25*time.Minute), func() (*dayData, error) {
 		var daily, basic table
@@ -326,11 +366,7 @@ func dayFor(day string) (*dayData, error) {
 				}
 			}
 		}
-		for i := range d.Rows {
-			q := &d.Rows[i]
-			q.Bin = msBreadthBinIndex(q.Pct, q.Pool == "zt", q.Pool == "dt")
-		}
-		d.Summary = summarize(d.Rows)
+		d.summarizeDay(u.bands)
 		d.Summary["date"] = day
 		d.Summary["source"] = "Tushare daily"
 		d.Summary["catalog"] = names.AsOf
@@ -426,6 +462,9 @@ func screen(day string, p url.Values) (obj, error) {
 		}
 	}
 	pool := p.Get("pool")
+	if p.Get("bin") != "" && d.Summary["binSample"] == 0 {
+		return nil, fmt.Errorf("缺少涨跌分档依据")
+	}
 	if pool != "" && d.Pools.Rows[pool] == nil {
 		return nil, fmt.Errorf("该日无 %s 池数据", pool)
 	}
@@ -496,7 +535,7 @@ func screen(day string, p url.Values) (obj, error) {
 		if p.Get("above") == "1" && (x.VWAP == 0 || x.Close <= x.VWAP) {
 			continue
 		}
-		if s := p.Get("bin"); s != "" && (x.NoPct || s != msBreadthBinDefs[x.Bin].key) {
+		if s := p.Get("bin"); s != "" && s != x.Bin {
 			continue
 		}
 		ok := true

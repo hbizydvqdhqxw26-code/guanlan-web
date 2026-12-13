@@ -315,8 +315,11 @@ const { chromium } = require(process.env.PW || 'playwright'),
         }
         let q
         log.equality = []
-        await start('?date=20261211&until=11:00')
-        const daily = await match(() => tab('超级图表'))
+        // The embedded chart loads the daily series before full screen opens.
+        const daily = await match(async () => {
+          await start('?date=20261211&until=11:00')
+          await tab('超级图表')
+        })
         await canvas()
         assert.equal(daily.through, '2026-12-11')
         assert.equal(daily.unfinished, true)

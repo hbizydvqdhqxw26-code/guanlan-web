@@ -64,10 +64,16 @@ export function BreadthView() {
 
   const prevRow = !snapshot.data?.estimated ? cycle.data?.rows[1] : null
   const prevShare = prevRow?.red
-  const prevBins = prevRow?.bins?.map(b=>b.count)??null
+  const market = snapshot.data?.market
+  const prevBins = market?.binSource || market?.binSample != null ? null : prevRow?.bins?.map(b=>b.count)??null
+  const binSample = market?.binSample ?? market?.traded
+  const scope = bins.length && market && (market.binSource || market.binSample != null)
+    ? [market.binSource, market.binSample != null ? '局部统计' : '', `分档 ${n(binSample)}/${n(market.traded)}`].filter(Boolean).join(' · ')
+    : ''
   const uplinePts = useMemo(() => pulseSeries(pulse.data?.today, 'up'), [pulse.data?.today])
   const prevUplinePts = useMemo(() => pulseSeries(pulse.data?.prev, 'up'), [pulse.data?.prev])
   const distBins = useMemo(() => toDistributionBins(bins, prevBins), [bins, prevBins])
+  const selected = distBins.find(b => b.key === pickedBin)
   const heatDays = useMemo(() => toHeatDays(days), [days])
   const shIndexPct = ov?.indices.find(i => i.code === 'sh000001')?.changePct ?? null
 
@@ -164,7 +170,9 @@ export function BreadthView() {
 
             {/* 竖向 11 档分布直方图（叠上日收盘轮廓 + 上证 vs 中位数哑铃差） */}
             <section className="border-t border-row-line pt-1.5">
+              {scope && <div className="num text-[11px] leading-4 text-muted">{scope}</div>}
               <DistributionStrip
+                emptyText="缺少涨跌分档依据"
                 spread={snapshot.data?.indices[0]?.gap??null}
                 bins={distBins}
                 indexPct={shIndexPct}
@@ -173,13 +181,13 @@ export function BreadthView() {
                 chartH={distH}
                 onPickBin={key => {
                   const hit = distBins.find(b => b.key === key)
-                  if(hit)pick('涨跌分布 · '+hit.label,'bin.'+hit.key)
-                  setPickedBin(hit ? `已选区间「${hit.label}」· ${hit.count} 家` : null)
+                  if(hit)pick(['涨跌分布', hit.label, scope].filter(Boolean).join(' · '),'bin.'+hit.key)
+                  setPickedBin(key)
                 }}
               />
-              {pickedBin && (
+              {selected && (
                 <div className="mt-1 flex items-center justify-between text-[11px] text-accent">
-                  <span className="truncate">{pickedBin}</span>
+                  <span className="truncate">已选区间「{selected.label}」· {selected.count} 家</span>
                   <button type="button" className="ml-2 text-faint hover:text-fg" onClick={() => setPickedBin(null)}>清除</button>
                 </div>
               )}

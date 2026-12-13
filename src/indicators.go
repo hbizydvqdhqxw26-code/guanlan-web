@@ -72,14 +72,20 @@ func msBreadthBinIndex(pct float64, limitUp, limitDown bool) int {
 	}
 }
 
-func msBreadthBins(counts []int) []BreadthBin {
+// Unknown is outside the histogram. A confirmed limit needs no percentage.
+func (q *quote) classifyBin(upper, lower bool) {
+	if !q.NoPct || upper || lower {
+		q.Bin = msBreadthBinDefs[msBreadthBinIndex(q.Pct, upper, lower)].key
+	}
+}
+
+func msBreadthBins(counts map[string]int) []BreadthBin {
+	if len(counts) == 0 {
+		return []BreadthBin{}
+	}
 	out := make([]BreadthBin, len(msBreadthBinDefs))
 	for i, d := range msBreadthBinDefs {
-		c := 0
-		if i < len(counts) {
-			c = counts[i]
-		}
-		out[i] = BreadthBin{Key: d.key, Label: d.label, Direction: d.dir, Count: c}
+		out[i] = BreadthBin{Key: d.key, Label: d.label, Direction: d.dir, Count: counts[d.key]}
 	}
 	return out
 }
