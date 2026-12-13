@@ -44,8 +44,8 @@ func deriveFeedback(s obj, p poolSet) {
 		s["priorTotal"] = len(p.Prior)
 	}
 	type result struct {
-		base, pass int
-		sum        float64
+		base, pass, priced int
+		sum                float64
 	}
 	by := map[int]*result{}
 	all := result{}
@@ -61,24 +61,29 @@ func deriveFeedback(s obj, p poolSet) {
 			by[target] = &result{}
 		}
 		g := by[target]
-		g.base++
-		g.sum += pct
-		all.base++
-		all.sum += pct
-		if pct <= -5 {
-			losses++
-			r["loss"] = true
+		if r["pct"] != nil {
+			g.priced++
+			g.sum += pct
+			all.priced++
+			all.sum += pct
+			if pct <= -5 {
+				losses++
+				r["loss"] = true
+			}
 		}
-		if !haveUp {
+		level, listed := levels[code]
+		if !haveUp || target < 2 || listed && level < 1 || p.Estimated && !p.banded[code] || !listed && p.PoolError != "" {
 			continue
 		}
+		g.base++
+		all.base++
 		r["todayLevel"] = levels[code]
 		r["promoted"] = levels[code] == target
 		if levels[code] == target {
 			g.pass++
 			all.pass++
 		}
-		if !complete {
+		if !complete || r["pct"] == nil {
 			continue
 		}
 		key := "flat"
@@ -100,12 +105,13 @@ func deriveFeedback(s obj, p poolSet) {
 		if complete {
 			s["outcomes"] = outcomes
 		}
+		if all.priced > 0 {
+			s["premium"] = round(all.sum/float64(all.priced), 2)
+			s["premiumBase"] = all.priced
+		}
 		if all.base > 0 {
-			s["premium"] = round(all.sum/float64(all.base), 2)
-			if haveUp {
-				s["advanced"] = all.pass
-				s["promotion"] = round(100*float64(all.pass)/float64(all.base), 2)
-			}
+			s["advanced"], s["promotionBase"] = all.pass, all.base
+			s["promotion"] = round(100*float64(all.pass)/float64(all.base), 2)
 		}
 	}
 	if !haveUp {
@@ -122,14 +128,18 @@ func deriveFeedback(s obj, p poolSet) {
 		if n > s["height"].(int) && by[n] == nil && absent[n] == 0 && n > 1 {
 			continue
 		}
-		rung := obj{"level": n, "count": len(rows), "members": rows, "broken": len(rows) == 0 && n < s["height"].(int)}
+		rung := obj{"level": n, "count": len(rows), "members": rows, "broken": p.PoolError == "" && absent[n] == 0 && len(rows) == 0 && n < s["height"].(int)}
 		if n > 1 && haveBase {
 			rung["excluded"] = absent[n]
 			rung["base"] = 0
 			if g := by[n]; g != nil {
 				rung["base"], rung["advanced"] = g.base, g.pass
-				rung["avg"] = round(g.sum/float64(g.base), 2)
-				rung["rate"] = round(100*float64(g.pass)/float64(g.base), 2)
+				if g.priced > 0 {
+					rung["avg"] = round(g.sum/float64(g.priced), 2)
+				}
+				if g.base > 0 {
+					rung["rate"] = round(100*float64(g.pass)/float64(g.base), 2)
+				}
 			}
 		}
 		rungs = append(rungs, rung)
@@ -196,7 +206,7 @@ func previousDay(dates []string, day string) string {
 func parseFrame(u *universe, t table, at string) (*frame, error) {
 	f := &frame{date: u.day, start: "23:59:59", total: len(u.listed), at: at}
 	for _, r := range t.Items {
-		if num(r[7]) <= 0 || r[8] == 0.0 && num(r[9]) == 0 {
+		if num(r[7]) <= 0 || r[8] == 0.0 {
 			continue
 		}
 		stamp := str(r[2])
@@ -224,7 +234,7 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 			limits[str(r[0])] = [2]float64{num(r[3]), num(r[4])}
 		}
 	}
-	p := poolSet{Rows: map[string][]poolRow{}, Estimated: true}
+	p := poolSet{Rows: map[string][]poolRow{}, Estimated: true, banded: f.banded}
 	prev := map[string]int{}
 	for _, r := range prior {
 		prev[full(r.C)] = r.Lbc
@@ -232,14 +242,13 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 	pct := map[string]float64{}
 	for i := range f.rows {
 		q := &f.rows[i]
-		if q.NoPct {
-			continue
+		if !q.NoPct {
+			pct[q.Code] = q.Pct
 		}
 		b, ok := limits[q.Code]
-		if ok && (f.replay || !f.st[q.Code]) && b[0] > q.Prev && b[1] < q.Prev && q.High >= q.Close && q.High <= b[0] && q.Close >= b[1] {
+		if ok && (f.replay || !f.st[q.Code]) && q.Close >= b[1] && q.Close <= b[0] && q.High <= b[0] {
 			f.limitCoverage++
 			f.banded[q.Code] = true
-			pct[q.Code] = q.Pct
 			switch {
 			case q.Close == b[0]:
 				q.Pool = "zt"
@@ -249,13 +258,13 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 			case q.Close == b[1]:
 				q.Pool = "dt"
 				if q.High == b[0] {
-					p.Rows["zb"] = append(p.Rows["zb"], poolRow{C: q.Code[:6], N: q.Name, Zdp: q.Pct})
+					p.Rows["zb"] = append(p.Rows["zb"], poolRow{NoPct: q.NoPct, C: q.Code[:6], N: q.Name, Zdp: q.Pct})
 				}
 			case q.High == b[0]:
 				q.Pool = "zb"
 			}
 			if q.Pool != "" {
-				p.Rows[q.Pool] = append(p.Rows[q.Pool], poolRow{C: q.Code[:6], N: q.Name, Zdp: q.Pct, Lbc: q.Level})
+				p.Rows[q.Pool] = append(p.Rows[q.Pool], poolRow{NoPct: q.NoPct, C: q.Code[:6], N: q.Name, Zdp: q.Pct, Lbc: q.Level})
 			}
 		}
 		q.Bin = msBreadthBinIndex(q.Pct, q.Pool == "zt", q.Pool == "dt")
@@ -265,13 +274,6 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 			if p.Rows[k] == nil {
 				p.Rows[k] = []poolRow{}
 			}
-		}
-	} else {
-		for _, q := range f.rows {
-			if q.NoPct {
-				continue
-			}
-			pct[q.Code] = q.Pct
 		}
 	}
 	attachPrior(&p, prior, pct)
@@ -291,9 +293,8 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 	f.stats["date"] = f.date
 	f.stats["source"] = "Tushare rt_k"
 	if f.depth != nil {
-		f.stats["coverage"] = f.coverage
-		f.stats["sampleOnly"] = f.coverage.err() != nil
-		if f.coverage.err() != nil {
+		f.coverage.describe(f.stats, 1)
+		if f.stats["sampleOnly"] == true {
 			f.sent["sampleOnly"] = true
 			f.sent["coverage"] = f.coverage
 		}
@@ -360,7 +361,7 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		if e != nil {
 			return nil, e
 		}
-		prior, _ := limitList(prev)
+		prior, priorErr := limitList(prev)
 		u = u.withBands(t)
 		refs := u.refs
 		names := priorNames(prev)
@@ -377,9 +378,12 @@ func replayFrame(day, prev, until string) (*frame, error) {
 			f.rows = append(f.rows, q)
 		}
 		f.enrich(prior["zt"], t)
-		if a.Partial {
+		if priorErr != nil && prior != nil {
+			f.sent["sampleOnly"], f.sent["priorError"] = true, priorErr.Error()
+		}
+		if len(f.rows) < len(u.listed)-len(u.suspended) || u.directoryIncomplete || u.suspensionUnknown {
 			f.stats["sampleOnly"] = true
-			f.stats["coverage"] = coverage{Listed: len(u.listed), Expected: len(u.listed) - len(u.suspended), Suspended: len(u.suspended), Returned: a.Returned, Valid: len(f.rows), State: "partial"}
+			f.stats["coverage"] = coverage{Listed: len(u.listed), Expected: len(u.listed) - len(u.suspended), Suspended: len(u.suspended), Returned: a.Returned, Valid: len(f.rows), DirectoryIncomplete: u.directoryIncomplete, SuspensionUnknown: u.suspensionUnknown, State: "partial"}
 			f.sent["sampleOnly"] = true
 		}
 		f.sample = takeSample(f)
@@ -524,7 +528,7 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 				}
 			}
 		}
-		if priceCoverage(f.stats) && f.stats["total"] == f.stats["traded"] && x["pct"] != nil && f.stats["median"] != nil && (!live || strings.HasPrefix(str(x["time"]), f.end[:5])) {
+		if covers(f.stats, "total") && x["pct"] != nil && f.stats["median"] != nil && (!live || strings.HasPrefix(str(x["time"]), f.end[:5])) {
 			x["gap"] = round(num(x["pct"])-num(f.stats["median"]), 2)
 			x["opposite"] = num(x["pct"])*num(f.stats["median"]) < 0
 		}

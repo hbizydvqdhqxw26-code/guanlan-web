@@ -28,6 +28,7 @@ type chartSeries struct {
 	bars         []studies.BarInput
 	rows         []studies.SourceIndicatorRow
 	source, note string
+	rawTimes     map[string]string
 	minuteTime   string
 	minuteClose  float64
 }
@@ -276,6 +277,9 @@ func (c chartWindow) daily() (chartSeries, error) {
 		}
 		out.bars = append(out.bars, dynamic)
 		out.source += " + " + dynamicFeed
+		if _, note, partial := strings.Cut(dynamicFeed, " · "); partial {
+			out.note += note + "。"
+		}
 		if dynamic.UnverifiedPrevClose {
 			out.note += "缺交易参考价，涨跌幅留空。"
 		}
@@ -352,11 +356,12 @@ func (c chartWindow) minutes() (chartSeries, error) {
 		end = c.anchor
 		limit = "15:00"
 	}
-	p := params{"ts_code": c.code, "freq": c.period + "min", "start_date": iso(shift(c.day, -days)) + " 09:30:00", "end_date": iso(end) + " " + limit + ":00"}
+	p := params{"ts_code": c.code, "freq": c.period + "min", "start_date": iso(shift(c.day, -days)) + " 09:30:00", "end_date": iso(end) + " " + minuteEnd(feed, c.code, c.period, limit) + ":00"}
 	raw, e := chartTable(feed, p, chartMinuteFields, end)
 	if e != nil && !strings.Contains(e.Error(), "暂无记录") {
 		return out, e
 	}
+	raw, out.rawTimes = regularMinutes(feed, c.code, c.period, raw)
 	rows := slices.Clone(raw.Items)
 	if c.live {
 		api := "rt_min"
@@ -366,11 +371,20 @@ func (c chartWindow) minutes() (chartSeries, error) {
 		t, err := currentBars(api, c.code, c.day, c.until, c.period)
 		if err != nil {
 			p["start_date"] = iso(c.day) + " 09:30:00"
-			p["end_date"] = iso(c.day) + " " + c.until + ":00"
+			p["end_date"] = iso(c.day) + " " + minuteEnd(feed, c.code, c.period, c.until) + ":00"
 			t, err = ts(feed, p, chartMinuteFields, 30*time.Second)
 			if err != nil {
 				out.note += "当日分钟暂不可用。"
 			} else {
+				var times map[string]string
+				t, times = regularMinutes(feed, c.code, c.period, t)
+				if out.rawTimes == nil {
+					out.rawTimes = times
+				} else {
+					for label, stamp := range times {
+						out.rawTimes[label] = stamp
+					}
+				}
 				out.note += "实时序列缺失，使用已发布分钟。"
 			}
 		} else {
@@ -394,10 +408,14 @@ func (c chartWindow) minutes() (chartSeries, error) {
 		if d[:10] == iso(c.day) && num(r[5]) > 0 {
 			out.minuteTime, out.minuteClose = d, num(r[5])
 		}
-		if (r[6] == 0.0 && num(r[7]) == 0) || min(num(r[2]), num(r[3]), num(r[4]), num(r[5])) <= 0 {
+		if min(num(r[2]), num(r[3]), num(r[4]), num(r[5])) <= 0 {
 			continue
 		}
 		b := studies.BarInput{Date: d, RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), Volume: positiveField(r[6]) / 100, Amount: positiveField(r[7]), PrevClose: prev, Turnover: math.NaN()}
+		if r[6] == 0.0 {
+			b.Volume = 0
+			b.Amount = math.NaN()
+		}
 		if !validCandle(b) {
 			return out, fmt.Errorf("分钟价格越界 %s", d)
 		}
@@ -417,7 +435,7 @@ func (c chartWindow) minutes() (chartSeries, error) {
 	if out.bars[len(out.bars)-1].Date[:10] != iso(c.day) {
 		out.note += "观察日无有效分钟，显示上次有成交的交易日。"
 	}
-	out.note += "分钟为原价，仅含有成交的常规时段，缺换手。"
+	out.note += "分钟为原价，零量保留原始时间位置，缺换手。"
 	if c.index {
 		out.note += "指数分钟量单位未经确认，量指标留空。"
 	}
@@ -504,6 +522,9 @@ func chartQuery(dates []string, day, code string, p url.Values) (obj, error) {
 		b := obj{"unfinished": i == len(data.bars)-1 && c.unfinished(r.Date), "day": r.Date[:10], "open": r.Open, "high": r.High, "low": r.Low, "close": r.Close, "volume": lineNumber(r.Volume), "amount": lineNumber(r.Amount), "turnover": lineNumber(r.Turnover), "rawOpen": lineNumber(r.RawOpen), "rawHigh": lineNumber(r.RawHigh), "rawLow": lineNumber(r.RawLow), "rawClose": lineNumber(r.RawClose), "preClose": lineNumber(r.PrevClose), "avgPrice": lineNumber(r.AvgPrice), "amp": nil, "pct": nil, "openPct": nil}
 		if len(r.Date) > 10 {
 			b["time"] = r.Date[11:16]
+			if stamp := data.rawTimes[r.Date]; stamp != "" {
+				b["tradeTime"] = stamp
+			}
 		}
 		prev := s.PrevClose[i]
 		if c.period == "102" || c.period == "103" {

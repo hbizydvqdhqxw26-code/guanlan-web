@@ -176,13 +176,41 @@ func TestRealMarketDegradation(t *testing.T) {
 						}
 					}
 				}
-				cv := u.check(v, phase, at)
-				if mode == "zero-preserve-book" {
-					if cv.State == "complete" || cv.Valid != len(v.Items)-n || cv.Valid <= 1 && cv.err() == nil {
-						t.Fatal(mode, n, cv)
+				var kept table
+				cv := u.inspect(v, phase, at, nil, &kept)
+				want := len(src.Items) - n
+				switch mode {
+				case "volume-only", "null-amount":
+					want = len(src.Items)
+					if cv.Comparable != want || cv.err() != nil {
+						t.Fatal("amount changed price coverage", live, mode, n, cv)
 					}
-				} else if cv.err() == nil {
-					t.Fatal("false complete", live, mode, n, cv)
+					var quotes []quote
+					if live {
+						frame, err := parseFrame(&u, kept, at.Format(time.DateTime))
+						if err != nil {
+							t.Fatal(err)
+						}
+						quotes = frame.rows
+					} else {
+						for _, row := range kept.Items {
+							quotes = append(quotes, dailyQuote(row, &u, security{}, ""))
+						}
+					}
+					stats := summarize(quotes)
+					if stats["amountCount"] != want-n || stats["total"] != want || comparisonFields(stats)["amount"] != nil {
+						t.Fatal("amount sample", mode, n, stats)
+					}
+				case "duplicate":
+					want = 0
+					for _, row := range v.Items {
+						if row[0] != src.Items[0][0] {
+							want++
+						}
+					}
+				}
+				if len(kept.Items) != want || cv.Valid != want || want < len(src.Items) && (cv.err() == nil || cv.State == "complete") {
+					t.Fatal("wrong impact", live, mode, n, want, len(kept.Items), cv)
 				}
 				tested++
 			}
@@ -203,7 +231,7 @@ func TestOpeningToCloseEvidence(t *testing.T) {
 		{b, b, open.Format(time.DateTime), 4.15, 4.15, 4.15, 4.15, 4.15, 500., 2075., nil, 0., 0., 4.16, 200.},
 	}}
 	cv := u.check(rt, "盘中", open)
-	if cv.err() != nil || cv.Valid != 1 || cv.NoTrade != 1 || cv.Quoted != 2 || cv.State != "observed" {
+	if cv.err() == nil || cv.Valid != 1 || cv.Comparable != 1 {
 		t.Fatal(cv)
 	}
 	early, _ := parseFrame(&u, rt, open.Format(time.DateTime))
@@ -213,7 +241,7 @@ func TestOpeningToCloseEvidence(t *testing.T) {
 		t.Fatal("invented a trade")
 	}
 	daily := table{Items: [][]any{{a, day, 0., 0., 0., 0., 4.14, 0., 0., 0.}, {b, day, 4.15, 4.15, 4.15, 4.15, 4.15, 0., 5., 2.075}}}
-	if v := u.checkAgainst(daily, "", open, early); v.Unconfirmed != 1 || v.err() == nil {
+	if v := u.checkAgainst(daily, "", open, early); v.Valid != 1 || v.err() == nil {
 		t.Fatal("09:30 used for closing", v)
 	}
 	end := *early
@@ -222,8 +250,8 @@ func TestOpeningToCloseEvidence(t *testing.T) {
 		t.Fatal("uncorroborated close")
 	}
 	end.depth[a] = l1{Time: "2026-12-11 15:00:00", Bid: 4.13, BidSize: 800.}
-	if v := u.checkAgainst(daily, "", open, &end); v.NoTrade != 1 || v.err() != nil {
-		t.Fatal("corroborated end-of-day no trade", v)
+	if v := u.checkAgainst(daily, "", open, &end); v.Valid != 1 || v.err() == nil {
+		t.Fatal("book is not a closing trade", v)
 	}
 	next := open.Add(2 * time.Minute)
 	rt.Items[0] = []any{a, a, next.Format(time.DateTime), 4.14, 4.14, 4.16, 4.14, 4.16, 5400., 22396., nil, 4.15, 500., 4.16, 600.}
@@ -236,7 +264,7 @@ func TestOpeningToCloseEvidence(t *testing.T) {
 		t.Fatal("lost intraday trade", v)
 	}
 	later.date = "20261210"
-	if v := u.checkAgainst(daily, "", open, later); v.Conflicts != 0 || v.Unconfirmed != 1 {
+	if v := u.checkAgainst(daily, "", open, later); v.Conflicts != 0 || v.Valid != 1 || v.err() == nil {
 		t.Fatal("cross-session leak", v)
 	}
 	t.Log("09:30 quoted only → 09:32 traded → contradictory daily rejected; another day ignored")

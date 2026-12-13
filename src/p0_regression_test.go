@@ -88,6 +88,9 @@ func TestP0CoverageGate(t *testing.T) {
 			t.Logf("without reference: %d bars, %d comparable", cv.Valid, cv.Comparable)
 			continue
 		}
+		if fault == "nil-open" && (cv.Valid != 5583 || cv.Comparable != 5583) {
+			t.Fatal("missing open invalidated close", cv)
+		}
 		if cv.err() == nil {
 			t.Fatal("accepted", fault)
 		}
@@ -121,14 +124,15 @@ func TestP0CoverageGate(t *testing.T) {
 		}
 	}
 	x := u.check(rt, "盘中", at)
-	if x.err() != nil || x.NoTrade != 1 || x.Suspended != 1 || x.Valid != 5581 {
+	if x.err() == nil || x.Invalid != 1 || x.Suspended != 1 || x.Valid != 5581 {
 		t.Fatal(x)
 	}
 	rt.Items[2][9] = nil
 	if u.check(rt, "盘中", at).err() == nil {
 		t.Fatal("unknown filled with zero")
 	}
-	rt.Items[2][9] = 0.
+	rt.Items[2] = slices.Clone(rt.Items[3])
+	rt.Items[2][0] = "000002.SZ"
 	rt.Items = append(rt.Items[:1], rt.Items[2:]...)
 	if u.check(rt, "盘中", at).err() != nil {
 		t.Fatal("legitimate suspension")
@@ -162,23 +166,29 @@ func TestP0SourceWindow(t *testing.T) {
 		seconds int
 		amount  float64
 		valid   bool
-	}{{60, 600, false}, {299, 600, false}, {300, 600, true}, {360, 600, true}, {361, 600, false}, {300, 1, false}, {-1, 600, false}} {
+	}{{60, 600, false}, {299, 600, false}, {300, 600, true}, {360, 600, true}, {361, 600, false}, {300, 1, true}, {300, 0, true}, {-1, 600, false}} {
 		a := next.sample.rows[c]
 		a.sec = next.base.rows[c].sec + tc.seconds
 		a.amount = tc.amount
 		next.sample.rows[c] = a
 		row := obj{}
 		next.changes(c, row)
-		if next.sameWindow(set) != tc.valid || (row["deltaPct"] != nil) != tc.valid || (row["deltaRelative"] != nil) != tc.valid || (row["deltaAmount"] != nil) != tc.valid {
+		priceOK, amountOK := next.sameWindow(set)
+		if priceOK != tc.valid || amountOK != (tc.valid && a.amount >= next.base.rows[c].amount) || (row["deltaPct"] != nil) != tc.valid || (row["deltaRelative"] != nil) != tc.valid || (row["deltaAmount"] != nil) != (tc.valid && a.amount >= next.base.rows[c].amount) {
 			t.Fatal(tc, row)
 		}
-		t.Log(tc.seconds, tc.amount, "stock", string(toJSON(row)), "board", next.sameWindow(set))
+		t.Log(tc.seconds, tc.amount, "stock", string(toJSON(row)), "board", priceOK, amountOK)
 	}
-	late := sampleFrame("11:05:01", 7)
-	late.depth[c] = l1{Time: "2026-12-11 10:59:00"}
-	q.finish(late, nil, obj{}, 0)
-	if q.version != 2 || q.state["error"] == nil {
-		t.Fatal("one stock moved back", q.state)
+	other := "000001.SZ"
+	at, _ := time.ParseInLocation(time.DateTime, "2026-12-11 11:00:00", sh)
+	u := universe{day: next.date, listed: map[string]bool{c: true, other: true}}
+	var kept table
+	cv := u.inspect(table{Items: [][]any{
+		{c, c, "2026-12-11 10:59:00", 10., 10., 11., 9., 10., 100., 1000., nil, nil, nil, nil, nil},
+		{other, other, "2026-12-11 11:00:00", 10., 10., 11., 9., 10., 100., 1000., nil, nil, nil, nil, nil},
+	}}, "盘中", at, next, &kept)
+	if cv.BadTime != 1 || cv.err() == nil || len(kept.Items) != 1 || kept.Items[0][0] != other {
+		t.Fatal("stock rollback not isolated", cv, kept)
 	}
 }
 func TestP0RealClose(t *testing.T) {

@@ -54,6 +54,14 @@ func TestBJCloseEvidence(t *testing.T) {
 			math.Abs(amount-v["yuan_through_1500"]-v["m1_amount_1501"]) > 0.005 {
 			t.Fatal("inconsistent source evidence", row)
 		}
+		open := func(stamp string, px, shares, yuan float64) []any {
+			return []any{c, "2026-12-11 " + stamp, px, px, px, px, shares, yuan}
+		}
+		raw := table{Items: [][]any{open("15:00:00", minute, v["m1_vol_1500"], v["m1_amount_1500"]), open("15:01:00", v["m1_close_1501"], v["m1_vol_1501"], v["m1_amount_1501"])}}
+		regular, labels := regularMinutes("stk_mins", c, "1", raw)
+		if len(regular.Items) != 1 || regular.Items[0][5] != price || regular.Items[0][1] != "2026-12-11 15:00:00" || labels["2026-12-11 15:00:00"] != "2026-12-11 15:01:00" || raw.Items[1][1] != "2026-12-11 15:01:00" {
+			t.Fatal(c, regular, labels)
+		}
 		d.ByCode[c] = len(d.Rows)
 		d.Rows = append(d.Rows, quote{Code: c, Close: price, Vol: vol, Amount: amount})
 		a.Last = append(a.Last, minutePoint{Code: c, Close: minute, Amount: v["yuan_through_1500"]})
@@ -64,7 +72,7 @@ func TestBJCloseEvidence(t *testing.T) {
 	p := params{"ts_code": strings.Join(codes, ","), "freq": "1min", "start_date": "2026-12-11 15:00:00", "end_date": "2026-12-11 15:01:00"}
 	memo("chart-table:stk_mins"+string(toJSON(p))+"ts_code,trade_time,close,vol,amount", time.Minute, func() (table, error) { return endpoints, nil })
 	memo("day"+day, time.Minute, func() (*dayData, error) { return d, nil })
-	memo("intraday-v8-20261211-15-15:00", time.Minute, func() (processResult, error) { return a, nil })
+	memo("intraday-v9-20261211-15-15:00", time.Minute, func() (processResult, error) { return a, nil })
 	for _, date := range []string{day, prev} {
 		for _, code := range []string{"000001.SH", "399106.SZ"} {
 			memo(fmt.Sprint("idxmin", code, date, "15:00", false), time.Minute, func() (map[string]obj, error) { return nil, nil })
@@ -94,8 +102,8 @@ func TestBJCloseEvidence(t *testing.T) {
 	d.ByCode["000001.SZ"] = len(d.Rows)
 	d.Rows = append(d.Rows, quote{Code: "000001.SZ", Close: 12.10})
 	a.Last = append(a.Last, minutePoint{Code: "000001.SZ", Close: 12., Amount: 1.})
-	delete(mem, "intraday-v8-20261211-15-15:00")
-	memo("intraday-v8-20261211-15-15:00", time.Minute, func() (processResult, error) { return a, nil })
+	delete(mem, "intraday-v9-20261211-15-15:00")
+	memo("intraday-v9-20261211-15-15:00", time.Minute, func() (processResult, error) { return a, nil })
 	got, e = pulse(v, 0, false)
 	if e != nil || len(got["differences"].([]obj)) != 9 {
 		t.Error("unverified differences lost", e)
@@ -118,9 +126,9 @@ func TestMinuteCloseAndCutoff(t *testing.T) {
 		return table{Items: [][]any{{code, day, 9.50, 9.6, 9.4, 9.53, 9.4, nil, 3662.85, 3470.38383}}}, nil
 	})
 	for _, from := range []string{"2026-12-11 09:00:00", "2026-11-15 09:30:00"} {
-		p := params{"ts_code": code, "freq": "1min", "start_date": from, "end_date": "2026-12-11 15:00:00"}
+		p := params{"ts_code": code, "freq": "1min", "start_date": from, "end_date": "2026-12-11 15:01:00"}
 		memo("chart-table:stk_mins"+string(toJSON(p))+chartMinuteFields, time.Minute, func() (table, error) {
-			return table{Items: [][]any{{code, "2026-12-11 14:56:00", 9.56, 9.56, 9.56, 9.56, 100., 956.}, {code, "2026-12-11 15:00:00", 9.56, 9.56, 9.56, 9.56, 0., 0.}}}, nil
+			return table{Items: [][]any{{code, "2026-12-11 14:56:00", 9.56, 9.56, 9.56, 9.56, 100., 956.}, {code, "2026-12-11 15:00:00", 9.56, 9.56, 9.56, 9.56, 0., 0.}, {code, "2026-12-11 15:01:00", 9.53, 9.53, 9.53, 9.53, 4550., 43361.5}}}, nil
 		})
 	}
 	for _, replay := range []bool{true, false, true} {
@@ -137,11 +145,14 @@ func TestMinuteCloseAndCutoff(t *testing.T) {
 			t.Fatal(e)
 		}
 		bars, e := c.minutes()
-		if e != nil || len(bars.bars) != 1 || bars.bars[0].RawClose != 9.56 {
+		if e != nil || len(bars.bars) != 2 || bars.bars[0].RawClose != 9.56 || bars.bars[1].RawClose != 9.53 || bars.rawTimes[bars.bars[1].Date] != "2026-12-11 15:01:00" {
 			t.Fatal(e, bars)
 		}
+		if last := m.(obj)["rows"].([]obj)[1]; last["tradeTime"] != "2026-12-11 15:01:00" || last["time"] != "15:00" {
+			t.Fatal(last)
+		}
 		for _, out := range []obj{m.(obj), c.metadata(bars)} {
-			if out["minuteTime"] != "2026-12-11 15:00:00" || out["minuteClose"] != 9.56 || replay && out["officialClose"] != nil || !replay && out["officialClose"] != 9.53 {
+			if out["minuteTime"] != "2026-12-11 15:00:00" || out["minuteClose"] != 9.53 || replay && out["officialClose"] != nil || !replay && out["officialClose"] != 9.53 {
 				t.Error("minute endpoint", replay, out)
 			}
 		}

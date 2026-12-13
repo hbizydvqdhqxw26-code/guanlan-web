@@ -4,6 +4,8 @@ import (
 	"fmt"
 	studies "guanlanweb/studies"
 	"math"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -84,6 +86,7 @@ func (c chartWindow) developingBar() (studies.BarInput, string, error) {
 	if err != nil {
 		return studies.BarInput{}, "", err
 	}
+	t, _ = regularMinutes(feed, c.code, "1", t)
 	b, err := c.aggregateMinutes(t)
 	if err != nil {
 		return b, "", err
@@ -95,7 +98,11 @@ func (c chartWindow) developingBar() (studies.BarInput, string, error) {
 		b.PrevClose = stockReference(c.day, c.code)
 	}
 	b.UnverifiedPrevClose = !c.index && !(b.PrevClose > 0)
-	return b, feed + " " + c.until, nil
+	source := feed + " " + c.until
+	if expected := len(sessionKeys(1, c.until)); len(t.Items) < expected {
+		source += fmt.Sprintf(" · 临时柱仅覆盖 %d/%d 分钟", len(t.Items), expected)
+	}
+	return b, source, nil
 }
 
 // The ex-rights reference is available before the closing record.
@@ -110,13 +117,58 @@ func stockReference(day, code string) float64 {
 	return math.NaN()
 }
 
+func minuteEnd(feed, code, period, until string) string {
+	if feed == "stk_mins" && period == "1" && strings.HasSuffix(code, ".BJ") && until == "15:00" {
+		return "15:01"
+	}
+	return until
+}
+
+func regularMinutes(feed, code, period string, raw table) (table, map[string]string) {
+	if minuteEnd(feed, code, period, "15:00") == "15:00" {
+		return raw, nil
+	}
+	times := map[string]string{}
+	for _, row := range raw.Items {
+		if len(row) != 8 || row[0] != code {
+			continue
+		}
+		stamp := str(row[1])
+		if len(stamp) == 19 && stamp[11:] == "15:01:00" && num(row[6]) > 0 {
+			times[stamp[:11]+"15:00:00"] = stamp
+		}
+	}
+	out := table{Fields: raw.Fields, Has_more: raw.Has_more}
+	for _, row := range raw.Items {
+		if len(row) == 8 && row[0] == code {
+			stamp := str(row[1])
+			if len(stamp) == 19 {
+				if stamp[11:] > "15:01:00" {
+					continue
+				}
+				if times[stamp] != "" && row[6] == 0.0 {
+					continue
+				}
+				if stamp[11:] == "15:01:00" {
+					if num(row[6]) <= 0 {
+						continue
+					}
+					row = slices.Clone(row)
+					row[1] = stamp[:11] + "15:00:00"
+				}
+			}
+		}
+		out.Items = append(out.Items, row)
+	}
+	return out, times
+}
+
 func singleMinutes(feed, code, day, until string) (table, error) {
+	until = minuteEnd(feed, code, "1", until)
 	p := params{"ts_code": code, "freq": "1min", "start_date": iso(day) + " 09:00:00", "end_date": iso(day) + " " + until + ":00"}
 	return chartTable(feed, p, chartMinuteFields, day)
 }
 
-// Verify the time grid, including the opening auction. Zero volume is not
-// missing, but cannot initialize a traded candle. Never bridge a missing slot.
 func (c chartWindow) aggregateMinutes(t table) (studies.BarInput, error) {
 	b := studies.BarInput{Date: iso(c.day), Turnover: math.NaN()}
 	grid := sessionKeys(1, c.until)
@@ -126,7 +178,7 @@ func (c chartWindow) aggregateMinutes(t table) (studies.BarInput, error) {
 			return b, fmt.Errorf("分钟代码或字段异常")
 		}
 		stamp := str(r[1])
-		if len(stamp) != 19 || stamp[:10] != b.Date || stamp[16:] != ":00" || stamp[11:16] > c.until || rows[stamp[11:16]] != nil {
+		if len(stamp) != 19 || stamp[:10] != b.Date || !closedSlot(stamp, 1) || stamp[11:16] > c.until || rows[stamp[11:16]] != nil {
 			return b, fmt.Errorf("分钟日期、截止或重复异常")
 		}
 		rows[stamp[11:16]] = r
@@ -135,10 +187,10 @@ func (c chartWindow) aggregateMinutes(t table) (studies.BarInput, error) {
 	for _, clock := range grid {
 		r := rows[clock]
 		if r == nil {
-			return b, fmt.Errorf("缺少 %s 分钟", clock)
+			continue
 		}
 		vol, amount := missingNumber(r[6]), missingNumber(r[7])
-		if vol == 0 && amount == 0 {
+		if vol == 0 {
 			continue
 		}
 		m := studies.BarInput{RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5])}

@@ -78,7 +78,7 @@ func memberSets(day string) (memberships, error) {
 // Current and reference ranks use the same dated constituents. A gap in
 // coverage never creates fictitious turnover or a rank comparison.
 func (f *frame) comparable(a, b tick) bool {
-	if a.sec < 0 || b.sec < 0 || a.amount < b.amount {
+	if a.sec < 0 || b.sec < 0 {
 		return false
 	}
 	delta := a.sec - b.sec
@@ -110,7 +110,7 @@ func (f *frame) changes(c string, r obj) {
 		r["deltaRelative"] = round((a.pct-b.pct)-(f.sample.median-f.base.median), 3)
 	}
 	r["deltaSeconds"] = a.sec - b.sec
-	if a.amount > 0 && b.amount > 0 {
+	if a.amount >= b.amount && b.amount > 0 {
 		r["deltaAmount"] = round(a.amount-b.amount, 2)
 	}
 	if a.limitKnown && b.limitKnown && a.up != b.up {
@@ -220,15 +220,12 @@ func aggregateBoards(f *frame, anchor, group string) ([]obj, error) {
 		}
 		old := groupSample(f.base, set)
 		before = append(before, obj{"code": row["code"], "quote": old, "current": q})
-		if q["count"] != old["count"] || q["changePct"] == nil {
-			continue
+		priceOK, amountOK := f.sameWindow(set)
+		if priceOK && q["changePct"] != nil && old["changePct"] != nil {
+			q["deltaPct"] = round(num(q["changePct"])-num(old["changePct"]), 3)
+			q["deltaRelative"] = round(num(q["relative"])-num(old["relative"]), 3)
 		}
-		if !f.sameWindow(set) {
-			continue
-		}
-		q["deltaPct"] = round(num(q["changePct"])-num(old["changePct"]), 3)
-		q["deltaRelative"] = round(num(q["relative"])-num(old["relative"]), 3)
-		if q["amount"] != nil && old["amount"] != nil && q["amountCount"] == q["traded"] && old["amountCount"] == old["traded"] {
+		if amountOK && q["amount"] != nil && old["amount"] != nil {
 			q["deltaAmount"] = round(num(q["amount"])-num(old["amount"]), 2)
 		}
 	}
@@ -250,13 +247,19 @@ func aggregateBoards(f *frame, anchor, group string) ([]obj, error) {
 	return rows, nil
 }
 
-func (f *frame) sameWindow(set map[string]bool) bool {
-	for c := range set {
-		a, aok := f.sample.rows[c]
-		b, bok := f.base.rows[c]
-		if aok != bok || aok && (a.noPct != b.noPct || !f.comparable(a, b)) {
-			return false
+func (f *frame) sameWindow(set map[string]bool) (bool, bool) {
+	prices, amounts := true, true
+	for code := range set {
+		current, nowOK := f.sample.rows[code]
+		base, baseOK := f.base.rows[code]
+		if nowOK != baseOK || nowOK && !f.comparable(current, base) {
+			return false, false
 		}
+		if !nowOK {
+			continue
+		}
+		prices = prices && current.noPct == base.noPct
+		amounts = amounts && base.amount > 0 && current.amount >= base.amount
 	}
-	return true
+	return prices, amounts
 }

@@ -292,7 +292,7 @@ func TestDirectClosedQuotes(t *testing.T) {
 		t.Logf("rt_k vs daily n=%d different references=%d OHL=%d closes=%d volumes=%d amounts=%d", len(raw), refDiff, ohlcDiff, closeDiff, volDiff, amountDiff)
 	}
 	st := time.Now()
-	point, e := closedBreadth(days[0], "15:00", first, direct)
+	point, e := closedBreadth(days[0], "15:00", direct)
 	if e != nil {
 		t.Fatal(e)
 	}

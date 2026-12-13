@@ -44,6 +44,11 @@ func (q *quote) basis(u *universe, raw any, rt bool) {
 	}
 }
 func (q quote) describeReference(r obj) {
+	for _, field := range []string{"open", "high", "low"} {
+		if r[field] == 0.0 {
+			delete(r, field)
+		}
+	}
 	if q.Amount <= 0 {
 		delete(r, "amount")
 	}
@@ -92,7 +97,7 @@ func (q quote) view() obj {
 		v["vwap"] = round(q.VWAP, 4)
 		v["above"] = q.Close > q.VWAP
 	}
-	if q.Prev > 0 {
+	if q.Prev > 0 && q.High > 0 && q.Low > 0 {
 		v["amplitude"] = round((q.High-q.Low)*100/q.Prev, 2)
 	}
 	return v
@@ -155,28 +160,32 @@ func summarize(rows []quote) obj {
 }
 
 // Only compare like samples. The observation itself keeps every usable field.
-func priceCoverage(m obj) bool {
+func covers(m obj, field string) bool {
 	if m["beforeClose"] == true {
 		return false
 	}
-	if m["sampleOnly"] != true {
-		return true
+	expected := numeric(m["traded"])
+	if cv, ok := m["coverage"].(coverage); ok {
+		if cv.DirectoryIncomplete || cv.SuspensionUnknown || cv.Truncated || cv.Expected == 0 {
+			return false
+		}
+		expected = float64(cv.Expected)
+	} else if m["sampleOnly"] == true {
+		return false
 	}
-	c, ok := m["coverage"].(coverage)
-	return ok && c.Expected > 0 && c.State != "pending" && len(c.WaitingVenues) == 0 && int(numeric(m["traded"]))+c.NoTrade == c.Expected
+	return expected > 0 && numeric(m[field]) == expected
 }
 func comparisonFields(m obj) obj {
 	v := maps.Clone(m)
-	full := priceCoverage(m)
-	if !full || m["traded"] != nil && numeric(m["total"]) != numeric(m["traded"]) {
+	if !covers(m, "total") {
 		for _, k := range []string{"median", "mean", "red", "up", "down", "flat", "ratio", "bins"} {
 			delete(v, k)
 		}
 	}
-	if !full || m["amountCount"] != nil && numeric(m["amountCount"]) != numeric(m["traded"]) {
+	if !covers(m, "amountCount") {
 		delete(v, "amount")
 	}
-	if !full || m["valid"] != nil && numeric(m["valid"]) != numeric(m["traded"]) {
+	if !covers(m, "valid") {
 		delete(v, "abovePct")
 	}
 	return v
@@ -332,8 +341,7 @@ func dayFor(day string) (*dayData, error) {
 		d.Summary["source"] = "Tushare daily"
 		d.Summary["catalog"] = names.AsOf
 		d.Summary["missingPools"] = p.Missing
-		d.Summary["coverage"] = cv
-		d.Summary["sampleOnly"] = cv.err() != nil
+		cv.describe(d.Summary, 1000)
 		d.Summary["basicCount"] = len(basic.Items)
 		d.Summary["dailyBasic"] = basicCoverage(day, d.ByCode, basic, basicErr)
 
@@ -563,18 +571,24 @@ func history(days []string, code, industry string) (obj, error) {
 					}
 				}
 				r["sentimentSource"] = s["source"]
-				if r["sampleOnly"] == true {
-					return r, fmt.Errorf("日线为局部样本，不固定历史统计")
-				}
-				if len(d.Pools.Missing) > 0 {
-					return r, fmt.Errorf("部分涨跌停池缺失")
+				if s["sampleOnly"] == true {
+					r["emotionSampleOnly"] = true
 				}
 				return r, nil
 			}
 			var r obj
 			var e error
 			if code == "" && industry == "" {
-				r, e = memo("snapshot"+day, postTTL(day, 30*time.Minute), func() (obj, error) { return cached("breadth-v1"+day, postTTL(day, ttl(day)), build) })
+				r, e = memo("snapshot"+day, postTTL(day, 30*time.Minute), func() (obj, error) {
+					return cached("breadth-v1"+day, postTTL(day, ttl(day)), func() (obj, error) {
+						value, err := build()
+						missing, _ := value["missingPools"].([]string)
+						if err == nil && (value["sampleOnly"] == true || value["emotionSampleOnly"] == true || len(missing) > 0) {
+							return value, fmt.Errorf("局部截面不写入历史缓存")
+						}
+						return value, err
+					})
+				})
 			} else {
 				r, e = build()
 			}

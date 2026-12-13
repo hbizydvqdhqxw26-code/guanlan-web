@@ -145,6 +145,7 @@ func intraday(day, code, until string, live bool) (obj, error) {
 	}
 	return memo(fmt.Sprint("minutes", day, code, until, live), age, func() (obj, error) {
 		var r table
+		var rawTimes map[string]string
 		var e error
 		source := "Tushare stk_mins"
 		if live {
@@ -155,6 +156,8 @@ func intraday(day, code, until string, live bool) (obj, error) {
 		}
 		if len(r.Items) == 0 {
 			r, e = singleMinutes("stk_mins", code, day, until)
+			source = "Tushare stk_mins"
+			r, rawTimes = regularMinutes("stk_mins", code, "1", r)
 			r.Items = slices.Clone(r.Items)
 		}
 		if e != nil {
@@ -170,11 +173,17 @@ func intraday(day, code, until string, live bool) (obj, error) {
 			if len(stamp) != 19 || stamp > iso(day)+" "+until+":00" || stamp <= last || !strings.HasPrefix(stamp, iso(day)) || str(bar[0]) != code {
 				return nil, fmt.Errorf("分钟身份或日期不符")
 			}
+			if !closedSlot(stamp, 1) {
+				continue
+			}
 			last = stamp
-			amount += num(bar[7])
-			volume += num(bar[6])
-			x := obj{"time": stamp[11:16], "tradeTime": stamp, "close": bar[5], "vol": num(bar[6]) / 100}
-			if volume > 0 {
+			vol, amt := missingNumber(bar[6]), missingNumber(bar[7])
+			if vol > 0 && amt > 0 {
+				amount += amt
+				volume += vol
+			}
+			x := obj{"time": stamp[11:16], "tradeTime": cmp.Or(rawTimes[stamp], stamp), "close": lineNumber(positiveField(bar[5])), "vol": lineNumber(vol / 100)}
+			if volume > 0 && finite(amount) && amount > 0 {
 				x["avg"] = round(amount/volume, 3)
 			}
 			rows = append(rows, x)

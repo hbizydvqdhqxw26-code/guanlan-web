@@ -244,9 +244,19 @@ func TestRawMinuteIntegrity(t *testing.T) {
 	if v, e := c.aggregateMinutes(table{Items: [][]any{b, a}}); e != nil || v.RawOpen != 10 || v.RawClose != 11 || v.Volume != 3 || v.Amount != 3200 {
 		t.Fatal(v, e)
 	}
-	for _, items := range [][][]any{{a}, {b}, {a, b, b}, {a, append([]any{c.code, "2026-12-11 09:32:00"}, b[2:]...)}} {
+	for _, row := range [][]any{a, b} {
+		got, err := c.aggregateMinutes(table{Items: [][]any{row}})
+		if err != nil || got.RawClose != row[5] || got.Volume != num(row[6])/100 {
+			t.Fatal("lost available minute", got, err)
+		}
+	}
+	zero := []any{c.code, "2026-12-11 09:30:00", 99., 99., 99., 99., 0., nil}
+	if got, err := c.aggregateMinutes(table{Items: [][]any{zero, b}}); err != nil || got.RawOpen != 10 || got.RawHigh != 12 || got.Volume != 2 || got.Amount != 2200 {
+		t.Fatal(got, err)
+	}
+	for _, items := range [][][]any{{zero}, {a, b, b}, {a, append([]any{c.code, "2026-12-11 09:32:00"}, b[2:]...)}} {
 		if _, e := c.aggregateMinutes(table{Items: items}); e == nil {
-			t.Fatal("accepted incomplete, duplicate or future bars")
+			t.Fatal("accepted no trades, duplicate or future bars")
 		}
 	}
 }

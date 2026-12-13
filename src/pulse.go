@@ -354,10 +354,11 @@ func buildCycle(v obj, dates []string, idx int) (obj, error) {
 	m, s := v["market"].(obj), v["emotion"].(obj)
 	current := comparisonFields(m)
 	// Independent published pools do not depend on the daily stock count.
-	if s["sampleOnly"] != true || priceCoverage(m) {
-		for _, k := range []string{"height", "ztCount", "zbCount", "dtCount", "premium", "promotion", "seal", "atLimitPct"} {
-			current[k] = s[k]
-		}
+	for _, k := range []string{"height", "ztCount", "zbCount", "dtCount", "premium", "promotion", "seal", "atLimitPct"} {
+		current[k] = s[k]
+	}
+	if s["sampleOnly"] == true {
+		current["emotionSampleOnly"] = true
 	}
 	rows := []obj{current}
 	for _, x := range hist["rows"].([]obj) {
@@ -392,8 +393,8 @@ func buildCycle(v obj, dates []string, idx int) (obj, error) {
 			continue
 		}
 		jobs = append(jobs, func() {
-			p, e := limitList(d)
-			if e != nil || p["zt"] == nil {
+			p, _ := limitList(d)
+			if p["zt"] == nil {
 				return
 			}
 			list := []obj{}
@@ -402,7 +403,14 @@ func buildCycle(v obj, dates []string, idx int) (obj, error) {
 				if x.Lbc > 1 {
 					multi++
 				}
-				list = append(list, obj{"level": x.Lbc, "code": full(x.C), "name": x.N, "pct": x.Zdp, "first": clockLabel(x.Fbt)})
+				item := obj{"code": full(x.C), "name": x.N, "first": clockLabel(x.Fbt)}
+				if x.Lbc > 0 {
+					item["level"] = x.Lbc
+				}
+				if !x.NoPct {
+					item["pct"] = x.Zdp
+				}
+				list = append(list, item)
 			}
 			r["zt"], r["multi"] = list, multi
 		})

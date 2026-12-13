@@ -258,7 +258,7 @@ func TestIndependentShareFields(t *testing.T) {
 	}
 	row[3] = 121.
 	f.shares = readEquity(day, data).rows
-	if v := f.dayBar(code); v["totalShares"] != nil || v["floatShares"] != nil || v["close"] != 203.19 {
+	if v := f.dayBar(code); v["totalShares"] != 1200000. || v["floatShares"] != 1210000. || v["close"] != 203.19 {
 		t.Fatal(v)
 	}
 }

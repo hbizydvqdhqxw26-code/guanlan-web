@@ -148,38 +148,33 @@ func (u universe) withBands(bands table) *universe {
 }
 
 type coverage struct {
-	SkippedIdentities   int      `json:"skippedIdentities,omitempty"`
-	DirectoryIncomplete bool     `json:"directoryIncomplete,omitempty"`
-	SuspensionUnknown   bool     `json:"suspensionUnknown,omitempty"`
-	FirstDay            int      `json:"firstDayReferences"`
-	Returned            int      `json:"returned"`
-	Quoted              int      `json:"quoted"`
-	Traded              int      `json:"traded"`
-	Comparable          int      `json:"comparable"`
-	Unconfirmed         int      `json:"unconfirmed"`
-	Conflicts           int      `json:"conflicts"`
-	WaitingVenues       []string `json:"waitingVenues,omitempty"`
-	State               string   `json:"state"`
-	Listed              int      `json:"listed"`
-	Expected            int      `json:"expected"`
-	Valid               int      `json:"valid"`
-	Suspended           int      `json:"suspended"`
-	NoTrade             int      `json:"noTrade"`
-	Missing             int      `json:"missing"`
-	Invalid             int      `json:"invalid"`
-	BadTime             int      `json:"badTime"`
-	Unknown             int      `json:"unexpected"`
-	Duplicate           int      `json:"duplicate"`
-	Truncated           bool     `json:"truncated,omitempty"`
-	Example             string   `json:"example,omitempty"`
+	SkippedIdentities   int    `json:"skippedIdentities,omitempty"`
+	DirectoryIncomplete bool   `json:"directoryIncomplete,omitempty"`
+	SuspensionUnknown   bool   `json:"suspensionUnknown,omitempty"`
+	FirstDay            int    `json:"firstDayReferences"`
+	Returned            int    `json:"returned"`
+	Traded              int    `json:"traded"`
+	Comparable          int    `json:"comparable"`
+	Conflicts           int    `json:"conflicts"`
+	State               string `json:"state"`
+	Listed              int    `json:"listed"`
+	Expected            int    `json:"expected"`
+	Valid               int    `json:"valid"`
+	Suspended           int    `json:"suspended"`
+	Missing             int    `json:"missing"`
+	Invalid             int    `json:"invalid"`
+	BadTime             int    `json:"badTime"`
+	Unknown             int    `json:"unexpected"`
+	Duplicate           int    `json:"duplicate"`
+	Truncated           bool   `json:"truncated,omitempty"`
+	Example             string `json:"example,omitempty"`
+	amount              float64
+	amountCount         int
 }
 
 func (v coverage) err() error {
-	if v.State == "complete" || v.State == "observed" {
+	if v.Expected > 0 && v.Valid == v.Expected && !v.DirectoryIncomplete && !v.SuspensionUnknown && !v.Truncated && v.Invalid+v.Unknown+v.Duplicate+v.BadTime+v.Conflicts == 0 {
 		return nil
-	}
-	if v.State == "pending" {
-		return fmt.Errorf("等待成交样本，已成交 %d/%d，待确认市场 %v", v.Valid, v.Expected, v.WaitingVenues)
 	}
 	var details []string
 	if v.DirectoryIncomplete {
@@ -192,7 +187,7 @@ func (v coverage) err() error {
 		label string
 		count int
 	}{
-		{"未证实", v.Unconfirmed}, {"成交冲突", v.Conflicts}, {"缺失", v.Missing}, {"无效", v.Invalid}, {"时间异常", v.BadTime}, {"目录外", v.Unknown}, {"重复", v.Duplicate},
+		{"成交冲突", v.Conflicts}, {"缺失", v.Missing}, {"无效", v.Invalid}, {"时间异常", v.BadTime}, {"目录外", v.Unknown}, {"重复", v.Duplicate},
 	} {
 		if issue.count > 0 {
 			details = append(details, fmt.Sprintf("%s %d", issue.label, issue.count))
@@ -210,16 +205,17 @@ func numberPresent(a any) bool {
 	x, ok := a.(float64)
 	return ok && finite(x)
 }
-func validBar(o, h, l, c, vol, amount any) bool {
-	return validOHLC(o, h, l, c) && numberPresent(vol) && num(vol) > 0 && numberPresent(amount) && num(amount) > 0
-}
-func validOHLC(o, h, l, c any) bool {
-	for _, x := range []any{o, h, l, c} {
-		if !numberPresent(x) || num(x) <= 0 {
+func validPrice(open, high, low, close any) bool {
+	if !numberPresent(close) || num(close) <= 0 {
+		return false
+	}
+	for _, price := range []any{open, high, low} {
+		if price != nil && (!numberPresent(price) || num(price) <= 0) {
 			return false
 		}
 	}
-	return num(h) >= max(num(o), num(c)) && num(l) <= min(num(o), num(c))
+	return (high == nil || num(high) >= max(num(open), num(close))) &&
+		(low == nil || num(low) <= num(close) && (open == nil || num(low) <= num(open)))
 }
 func sourceClock(day, stamp, phase string, at time.Time) bool {
 	t, e := time.ParseInLocation(time.DateTime, stamp, sh)
@@ -262,22 +258,27 @@ func (u *universe) checkAgainst(t table, phase string, at time.Time, prior *fram
 func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, usable *table) coverage {
 	v := coverage{Listed: len(u.listed), Suspended: len(u.suspended), Expected: len(u.listed) - len(u.suspended), State: "partial"}
 	v.SkippedIdentities, v.DirectoryIncomplete, v.SuspensionUnknown = u.skipped, u.directoryIncomplete, u.suspensionUnknown
-	seen := make(map[string]bool, len(t.Items))
-	duplicates := map[string]bool{}
+	seen := make(map[string]int, len(t.Items))
+	rt := phase != ""
+	width := 10
+	if rt {
+		width = 15
+	}
+	for _, row := range t.Items {
+		if len(row) == width {
+			seen[str(row[0])]++
+		}
+	}
 	issue := func(c string) {
 		if v.Example == "" || c < v.Example {
 			v.Example = c
 		}
 	}
-	rt := phase != ""
 	if prior != nil && (prior.date != u.day || prior.replay) {
 		prior = nil
 	}
-	// Never infer a complete trading sample for a venue from order books alone.
-	quotedOnly := map[string]bool{}
-	traded := map[string]bool{}
 	for _, r := range t.Items {
-		if rt && len(r) != 15 || !rt && len(r) != 10 {
+		if len(r) != width {
 			v.Invalid++
 			continue
 		}
@@ -287,13 +288,14 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			issue(c)
 			continue
 		}
-		if seen[c] {
-			duplicates[c] = true
-			v.Duplicate++
+		if seen[c] > 1 {
+			v.Duplicate += seen[c] - 1
+			seen[c] = -1
 			issue(c)
+		}
+		if seen[c] < 0 {
 			continue
 		}
-		seen[c] = true
 		v.Returned++
 		if rt && !sourceClock(u.day, str(r[2]), phase, at) || !rt && r[1] != u.day {
 			v.BadTime++
@@ -301,70 +303,43 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			continue
 		}
 		o, h, l, close, ref := r[2], r[3], r[4], r[5], r[6]
-		book := false
 		if rt {
 			o, h, l, close, ref = r[4], r[5], r[6], r[7], r[3]
-			book = activeBook(r[11], r[12], r[13], r[14])
 		}
 		if rt && prior != nil && str(r[2]) < prior.depth[c].Time {
 			v.BadTime++
 			issue(c)
 			continue
 		}
-		if book {
-			v.Quoted++
-		}
-		if num(r[8]) > 0 && num(r[9]) > 0 {
-			v.Traded++
-		}
 		if u.suspended[c] {
-			// Absence is explained by the dated full-day suspension, not by zeros.
-			if num(r[8]) != 0 || num(r[9]) != 0 || rt && num(r[10]) > 0 {
+			if num(r[8]) > 0 || num(r[9]) > 0 {
 				v.Conflicts++
 				issue(c)
 			}
 			continue
 		}
-		basis, _ := u.reference(c, ref, rt)
-		if r[8] == 0.0 && r[9] == 0.0 {
-			// Cumulative zero is plausible before the first trade. It is not
-			// evidence by itself, even with an intact timestamp and reference.
-			if !idlePrice(o, h, l, close, basis) || rt && r[10] != nil && r[10] != 0.0 || !rt && r[7] != nil && r[7] != 0.0 {
-				v.Invalid++
-				issue(c)
-				continue
-			}
+		if numberPresent(r[9]) && num(r[9]) > 0 && r[8] != 0.0 {
+			v.amount += num(r[9])
+			v.amountCount++
+		}
+		if !validPrice(o, h, l, close) || r[8] == 0.0 {
+			v.Invalid++
 			if prior != nil && prior.executed(c) {
 				v.Conflicts++
-				issue(c)
-				continue
 			}
-			if rt && book {
-				if usable != nil {
-					usable.Items = append(usable.Items, r)
-				}
-				v.NoTrade++
-				quotedOnly[c[7:]] = true
-			} else if !rt && prior != nil && prior.closingNoTrade(c) {
-				v.NoTrade++
-			} else {
-				v.Unconfirmed++
-				issue(c)
-			}
-			continue
-		}
-		// A null measurement is not evidence of zero trading. Reject explicit
-		// zero placeholders above, and never carry a malformed price into a bar.
-		if usable != nil && validOHLC(o, h, l, close) && (num(r[8]) > 0 || num(r[9]) > 0 || r[8] == nil && r[9] == nil) {
-			usable.Items = append(usable.Items, r)
-		}
-		if !validBar(o, h, l, close, r[8], r[9]) {
-			v.Invalid++
 			issue(c)
 			continue
 		}
+		if o == nil || h == nil || l == nil {
+			v.Invalid++
+			issue(c)
+		}
+		if usable != nil {
+			usable.Items = append(usable.Items, r)
+		}
 		v.Valid++
-		traded[c[7:]] = true
+		v.Traded++
+		basis, _ := u.reference(c, ref, rt)
 		if basis > 0 {
 			if !rt && r[7] != nil && (!numberPresent(r[7]) || math.Abs((num(close)/basis-1)*100-num(r[7])) > 0.000051) {
 				v.Invalid++
@@ -378,7 +353,7 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 		}
 	}
 	for c := range u.listed {
-		if seen[c] {
+		if seen[c] != 0 {
 			continue
 		}
 		if !u.suspended[c] {
@@ -395,26 +370,10 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			}
 		}
 	}
-	if usable != nil && len(duplicates) > 0 {
-		usable.Items = slices.DeleteFunc(usable.Items, func(r []any) bool { return duplicates[str(r[0])] })
-	}
-	for venue := range quotedOnly {
-		if !traded[venue] {
-			v.WaitingVenues = append(v.WaitingVenues, venue)
-		}
-	}
-	slices.Sort(v.WaitingVenues)
 	v.Truncated = t.Has_more
-	if v.Missing+v.Invalid+v.Unknown+v.Duplicate+v.BadTime+v.Conflicts+v.Unconfirmed > 0 || v.Truncated || v.DirectoryIncomplete || v.SuspensionUnknown {
-		return v
-	}
-	if v.Valid == 0 || len(v.WaitingVenues) > 0 {
-		v.State = "pending"
-		return v
-	}
-	if v.Valid+v.NoTrade == v.Expected {
+	if v.err() == nil {
 		v.State = "complete"
-		if rt && v.NoTrade > 0 || v.Comparable < v.Valid {
+		if v.Comparable < v.Valid || v.amountCount < v.Valid {
 			v.State = "observed"
 		}
 	}
@@ -426,11 +385,6 @@ func (f *frame) executed(c string) bool {
 		return ok
 	}
 	return slices.ContainsFunc(f.rows, func(q quote) bool { return q.Code == c })
-}
-func (f *frame) closingNoTrade(c string) bool {
-	x, ok := f.depth[c]
-	return ok && !f.suspended[c] && !f.executed(c) && activeBook(x.Bid, x.BidSize, x.Ask, x.AskSize) &&
-		len(x.Time) == 19 && x.Time[:10] == iso(f.date) && x.Time[11:] >= "15:00:00"
 }
 func (u *universe) reference(c string, raw any, rt bool) (float64, string) {
 	if numberPresent(raw) && num(raw) > 0 {
@@ -445,20 +399,14 @@ func (u *universe) reference(c string, raw any, rt bool) (float64, string) {
 	return 0, ""
 }
 
-// A market maker or a resting order is evidence of an active quote, not a fill.
-func activeBook(bidPx, bidSize, askPx, askSize any) bool {
-	side := func(p, n any) bool { return numberPresent(p) && numberPresent(n) && num(p) > 0 && num(n) > 0 }
-	bid, ask := side(bidPx, bidSize), side(askPx, askSize)
-	return (bid || ask) && (!bid || !ask || num(bidPx) <= num(askPx))
-}
-func idlePrice(o, h, l, c any, basis float64) bool {
-	for _, x := range []any{o, h, l, c} {
-		if x != 0.0 && !(basis > 0 && x == basis) {
-			return false
-		}
+func (v coverage) describe(summary obj, scale float64) {
+	summary["coverage"] = v
+	summary["sampleOnly"] = v.err() != nil
+	if v.amountCount > 0 {
+		summary["amount"], summary["amountCount"] = math.Round(v.amount*scale), v.amountCount
 	}
-	return true
 }
+
 func dailyUniverse(day string) *universe {
 	u, _ := identities(day)
 	if u == nil {
@@ -559,9 +507,6 @@ func readEquity(day string, t table) equityData {
 		}
 		if numberPresent(r[3]) && num(r[3]) > 0 {
 			x.floating = math.Round(num(r[3]) * 10000)
-		}
-		if x.total > 0 && x.floating > x.total {
-			x.total, x.floating = 0, 0
 		}
 		m[c] = x
 		fields[c] = [4]float64{x.total, x.floating, x.upper, x.lower}

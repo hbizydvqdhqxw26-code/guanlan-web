@@ -11,18 +11,19 @@ import (
 )
 
 type poolRow struct {
-	HasOpens, HasFund, HasTurn bool
-	C, N, Reason               string
-	Lbc, Ylbc, Fbt, Lbt, Zbc   int
-	Fund, Hs, Zdp              float64
+	HasOpens, HasFund, HasTurn, NoPct bool
+	C, N, Reason                      string
+	Lbc, Ylbc, Fbt, Lbt, Zbc          int
+	Fund, Hs, Zdp                     float64
 }
 type poolSet struct {
-	Rows           map[string][]poolRow
-	Reasons, Names map[string]string
-	ReasonError    string
-	Missing        []string
-	Prior          []poolRow
-	Estimated      bool
+	Rows                               map[string][]poolRow
+	Reasons, Names                     map[string]string
+	ReasonError, PoolError, PriorError string
+	banded                             map[string]bool
+	Missing                            []string
+	Prior                              []poolRow
+	Estimated                          bool
 }
 
 func limitList(day string) (map[string][]poolRow, error) {
@@ -32,27 +33,34 @@ func limitList(day string) (map[string][]poolRow, error) {
 			return nil, e
 		}
 		rows := map[string][]poolRow{"zt": {}, "dt": {}, "zb": {}}
-		seen := map[string]bool{}
+		counts := map[string]int{}
+		for _, row := range v.Items {
+			if len(row) == 11 && row[0] == day {
+				counts[str(row[1])]++
+			}
+		}
+		skipped := 0
 		types := map[string]string{"U": "zt", "D": "dt", "Z": "zb"}
 		for _, r := range v.Items {
+			if len(r) != 11 {
+				skipped++
+				continue
+			}
 			code := str(r[1])
 			k := types[str(r[10])]
-			if r[0] != day || !validCode.MatchString(code) || k == "" || seen[code] {
-				return nil, fmt.Errorf("涨跌停池日期、类别或股票代码异常")
+			if r[0] != day || !aShare(code) || k == "" || counts[code] != 1 {
+				skipped++
+				continue
 			}
-			if r[3] == nil {
-				return nil, fmt.Errorf("池内缺涨幅 %s", code)
-			}
-			seen[code] = true
-			x := poolRow{C: code[:6], N: str(r[2]), Zdp: num(r[3]), Hs: num(r[4]), Fund: num(r[5]), Fbt: int(number(fmt.Sprint(r[6]))), Lbt: int(number(fmt.Sprint(r[7]))), Zbc: int(num(r[8]))}
+			x := poolRow{NoPct: !numberPresent(r[3]), C: code[:6], N: str(r[2]), Zdp: num(r[3]), Hs: num(r[4]), Fund: num(r[5]), Fbt: int(number(fmt.Sprint(r[6]))), Lbt: int(number(fmt.Sprint(r[7]))), Zbc: int(num(r[8]))}
 			x.HasOpens, x.HasFund, x.HasTurn = r[8] != nil, r[5] != nil, r[4] != nil
 			if k == "zt" {
 				x.Lbc = int(num(r[9]))
-				if x.Lbc < 1 {
-					return nil, fmt.Errorf("涨停缺连板数 %s", code)
-				}
 			}
 			rows[k] = append(rows[k], x)
+		}
+		if skipped > 0 {
+			return rows, fmt.Errorf("正式池跳过 %d 条异常记录", skipped)
 		}
 		return rows, nil
 	})
@@ -68,10 +76,20 @@ func pools(day string) poolSet {
 		var current, previous map[string][]poolRow
 		var raw, reasons table
 		var err error
-		parallel(func() { current, _ = limitList(day) }, func() {
+		parallel(func() {
+			var poolErr error
+			current, poolErr = limitList(day)
+			if poolErr != nil && current != nil {
+				p.PoolError = poolErr.Error()
+			}
+		}, func() {
 			i := slices.Index(days, day)
 			if i >= 0 && i+1 < len(days) {
-				previous, _ = limitList(days[i+1])
+				var priorErr error
+				previous, priorErr = limitList(days[i+1])
+				if priorErr != nil && previous != nil {
+					p.PriorError = priorErr.Error()
+				}
 			}
 		}, func() { raw, _ = dailyData(day) }, func() {
 			reasons, err = ts("limit_list_ths", params{"trade_date": day, "limit_type": "涨停池"}, "trade_date,ts_code,lu_desc", ttl(day))
@@ -96,9 +114,13 @@ func pools(day string) poolSet {
 		}
 		if prev, ok := previous["zt"]; ok && len(raw.Items) > 0 {
 			pct := map[string]float64{}
+			u := dailyUniverse(day)
 			for _, r := range raw.Items {
-				if r[1] == day && r[7] != nil && num(r[8]) > 0 {
-					pct[str(r[0])] = num(r[7])
+				code := str(r[0])
+				if numberPresent(r[7]) {
+					pct[code] = num(r[7])
+				} else if ref, _ := u.reference(code, r[6], false); ref > 0 {
+					pct[code] = round((num(r[5])/ref-1)*100, 4)
 				}
 			}
 			attachPrior(&p, prev, pct)
@@ -115,8 +137,8 @@ func attachPrior(p *poolSet, prev []poolRow, pct map[string]float64) {
 	p.Prior = prev
 	p.Rows["yzt"] = []poolRow{}
 	for _, r := range prev {
-		if change, ok := pct[full(r.C)]; ok {
-			p.Rows["yzt"] = append(p.Rows["yzt"], poolRow{C: r.C, N: r.N, Ylbc: r.Lbc, Zdp: change, Fbt: r.Fbt})
+		if change, ok := pct[full(r.C)]; ok || p.banded[full(r.C)] {
+			p.Rows["yzt"] = append(p.Rows["yzt"], poolRow{NoPct: !ok, C: r.C, N: r.N, Ylbc: r.Lbc, Zdp: change, Fbt: r.Fbt})
 		}
 	}
 }
@@ -143,13 +165,19 @@ func sentiment(day string) obj {
 }
 func poolSummary(day string, p poolSet) obj {
 	out := obj{"date": day, "source": "Tushare 涨跌停池 · 同花顺涨停原因 · 昨涨停取当日有成交样本", "missing": p.Missing, "reasonError": p.ReasonError}
+	if p.PriorError != "" {
+		out["sampleOnly"], out["priorError"] = true, p.PriorError
+	}
+	if p.PoolError != "" {
+		out["sampleOnly"], out["poolError"] = true, p.PoolError
+	}
 	var top, multi int
 	var groups = map[int][]string{}
 	for k, rs := range p.Rows {
 		list := []obj{}
 		for _, r := range rs {
 			level := max(r.Lbc, r.Ylbc)
-			if k == "zt" {
+			if k == "zt" && level > 0 {
 				top = max(top, level)
 				if level > 1 {
 					multi++
@@ -159,6 +187,9 @@ func poolSummary(day string, p poolSet) obj {
 			row := obj{"code": full(r.C), "name": r.N, "pct": round(r.Zdp, 2), "level": level}
 			if k == "yzt" {
 				row["pct"] = r.Zdp
+			}
+			if r.NoPct {
+				delete(row, "pct")
 			}
 			if !p.Estimated && k != "yzt" {
 				row["first"], row["last"], row["reason"] = clockLabel(r.Fbt), clockLabel(r.Lbt), r.Reason
@@ -190,6 +221,14 @@ func poolSummary(day string, p poolSet) obj {
 		}
 	}
 	deriveFeedback(out, p)
+	for _, key := range []string{"zt", "yzt"} {
+		rows, _ := out[key].([]obj)
+		for _, row := range rows {
+			if row["level"] == 0 {
+				delete(row, "level")
+			}
+		}
+	}
 	if p.Rows["zt"] != nil && p.Rows["zb"] != nil && !p.Estimated {
 		out["timing"] = touchTiming(out)
 	}

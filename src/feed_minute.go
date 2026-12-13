@@ -38,8 +38,7 @@ func readClosed(day, until string) (map[string]obj, obj) {
 	}
 	return out, closed.last
 }
-func refreshMinute(f *frame, prev, until string) {
-	day := f.date
+func refreshMinute(day, prev, until string) {
 	keys := sessionKeys(1, until)
 	if len(keys) == 0 {
 		return
@@ -69,7 +68,7 @@ func refreshMinute(f *frame, prev, until string) {
 		var point obj
 		var err, swErr error
 		var sw []obj
-		parallel(func() { point, err = closedBreadth(day, key, f, direct) }, func() {
+		parallel(func() { point, err = closedBreadth(day, key, direct) }, func() {
 			sw, swErr = memo("sw"+day+key, time.Minute, func() ([]obj, error) { return swNow(day) })
 		})
 		meta := obj{"time": key, "ms": time.Since(st).Milliseconds(), "source": "rt_min"}
@@ -107,103 +106,101 @@ func refreshMinute(f *frame, prev, until string) {
 		}
 	}()
 }
-func closedBreadth(day, key string, f *frame, read func(string, params, string) (table, error)) (obj, error) {
-	codes := slices.Sorted(maps.Keys(f.depth))
-	received := len(codes)
-	for c := range f.suspended {
-		if _, ok := f.depth[c]; !ok {
-			received++
-		}
+func closedBreadth(day, key string, read func(string, params, string) (table, error)) (obj, error) {
+	u, err := identities(day)
+	if err != nil {
+		return nil, err
 	}
-	if len(codes) == 0 || received != f.total {
-		return nil, fmt.Errorf("当日身份覆盖 %d/%d", len(codes), f.total)
-	}
+	codes := slices.Sorted(maps.Keys(u.listed))
+	codes = slices.DeleteFunc(codes, func(code string) bool { return u.suspended[code] })
 	const fields = "ts_code,freq,time,close"
-	// Respect documented 1000-row limit. Some responses set has_more exactly
-	// at 1000, even if all requested identities were returned.
 	chunks := slices.Collect(slices.Chunk(codes, 999))
 	parts := make([]table, len(chunks))
-	errs := make([]error, len(chunks))
-	for i := 0; i < len(chunks); i += 2 {
+	var lastErr error
+	for start := 0; start < len(chunks); start += 2 {
 		var jobs []func()
-		for n := i; n < min(i+2, len(chunks)); n++ {
+		errs := make([]error, 2)
+		for pos := start; pos < min(len(chunks), start+2); pos++ {
 			jobs = append(jobs, func() {
-				cs := chunks[n]
-				parts[n], errs[n] = read("rt_min", params{"ts_code": strings.Join(cs, ","), "freq": "1MIN"}, fields)
-				v := parts[n]
-				if errs[n] != nil {
+				data, e := read("rt_min", params{"ts_code": strings.Join(chunks[pos], ","), "freq": "1MIN"}, fields)
+				if e != nil {
+					errs[pos-start] = e
 					return
 				}
-				if v.Has_more || strings.Join(v.Fields, ",") != fields || len(v.Items) != len(cs) {
-					errs[n] = fmt.Errorf("闭合分钟批 %d 覆盖 %d/%d", n+1, len(v.Items), len(cs))
+				if data.Has_more || strings.Join(data.Fields, ",") != fields || len(data.Items) >= 1000 {
+					errs[pos-start] = fmt.Errorf("闭合分钟字段异常或截断")
 					return
 				}
-				expected := map[string]bool{}
-				for _, c := range cs {
-					expected[c] = true
-				}
-				for _, r := range v.Items {
-					if len(r) != 4 || !expected[str(r[0])] || r[1] != "1MIN" || r[2] != iso(day)+" "+key+":00" {
-						errs[n] = fmt.Errorf("第 %d 批时点或代码不一致，目标 %s", n+1, key)
-						return
-					}
-					delete(expected, str(r[0]))
-				}
+				parts[pos] = data
 			})
 		}
 		parallel(jobs...)
-		for _, e := range errs[i:min(i+2, len(chunks))] {
+		for _, e := range errs {
 			if e != nil {
-				return nil, e
+				lastErr = e
 			}
 		}
 	}
-	// Closed-minute prices only, paired with reference prices from stk_limit.
-	// Never use later rt_k volume to determine an earlier sample.
-	bands, e := priceBands(day)
-	if e != nil {
-		return nil, e
-	}
-	refs := map[string][]any{}
-	for _, r := range bands.Items {
-		if r[1] == day {
-			refs[str(r[0])] = r
-		}
-	}
-	rows := []quote{}
-	up, dn, known := 0, 0, 0
-	for _, v := range parts {
-		for _, r := range v.Items {
-			if f.suspended[str(r[0])] {
+	prices := map[string]float64{}
+	for pos, part := range parts {
+		for _, row := range part.Items {
+			if len(row) != 4 || row[1] != "1MIN" || row[2] != iso(day)+" "+key+":00" {
 				continue
 			}
-			b := refs[str(r[0])]
-			price := num(r[3])
-			if !numberPresent(r[3]) || price <= 0 || len(b) != 5 || num(b[2]) <= 0 {
-				return nil, fmt.Errorf("分钟末价或前收缺失 %s", r[0])
+			code := str(row[0])
+			if _, ok := slices.BinarySearch(chunks[pos], code); !ok {
+				continue
 			}
-
-			rows = append(rows, quote{Pct: round((price/num(b[2])-1)*100, 4)})
-			if num(b[3]) > num(b[2]) && num(b[4]) < num(b[2]) && num(b[4]) > 0 && price <= num(b[3]) && price >= num(b[4]) {
-				known++
-				if price == num(b[3]) {
-					up++
-				}
-				if price == num(b[4]) {
-					dn++
-				}
+			if _, dup := prices[code]; dup {
+				prices[code] = 0
+				continue
+			}
+			prices[code] = num(row[3])
+		}
+	}
+	bands, _ := priceBands(day)
+	rows := []quote{}
+	up, down, known := 0, 0, 0
+	for _, band := range bands.Items {
+		price := prices[str(band[0])]
+		if price <= 0 {
+			continue
+		}
+		if ref := num(band[2]); ref > 0 {
+			rows = append(rows, quote{Pct: round((price/ref-1)*100, 4)})
+		}
+		if num(band[4]) > 0 && price >= num(band[4]) && price <= num(band[3]) {
+			known++
+			if price == num(band[3]) {
+				up++
+			}
+			if price == num(band[4]) {
+				down++
 			}
 		}
 	}
-	if len(rows) == 0 {
+	received := 0
+	for _, price := range prices {
+		if price > 0 {
+			received++
+		}
+	}
+	if received == 0 {
+		if lastErr != nil {
+			return nil, lastErr
+		}
 		return nil, fmt.Errorf("无有效分钟末价")
 	}
-	m := summarize(rows)
-	x := obj{"time": key, "up": m["up"], "down": m["down"], "flat": m["flat"], "median": m["median"], "total": len(rows), "received": len(codes), "bandTotal": known, "source": "rt_min · 有末价及参考价，含 ST"}
-	if known > 0 {
-		x["atUp"], x["atDown"] = up, dn
+	result := obj{"time": key, "total": len(rows), "received": received, "expected": len(codes), "bandTotal": known, "source": "rt_min · 有末价及参考价，含 ST"}
+	result["sampleOnly"] = received < len(codes) || len(rows) < received || u.directoryIncomplete || u.suspensionUnknown
+	if len(rows) > 0 {
+		m := summarize(rows)
+		result["up"], result["down"], result["flat"], result["median"] = m["up"], m["down"], m["flat"], m["median"]
 	}
-	return x, nil
+	if known > 0 {
+		result["atUp"], result["atDown"] = up, down
+	}
+	return result, nil
 }
 func swNow(day string) ([]obj, error) {
 	const fields = "ts_code,name,trade_time,close,pre_close,amount"

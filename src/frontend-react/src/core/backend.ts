@@ -150,7 +150,7 @@ export interface Mood {
 }
 type CloseState = { state: 'observed' | 'pending' | 'complete' | 'partial' | 'unknown' | 'reported' | 'empty'; valid?: number; expected?: number; rows?: number }
 type CloseStatus = {
-  daily: CloseState & { suspended: number; noTrade: number; unconfirmed: number; conflicts: number }
+  daily: CloseState & { suspended: number; conflicts: number }
   dailyBasic: CloseState
   pools: Record<'zt' | 'dt' | 'zb' | 'yzt', CloseState>
   moneyflow: CloseState
@@ -177,7 +177,7 @@ export interface Snapshot {
     error?: string
     traded?: number
     amountCount?: number
-    coverage?: { expected: number; valid: number; comparable: number; noTrade: number; firstDayReferences: number }
+    coverage?: { expected: number; valid: number; comparable: number; firstDayReferences: number }
     total: number
     up: number
     flat: number
