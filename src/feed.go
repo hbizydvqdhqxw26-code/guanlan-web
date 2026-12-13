@@ -120,7 +120,7 @@ func (q *quoteFeed) statusLocked() obj {
 		s["publishedMs"] = f.published
 		s["available"] = true
 		s["valid"], s["directory"] = len(f.rows), f.total
-		s["stale"] = s["error"] != nil || s["preferLive"] == false || s["phase"] == "盘中" && !freshTime(f.date, f.start, now())
+		s["stale"] = s["error"] != nil || !sourceClock(f.date, iso(f.date)+" "+f.start, str(s["phase"]), now())
 		s["coverage"] = f.coverage
 		if stamp, e := time.ParseInLocation(time.DateTime, iso(f.date)+" "+f.end, sh); e == nil {
 			s["lastSourceAgeMs"] = now().Sub(stamp).Milliseconds()
@@ -506,22 +506,25 @@ func (q *quoteFeed) step() time.Duration {
 	s := session(days)
 	phase := str(s["phase"])
 	day := days[0]
-	info["phase"], info["date"], info["preferLive"] = phase, day, s["preferLive"]
+	info["phase"], info["stage"], info["date"], info["preferLive"] = phase, s["stage"], day, s["preferLive"]
 	old, _ := q.read("")
 	end := ""
 	if old != nil && old.date == day {
 		end = old.end
+		if phase == "已收盘" {
+			end = old.start
+		}
 	}
 	// Acquire the session-end observation even if the closing file is late.
-	// Once a closing print is available the clock no longer polls rt_k.
+	// A partial daily response cannot stand in for the missing end frame.
 	need := due(phase, day, end, start)
 	if need && phase == "已收盘" {
-		daily, _, _ := observedDaily(day)
-		need = len(daily.Items) == 0
+		_, cv, err := observedDaily(day)
+		need = err != nil || cv.err() != nil
 	}
 	if need {
 		f, e := loadQuotes(day, previousDay(days, day), phase, info)
-		if e == nil && phase != "盘中" && due(phase, day, f.end, start) {
+		if e == nil && phase == "已收盘" && due(phase, day, f.start, start) {
 			e = fmt.Errorf("等待时段末快照，数据仅到 %s", f.end)
 		}
 		delay := q.finish(f, e, info, time.Since(start))
@@ -531,7 +534,7 @@ func (q *quoteFeed) step() time.Duration {
 		return delay
 	}
 	q.mu.Lock()
-	if q.state["phase"] != phase || q.state["preferLive"] != s["preferLive"] || q.state["date"] != day {
+	if q.state["stage"] != s["stage"] || q.state["phase"] != phase || q.state["preferLive"] != s["preferLive"] || q.state["date"] != day {
 		q.state = info
 		q.notify()
 	}

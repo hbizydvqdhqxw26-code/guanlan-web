@@ -429,13 +429,20 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 	if !slices.Contains(dates, day) {
 		return nil, fmt.Errorf("无此交易日")
 	}
-	phase := "历史收盘"
+	phase, stage := "历史收盘", "历史收盘"
 	if day == dates[0] {
-		phase = sessionPhase(now(), day, openDay(today()))
+		s := session(dates)
+		phase, stage = str(s["phase"]), str(s["stage"])
 	}
 	until := cutoff(day, now())
 	replay := p.Has("until")
 	live := explicit || currentFeed(dates, day, p)
+	if !explicit && live && closingObservation(day, p) {
+		// Count only daily rows in the closing sample. Unmatched ticks
+		// remain available by symbol, outside the market denominator.
+		_, err := dayFor(day)
+		live = err != nil
+	}
 	indexSource := "Tushare index_daily"
 	switch {
 	case replay:
@@ -443,7 +450,7 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 			return nil, fmt.Errorf("请选择已结束的十五分钟时点")
 		}
 		until = p.Get("until")
-		phase = "分钟回放"
+		phase, stage = "分钟回放", "分钟回放"
 		prev := previousDay(dates, day)
 		if prev == "" {
 			return nil, fmt.Errorf("缺上个交易日")
@@ -458,7 +465,7 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 		if e != nil {
 			return nil, e
 		}
-		if !explicit && f.date != day {
+		if f.date != day {
 			return nil, fmt.Errorf("%s 当日快照未到，最新报价日为 %s", day, f.date)
 		}
 		day = f.date
@@ -520,7 +527,14 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 	}
 	index = aligned
 	result := obj{"date": day, "live": live, "indexSource": indexSource, "replay": replay, "phase": phase, "cutoff": until, "estimated": live || replay, "sampleOnly": f.stats["sampleOnly"] == true, "previous": prev, "market": f.stats, "emotion": f.sent, "indices": index, "universe": f.total, "requested": now().Format(time.DateTime)}
+	result["stage"] = stage
 	if !replay && phase == "已收盘" && live {
+		if f.start < "15:00:00" {
+			result["sampleOnly"] = true
+			market := maps.Clone(f.stats)
+			market["sampleOnly"], market["beforeClose"] = true, true
+			result["market"] = market
+		}
 		// The last quote and the closing pools are independent observations.
 		if pools := sentimentSummary(day); len(pools["missing"].([]string)) < 4 {
 			result["emotion"] = pools
@@ -583,7 +597,7 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 		result["start"], result["end"], result["at"], result["limitCoverage"] = f.start, f.end, f.at, f.limitCoverage
 		result["feed"] = feedStatus()
 		result["publishedMs"] = f.published
-		result["current"] = day == today() && freshTime(day, f.start, now()) && (result["feed"].(obj)["sampleAt"] == f.at && result["feed"].(obj)["sampleReceived"] == true || result["feed"].(obj)["stale"] != true && result["feed"].(obj)["at"] == f.at)
+		result["current"] = day == today() && sourceClock(day, iso(day)+" "+f.start, phase, now()) && (result["feed"].(obj)["sampleAt"] == f.at && result["feed"].(obj)["sampleReceived"] == true || result["feed"].(obj)["stale"] != true && result["feed"].(obj)["at"] == f.at)
 	}
 	return result, nil
 }
@@ -596,10 +610,49 @@ func currentFeed(dates []string, day string, p url.Values) bool {
 	if p.Get("asof") != "" || cutoff(day, now()) < "15:00" {
 		return true
 	}
-	// At close retain the timestamped quote until daily observations arrive.
+	// Closing coverage and the availability of any one stock are independent.
 	if f, e := frameAt(""); e == nil && f.date == day {
-		t, _, _ := observedDaily(day)
-		return len(t.Items) == 0
+		_, cv, err := observedDaily(day)
+		return err != nil || cv.err() != nil
 	}
 	return false
+}
+
+func symbolFeed(dates []string, day, code string, p url.Values) bool {
+	return currentFeed(dates, day, p) && (!closingObservation(day, p) || benchmarkCode(code) || dailyRecord(day, code) == nil)
+}
+
+func closingObservation(day string, p url.Values) bool {
+	return !p.Has("until") && !p.Has("asof") && day == today() && cutoff(day, now()) == "15:00"
+}
+
+// Only use these rows for individual lookups. They may have different
+// source times and must never enter the market summary or its drilldowns.
+func closingQuotes(day string) (*dayData, error) {
+	d, err := dayFor(day)
+	if !closingObservation(day, nil) || err == nil && d.Summary["sampleOnly"] != true {
+		return d, err
+	}
+	if err != nil {
+		d = &dayData{Summary: obj{"sampleOnly": true, "error": err.Error()}, ByCode: map[string]int{}}
+	}
+	out := &dayData{Rows: slices.Clip(d.Rows), ByCode: maps.Clone(d.ByCode), Summary: d.Summary}
+	partial, _ := frameAt("")
+	complete, _ := latest()
+	for _, f := range []*frame{partial, complete} {
+		if f == nil || f.date != day || f.replay {
+			continue
+		}
+		for _, q := range f.rows {
+			if _, ok := out.ByCode[q.Code]; ok || q.stamp == "" {
+				continue
+			}
+			out.ByCode[q.Code] = len(out.Rows)
+			out.Rows = append(out.Rows, q)
+		}
+	}
+	if len(out.Rows) == 0 && err != nil {
+		return nil, err
+	}
+	return out, nil
 }

@@ -20,8 +20,10 @@ export type Quote = Stock & {
 export function useDesk<T>(view: string, params: Record<string, string | undefined> = {}, active = true) {
   const { point, snapshot, blind } = useScene()
   const args = { ...point, view, ...params }
+  // Published flows are independent of a retained pre-close quote.
+  if (view === 'flow' && snapshot.data?.phase === '已收盘') args.asof = undefined
   // Frozen datasets do not change with each quote. Minute series share the cutoff.
-  const keyArgs = point.asof ? {...args,asof:undefined,live:true} : args
+  const keyArgs = args.asof ? {...args,asof:undefined,live:true} : args
   const key = active && (snapshot.data || (blind && view === 'minute')) ? 'web:desk:' + JSON.stringify(keyArgs) : null
   const version = !point.asof || view === 'flow' || (view === 'kline' && params.board) ? undefined :
     ['minute','sparks'].includes(view) || params.group==='sw' ? snapshot.data?.cutoff : point.asof

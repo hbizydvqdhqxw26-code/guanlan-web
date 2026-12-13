@@ -69,7 +69,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		}
 		return v, nil
 	}
-	historicalMinute := kind == "minute" && !benchmarkCode(code) && !currentFeed(dates, day, p)
+	historicalMinute := kind == "minute" && !benchmarkCode(code) && !symbolFeed(dates, day, code, p)
 	if kind == "chartSearch" || historicalMinute {
 		if p.Has("asof") {
 			return nil, fmt.Errorf("历史观察不能绑定实时版本")
@@ -88,12 +88,13 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			if !validCode.MatchString(code) {
 				return nil, fmt.Errorf("无效代码")
 			}
-			m, err := intraday(day, code, until, false)
+			m, err := minuteObservation(day, code, until, false, p.Has("until"))
 			if err != nil {
 				return nil, err
 			}
-			return obj{"date": day, "cutoff": until, "anchor": anchor, "requested": now().Format(time.DateTime),
-				"source": m["source"], "rows": m["rows"], "prev": lineNumber(stockReference(day, code))}, nil
+			out := maps.Clone(m)
+			out["anchor"], out["requested"], out["prev"] = anchor, now().Format(time.DateTime), lineNumber(stockReference(day, code))
+			return out, nil
 		}
 		q := strings.ToLower(strings.TrimSpace(p.Get("q")))
 		names := priorNames(anchor)
@@ -126,7 +127,13 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			return nil, fmt.Errorf("缺少上一交易日")
 		}
 		f, err = replayFrame(day, anchor, until)
-	} else if currentFeed(dates, day, p) {
+	} else if closingObservation(day, p) && (kind == "stocks" || kind == "members" || kind == "search") {
+		d, e := closingQuotes(day)
+		if e != nil {
+			return nil, e
+		}
+		f = &frame{date: day, rows: d.Rows, stats: d.Summary}
+	} else if !(kind == "flow" && closingObservation(day, p)) && currentFeed(dates, day, p) {
 		f, err = frameAt(stamp)
 		if err == nil {
 			if f.date != day {
@@ -165,6 +172,9 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			out["coverage"] = cv
 			out["sampleOnly"] = f.stats["sampleOnly"]
 		}
+		if f.stats["error"] != nil {
+			out["sampleOnly"], out["error"] = true, f.stats["error"]
+		}
 		if f.sample != nil {
 			out["at"] = f.at
 			out["asOf"] = f.end
@@ -189,6 +199,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			rows := make([]obj, 0, len(f.rows))
 			for _, q := range f.rows {
 				r := obj{"code": q.Code, "name": q.Name, "pct": q.Pct, "close": q.Close, "prev": q.Prev, "amount": q.Amount, "turn": q.Turn, "ratio": q.Ratio, "pool": q.Pool}
+				q.describeClose(day, r)
 				q.describeReference(r)
 				f.changes(q.Code, r)
 				if q.High > 0 && q.Close > 0 {
@@ -266,6 +277,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				seen[q.Code] = true
 				row := obj{"code": q.Code, "name": q.Name, "price": q.Close, "change_pct": q.Pct, "amount": q.Amount, "turnover_rate": q.Turn, "volume_ratio": q.Ratio, "total_mv": q.TotalCap, "float_mv": q.Cap, "pe": q.PE, "pb": q.PB, "limit_up": q.Pool == "zt"}
 				q.describeReference(row)
+				q.describeClose(day, row)
 				f.changes(q.Code, row)
 				if money := funds[q.Code]; money != nil {
 					row["main_net"], row["main_net_pct"] = money["net"], money["netRatio"]
@@ -287,13 +299,17 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			}
 			slices.Sort(missing)
 			status := "ok"
-			if len(missing) > 0 {
+			if len(missing) > 0 || f.stats["sampleOnly"] == true {
 				status = "partial"
 			} else if len(set) == 0 {
 				status = "empty"
 			}
 			out["missing"] = missing
-			out["distribution"] = memberDistribution(rows)
+			aligned := rows
+			if anchor == day && f.stats["sampleOnly"] == true {
+				aligned = slices.DeleteFunc(slices.Clone(rows), func(r obj) bool { return r["tradeTime"] != nil })
+			}
+			out["distribution"] = memberDistribution(aligned)
 			layer, stamp := "frozen", until+":00"
 			if f.sample != nil {
 				stamp = f.end

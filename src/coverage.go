@@ -218,12 +218,23 @@ func sourceClock(day, stamp, phase string, at time.Time) bool {
 	if e != nil || len(stamp) != 19 || stamp[:10] != iso(day) || t.After(at) {
 		return false
 	}
+	if phase != "休市" && phase != "盘前" && day != at.In(sh).Format("20060102") {
+		return false
+	}
 	h := stamp[11:]
+	// A valid last trade may stand until the next match. Check its age at
+	// the end of continuous trading, still rejecting old or future rows.
+	freshAtBoundary := func(boundary string) bool {
+		return clockSec(boundary)-clockSec(h) <= quoteAgeSeconds
+	}
 	switch phase {
 	case "盘中":
+		if tradingStage(at, true) == "收盘集合竞价" {
+			return freshAtBoundary("14:57:00")
+		}
 		return h >= "09:30:00" && (h <= "11:30:00" || h >= "13:00:00") && h <= "15:00:00" && freshTime(day, h, at)
 	case "午休":
-		return h >= "11:30:00" && h < "11:31:00"
+		return freshAtBoundary("11:30:00") && h < "11:31:00"
 	default:
 		return h >= "15:00:00"
 	}
@@ -455,6 +466,18 @@ func observedDaily(day string) (table, coverage, error) {
 		return data, v, v.err()
 	}
 	return data, v, nil
+}
+
+func dailyRecord(day, code string) []any {
+	data, _, err := observedDaily(day)
+	if err == nil {
+		for _, r := range data.Items {
+			if r[0] == code {
+				return r
+			}
+		}
+	}
+	return nil
 }
 
 func stockST(day string) (map[string]bool, error) {

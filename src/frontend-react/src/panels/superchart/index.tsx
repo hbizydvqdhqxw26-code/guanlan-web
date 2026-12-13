@@ -177,7 +177,7 @@ export default function ChartHost() {
         <span className="text-muted">↑ ↓ 切换</span>
         <span className="ml-auto num">
           {iso(point.date)} · {point.until || (blind ? '收盘' : snapshot.data?.cutoff)}　
-          {blind ? '历史盲训' : point.until ? '历史回放' : snapshot.data?.phase}
+          {blind ? '历史盲训' : point.until ? '历史回放' : snapshot.data?.stage}
         </span>
       </div>
       <div className="flex-1 min-h-0 bg-panel">

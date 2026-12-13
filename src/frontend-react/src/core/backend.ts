@@ -115,6 +115,7 @@ export interface Stock {
   amount?: number
   close?: number
   minuteClose?: number
+  nextTime?: string
   fromHigh?: number
   level?: number
   first?: string
@@ -160,6 +161,7 @@ export interface Snapshot {
   previous: string
   requested: string
   phase: string
+  stage: string
   cutoff: string
   at?: string
   end?: string
@@ -256,12 +258,14 @@ export interface Process {
   unavailable?: string
   rows: Slot[]
   differences?: Stock[]
+  closeDetails?: Stock[]
 }
 export interface Calendar {
   closeStatus?: CloseStatus
   date: string
   days: string[]
   phase: string
+  stage: string
   cutoff: string
   preferLive: boolean
   closeDate: string

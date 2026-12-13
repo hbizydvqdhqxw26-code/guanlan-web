@@ -28,6 +28,8 @@ type chartSeries struct {
 	bars         []studies.BarInput
 	rows         []studies.SourceIndicatorRow
 	source, note string
+	minuteTime   string
+	minuteClose  float64
 }
 
 func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, error) {
@@ -72,7 +74,7 @@ func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, er
 			}
 		}
 	}
-	c.live = currentFeed(dates, day, p)
+	c.live = symbolFeed(dates, day, code, p)
 	if p.Has("until") {
 		if p.Has("asof") || !slices.Contains(sessionKeys(1, c.until), p.Get("until")) {
 			return c, fmt.Errorf("无效回放时点")
@@ -85,6 +87,11 @@ func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, er
 		f, e := frameAt(p.Get("asof"))
 		if e != nil {
 			return c, e
+		}
+		if closingObservation(day, p) && !c.index && !slices.ContainsFunc(f.rows, func(q quote) bool { return q.Code == code }) {
+			if last, err := latest(); err == nil && last.date == day {
+				f = last
+			}
 		}
 		if err := c.bindFrame(f); err != nil {
 			return c, err
@@ -181,6 +188,12 @@ func (c chartWindow) daily() (chartSeries, error) {
 		}
 	}
 	rows := slices.Clone(raw.Items)
+	if !c.index && c.day == end && end == today() && !slices.ContainsFunc(rows, func(r []any) bool { return r[1] == end }) {
+		// The day cross-section can arrive before the per-code range.
+		if r := dailyRecord(end, c.code); r != nil {
+			rows = append(rows, r)
+		}
+	}
 	slices.SortFunc(rows, func(a, b []any) int { return cmp.Compare(str(a[1]), str(b[1])) })
 	last := ""
 	if len(rows) > 0 {
@@ -376,6 +389,10 @@ func (c chartWindow) minutes() (chartSeries, error) {
 		last = d
 		if !closedSlot(d, step) {
 			continue
+		}
+		// A zero-volume endpoint is a source label, not a traded candle.
+		if d[:10] == iso(c.day) && num(r[5]) > 0 {
+			out.minuteTime, out.minuteClose = d, num(r[5])
 		}
 		if (r[6] == 0.0 && num(r[7]) == 0) || min(num(r[2]), num(r[3]), num(r[4]), num(r[5])) <= 0 {
 			continue

@@ -121,7 +121,7 @@ export function Members({ sample, close, icon }: { sample: Sample; close: () => 
               {cols.level && <th>板位</th>}
               {cols.outcome && <th>去向</th>}
               {cols.amount && <th>成交额</th>}
-              {cols.close && <th>{rows?.[0]?.minuteClose != null ? '日线 / 末价' : '价格'}</th>}
+              {cols.close && <th>{rows?.[0]?.minuteClose != null ? '日线 / 15:00 末价' : '价格'}</th>}
             </tr>
           </thead>
           <tbody>
@@ -156,7 +156,7 @@ export function Members({ sample, close, icon }: { sample: Sample; close: () => 
                 {cols.outcome && <td>{r.outcome ? outcome[r.outcome] : '—'}</td>}
                 {cols.amount && <td>{fmtMoneySummary(r.amount ?? null)}</td>}
                 {cols.close && (
-                  <td>
+                  <td title={r.nextTime ? r.reason : undefined}>
                     {r.close?.toFixed(2) ?? '—'}
                     {r.minuteClose != null ? ' / ' + r.minuteClose.toFixed(2) : ''}
                   </td>

@@ -58,13 +58,9 @@ function Workspace() {
           <>
             <b className="font-medium text-fg">
               {iso(s.date)} {s.live ? s.start + '–' + s.end : s.cutoff} ·{' '}
-              {s.live && !s.current && s.phase==='盘中'
-                  ? '非当前报价'
-                  : s.replay
-                    ? '回放'
-                    : s.phase === '休市' || s.phase === '盘前'
-                      ? s.phase + ' · 上日收盘'
-                      : s.phase}
+              {s.replay ? '回放' : s.stage}
+              {(s.phase === '盘前' || s.phase === '休市') && ' · 上日收盘'}
+              {s.live && !s.current && (s.phase === '盘中' || s.phase === '午休') && ' · 非当前报价'}
             </b>
             {snapshot.error && <span className="text-warn">更新失败 · 保留上次报价 {snapshot.error}</span>}
             <span>
@@ -82,14 +78,21 @@ function Workspace() {
                 : '盘后 · 池不含 ST'}
             </span>
             {s.closeStatus && <Settlement data={s.closeStatus} />}
-            <span>
-              {s.live && p?.closedCount ? (p.closedCount+" 个闭合分钟 · "+(p.unavailable || "与历史序列合并")) : process.error ||
-                p?.unavailable ||
-                (p ? `15 分钟重算 · ${p.returnedCodes} / ${p.requestedCodes}` : '正在恢复分钟过程')}
-            </span>
+            {p?.closeDetails?.length ? (
+              <button className="text-link" title="查看收盘数据详情。分时保留原始时间，回放不回填。"
+                onClick={() => pick('收盘数据详情 · 15:01 末价及累计额与日线一致', p.closeDetails!)}>
+                15 分钟重算 · {p.returnedCodes} / {p.requestedCodes} · 数据详情
+              </button>
+            ) : (
+              <span>
+                {s.live && p?.closedCount ? (p.closedCount+" 个闭合分钟 · "+(p.unavailable || "与历史序列合并")) : process.error ||
+                  p?.unavailable ||
+                  (p ? `15 分钟重算 · ${p.returnedCodes} / ${p.requestedCodes}` : '正在恢复分钟过程')}
+              </span>
+            )}
             {!!p?.differences?.length && (
               <button
-                className="text-link"
+                className="text-warn"
                 title="按行情源原始时间戳比较，15:00 之后的记录不回填。点击查看日线与分钟末价。"
                 onClick={() => pick('15:00 末价与日线不同', p.differences!)}
               >
@@ -175,12 +178,12 @@ function App() {
         error('')
         if (
           calendar?.date === c.date &&
-          (c.phase === '已收盘' || calendar.preferLive !== c.preferLive || calendar.phase !== c.phase || JSON.stringify(calendar.closeStatus) !== JSON.stringify(c.closeStatus)) &&
+          (c.phase === '已收盘' || calendar.preferLive !== c.preferLive || calendar.stage !== c.stage || JSON.stringify(calendar.closeStatus) !== JSON.stringify(c.closeStatus)) &&
           !selected.until &&
           (!selected.date || selected.date === c.date)
         ) {
           wakeActiveFeeds((key) => key.startsWith('web:observe:') ||
-            (c.phase === '已收盘' && (key.startsWith('web:desk:') || key.startsWith('web:chart:') || key.startsWith('web:cycle:')) &&
+            (c.phase === '已收盘' && (key.startsWith('web:desk:') || key.startsWith('web:chart:') || key.startsWith('web:cycle:') || key.startsWith('web:pulse:')) &&
              !key.includes('"until":"') && !key.includes('"asof":"')))
         }
       } catch (e) {
@@ -198,7 +201,7 @@ function App() {
       document.removeEventListener('visibilitychange', update)
       window.removeEventListener('popstate', back)
     }
-  }, [selected.date, selected.until, calendar?.preferLive, calendar?.date, calendar?.phase, calendar?.closeStatus])
+  }, [selected.date, selected.until, calendar?.preferLive, calendar?.date, calendar?.stage, calendar?.closeStatus])
   useLayoutEffect(() => {
     app.set((s) => ({ ...s, theme: dark ? 'dark' : 'light' }))
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'

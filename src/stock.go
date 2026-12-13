@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	studies "guanlanweb/studies"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -87,6 +88,22 @@ func deskLines(s *studies.Series, bars []obj) error {
 	return nil
 }
 
+func addOfficialClose(out obj, day, code string) {
+	if r := dailyRecord(day, code); r != nil {
+		out["officialClose"] = r[5]
+	}
+}
+
+// Cutoff and ordinary observations may share raw minutes, never a daily close.
+func minuteObservation(day, code, until string, live, replay bool) (obj, error) {
+	out, err := intraday(day, code, until, live)
+	if err == nil && !live && !replay && until == "15:00" {
+		out = maps.Clone(out)
+		addOfficialClose(out, day, code)
+	}
+	return out, err
+}
+
 func intraday(day, code, until string, live bool) (obj, error) {
 	age := 15 * time.Minute
 	if live {
@@ -122,13 +139,17 @@ func intraday(day, code, until string, live bool) (obj, error) {
 			last = stamp
 			amount += num(bar[7])
 			volume += num(bar[6])
-			x := obj{"time": stamp[11:16], "close": bar[5], "vol": num(bar[6]) / 100}
+			x := obj{"time": stamp[11:16], "tradeTime": stamp, "close": bar[5], "vol": num(bar[6]) / 100}
 			if volume > 0 {
 				x["avg"] = round(amount/volume, 3)
 			}
 			rows = append(rows, x)
 		}
-		return obj{"date": day, "code": code, "rows": rows, "source": source, "cutoff": until}, nil
+		out := obj{"date": day, "code": code, "rows": rows, "source": source, "cutoff": until}
+		if len(rows) > 0 && num(rows[len(rows)-1]["close"]) > 0 {
+			out["minuteTime"], out["minuteClose"] = last, rows[len(rows)-1]["close"]
+		}
+		return out, nil
 	})
 }
 func book(code string) (obj, error) {

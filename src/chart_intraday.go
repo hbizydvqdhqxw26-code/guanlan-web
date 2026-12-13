@@ -215,6 +215,12 @@ func (c chartWindow) metadata(data chartSeries) obj {
 	}
 	if c.minute() {
 		out["minuteStatus"] = "closed"
+		if data.minuteTime != "" {
+			out["minuteTime"], out["minuteClose"] = data.minuteTime, data.minuteClose
+		}
+		if !c.index && !c.live && c.anchor == c.day && c.until == "15:00" {
+			addOfficialClose(out, c.day, c.code)
+		}
 		if c.tick.Close > 0 {
 			out["minuteStatus"] = "closed+quote"
 		}

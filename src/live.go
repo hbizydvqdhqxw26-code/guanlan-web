@@ -56,15 +56,34 @@ func flow(day, direction string) (obj, error) {
 			return nil, e
 		}
 		d, e := dayFor(day)
-		if e != nil {
+		if e != nil && !closingObservation(day, nil) {
 			return nil, e
 		}
-		rows := make([]obj, 0, len(d.Rows))
+		if d == nil {
+			d = &dayData{Summary: obj{"sampleOnly": true}}
+		}
+		want := len(d.Rows)
+		rows := make([]obj, 0, len(funds))
 		for _, q := range d.Rows {
 			if f, ok := funds[q.Code]; ok {
 				r := obj{"code": q.Code, "name": q.Name, "close": q.Close, "pct": q.Pct, "net": f["net"], "netRatio": f["netRatio"], "small": f["small"]}
 				q.describeReference(r)
 				rows = append(rows, r)
+			}
+		}
+		// Net flow has its own publication time. An absent daily price
+		// leaves price fields blank, not the fund row or its denominator.
+		if d.Summary["sampleOnly"] == true {
+			u, err := identities(day)
+			if err != nil {
+				return nil, err
+			}
+			want = len(u.listed) - len(u.suspended)
+			for c, f := range funds {
+				if _, ok := d.ByCode[c]; ok || !u.listed[c] || u.suspended[c] {
+					continue
+				}
+				rows = append(rows, obj{"code": c, "name": str(f["name"]), "net": f["net"], "netRatio": f["netRatio"], "small": f["small"]})
 			}
 		}
 		slices.SortFunc(rows, func(a, b obj) int {
@@ -74,7 +93,7 @@ func flow(day, direction string) (obj, error) {
 			}
 			return c
 		})
-		return obj{"date": day, "rows": rows[:min(len(rows), 100)], "source": "Tushare moneyflow_dc · 盘后主力净额排名", "status": dataset(len(rows), len(d.Rows), nil), "coverage": len(rows), "universe": len(d.Rows)}, nil
+		return obj{"date": day, "rows": rows[:min(len(rows), 100)], "source": "Tushare moneyflow_dc · 盘后主力净额排名", "status": dataset(len(rows), want, nil), "coverage": len(rows), "universe": want}, nil
 	})
 }
 

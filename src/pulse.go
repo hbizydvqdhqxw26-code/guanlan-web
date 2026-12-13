@@ -3,15 +3,20 @@ package main
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
+	"strings"
 	"time"
 )
 
 func tradingMinute(m int) bool { return m >= 570 && m <= 690 || m >= 780 && m <= 900 }
 func minuteLabel(m int) string { return fmt.Sprintf("%02d:%02d", m/60, m%60) }
+
+const quoteAgeSeconds = 75
+
 func freshTime(day, clock string, at time.Time) bool {
 	t, e := time.ParseInLocation(time.DateTime, iso(day)+" "+clock, sh)
-	return e == nil && at.Sub(t) >= -5*time.Second && at.Sub(t) <= 75*time.Second
+	return e == nil && at.Sub(t) >= -5*time.Second && at.Sub(t) <= quoteAgeSeconds*time.Second
 }
 
 // The day feed only accepts one instrument. Use it for selected indices
@@ -156,7 +161,7 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 	live := v["live"] == true
 	current := live && day == today()
 	code := indices[idx][0]
-	out := obj{"date": day, "previous": prev, "cutoff": through, "index": code, "live": live, "step": observationStep, "amountSource": "Tushare idx_mins · 沪指 + 深综指累计（不含北交所）"}
+	out := obj{"date": day, "previous": prev, "cutoff": through, "phase": v["phase"], "stage": v["stage"], "index": code, "live": live, "step": observationStep, "amountSource": "Tushare idx_mins · 沪指 + 深综指累计（不含北交所）"}
 	if current {
 		out["amountSource"] = "Tushare rt_idx_min_daily 或 idx_mins · 沪指 + 深综指累计"
 	}
@@ -227,16 +232,9 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 	}
 	// The last exchange minute and the official close can disagree. Keep both
 	// prices inspectable, never substitute a 15:01 tick for a 15:00 bar.
-	if !quick && !live && v["replay"] != true && len(a.Last) > 0 {
+	if !quick && !live && v["replay"] != true && through == "15:00" && a.Through == through && len(a.Last) > 0 {
 		if d, e := dayFor(day); e == nil {
-			diff := []obj{}
-			for _, b := range a.Last {
-				if i, ok := d.ByCode[b.Code]; ok && b.Amount > 0 && b.Close != d.Rows[i].Close {
-					q := d.Rows[i]
-					diff = append(diff, obj{"code": q.Code, "name": q.Name, "close": q.Close, "minuteClose": b.Close})
-				}
-			}
-			out["differences"] = diff
+			out["differences"], out["closeDetails"] = closeDifferences(day, a.Last, d)
 		}
 	}
 	out["bars"], out["requestedCodes"], out["returnedCodes"], out["batches"], out["missingCodes"] = a.BarCount, a.Requested, a.Returned, a.Batches, a.Missing
@@ -268,6 +266,60 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 	}
 	out["rows"] = rows
 	return out, nil
+}
+
+// Compare source labels only on an ordinary close. The later amount must
+// account for the exact gap in cumulative turnover. This does not establish
+// the exchange matching time or authorize replacing any minute.
+func closeDifferences(day string, last []minutePoint, d *dayData) ([]obj, []obj) {
+	var codes []string
+	var mismatches []minutePoint
+	for _, b := range last {
+		i, ok := d.ByCode[b.Code]
+		if !ok || b.Close <= 0 || b.Amount <= 0 && !b.MissingAmount || b.Close == d.Rows[i].Close {
+			continue
+		}
+		mismatches = append(mismatches, b)
+		if strings.HasSuffix(b.Code, ".BJ") {
+			codes = append(codes, b.Code)
+		}
+	}
+	end, next := iso(day)+" 15:00:00", iso(day)+" 15:01:00"
+	tails := map[string][][]any{}
+	for batch := range slices.Chunk(codes, 1000) {
+		p := params{"ts_code": strings.Join(batch, ","), "freq": "1min", "start_date": end, "end_date": next}
+		t, err := chartTable("stk_mins", p, "ts_code,trade_time,close,vol,amount", day)
+		if err != nil || t.Has_more {
+			continue // Leave all unresolved prices visible as warnings.
+		}
+		for _, r := range t.Items {
+			if len(r) == 5 && slices.Contains(batch, str(r[0])) {
+				tails[str(r[0])] = append(tails[str(r[0])], r)
+			}
+		}
+	}
+	warnings, details := []obj{}, []obj{}
+	for _, b := range mismatches {
+		q := d.Rows[d.ByCode[b.Code]]
+		row := obj{"code": q.Code, "name": q.Name, "close": q.Close, "minuteClose": b.Close, "minuteTime": end}
+		if pair := tails[b.Code]; len(pair) == 2 && !b.MissingAmount && b.Amount > 0 {
+			x, y := pair[0], pair[1]
+			if x[1] == next {
+				x, y = y, x
+			}
+			vol, amount := num(y[3]), num(y[4])
+			if x[1] == end && x[2] == b.Close && x[3] == 0.0 && x[4] == 0.0 &&
+				y[1] == next && y[2] == q.Close && vol > 0 && amount > 0 &&
+				math.Abs(amount-vol*q.Close) < 0.005 && math.Abs(b.Amount+amount-q.Amount) < 0.005 {
+				row["nextTime"], row["nextClose"], row["nextVolumeShares"], row["nextAmount"] = next, q.Close, vol, amount
+				row["reason"] = "15:00 一分钟零成交，15:01 末价及累计成交额与日线一致"
+				details = append(details, row)
+				continue
+			}
+		}
+		warnings = append(warnings, row)
+	}
+	return warnings, details
 }
 
 func cycle(v obj, dates []string, idx int) (obj, error) {

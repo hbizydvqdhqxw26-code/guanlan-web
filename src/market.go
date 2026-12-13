@@ -74,6 +74,14 @@ func (q quote) describeReference(r obj) {
 		r["referencePrice"] = q.Prev
 	}
 }
+func (q quote) describeClose(day string, r obj) {
+	if q.stamp != "" {
+		r["priceSource"], r["tradeTime"] = "rt_k", iso(day)+" "+q.stamp
+	} else if q.Open > 0 {
+		r["priceSource"] = "daily"
+	}
+}
+
 func (q quote) view() obj {
 	v := obj{"ret5": q.Ret5, "vol5": q.Vol5, "code": q.Code, "name": q.Name, "industry": q.Industry, "market": q.Venue, "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "pct": q.Pct, "prev": q.Prev, "amount": q.Amount, "vol": q.Vol, "level": q.Level, "pool": q.Pool, "turn": q.Turn, "cap": q.Cap, "float_mv": q.Cap, "total_mv": q.TotalCap, "ratio": q.Ratio, "pe": q.PE, "pb": q.PB, "reason": q.Reason, "yesterday": q.Yesterday}
 	q.describeReference(v)
@@ -148,6 +156,9 @@ func summarize(rows []quote) obj {
 
 // Only compare like samples. The observation itself keeps every usable field.
 func priceCoverage(m obj) bool {
+	if m["beforeClose"] == true {
+		return false
+	}
 	if m["sampleOnly"] != true {
 		return true
 	}

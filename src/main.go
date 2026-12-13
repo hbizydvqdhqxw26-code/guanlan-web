@@ -136,7 +136,7 @@ func query(route string, p url.Values) (any, error) {
 				key = "emotion"
 			}
 			r := maps.Clone(v[key].(obj))
-			for _, k := range []string{"live", "replay", "cutoff", "phase", "feed", "closeStatus", "sampleOnly", "at", "start", "end", "requested"} {
+			for _, k := range []string{"live", "replay", "cutoff", "phase", "stage", "feed", "closeStatus", "sampleOnly", "at", "start", "end", "requested"} {
 				r[k] = v[k]
 			}
 			return r, nil
@@ -207,19 +207,22 @@ func query(route string, p url.Values) (any, error) {
 		if p.Get("list") == "1" {
 			return obj{"codes": codes}, nil
 		}
-		d, e := dayFor(day)
+		d, e := closingQuotes(day)
 		if e != nil {
 			return nil, e
 		}
 		rows := []obj{}
 		for _, c := range codes {
 			if i, ok := d.ByCode[c]; ok {
-				rows = append(rows, d.Rows[i].view())
+				q := d.Rows[i]
+				r := q.view()
+				q.describeClose(day, r)
+				rows = append(rows, r)
 			} else {
 				rows = append(rows, obj{"code": c, "name": "暂无当日行情"})
 			}
 		}
-		return obj{"date": day, "codes": codes, "rows": rows}, nil
+		return obj{"date": day, "codes": codes, "rows": rows, "sampleOnly": d.Summary["sampleOnly"] == true}, nil
 	case "market", "sectors":
 		if g := p.Get("group"); route == "sectors" && g != "" && g != "theme" && g != "basic" {
 			return boardList(day, g)
@@ -270,7 +273,7 @@ func query(route string, p url.Values) (any, error) {
 			}
 			until = p.Get("until")
 		}
-		return intraday(day, code, until, currentFeed(dates, day, p))
+		return minuteObservation(day, code, until, symbolFeed(dates, day, code, p), p.Has("until"))
 	case "history":
 		return memo("history"+day+p.Encode(), 2*time.Minute, func() (obj, error) {
 			return history(dates[i:min(len(dates), i+limitDays(p.Get("days")))], code, p.Get("sector"))

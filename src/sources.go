@@ -47,11 +47,12 @@ func openDay(day string) bool {
 	return e == nil && slices.ContainsFunc(t.Items, func(r []any) bool { return r[0] == day })
 }
 
-// Only sessions that have started are selectable, including today's unfinished session.
+// Observation dates follow the existing quote feed, which starts at 09:30.
+// Before that, the exchange stage advances independently of the date list.
 func sessionDate(at time.Time) string {
 	t := at.In(sh)
 	d := t.Format("20060102")
-	if t.Format("1504") < "0930" {
+	if t.Format("15:04") < "09:30" {
 		return shift(d, -1)
 	}
 	return d
@@ -80,22 +81,46 @@ func calendar() ([]string, error) {
 	})
 }
 
-func sessionPhase(at time.Time, day string, open bool) string {
-	t := at.In(sh)
+// The exchange clock advances even when the latest selectable observation
+// is still yesterday's close. No new quote source is implied by a stage.
+func tradingStage(at time.Time, open bool) string {
 	if !open {
 		return "休市"
 	}
-	if day != t.Format("20060102") {
+	switch hm := at.In(sh).Format("15:04"); {
+	case hm < "09:15":
+		return "盘前"
+	case hm < "09:25":
+		return "开盘集合竞价"
+	case hm < "09:30":
+		return "等待连续竞价"
+	case hm < "11:30":
+		return "连续竞价"
+	case hm < "13:00":
+		return "午间休市"
+	case hm < "14:57":
+		return "连续竞价"
+	case hm < "15:00":
+		return "收盘集合竞价"
+	default:
+		return "已收盘"
+	}
+}
+
+func sessionPhase(at time.Time, day string, open bool) string {
+	stage := tradingStage(at, open)
+	if open && day != at.In(sh).Format("20060102") {
 		return "盘前"
 	}
-	switch hm := t.Format("15:04"); {
-	case hm >= "15:00":
-		return "已收盘"
-	case hm >= "11:30" && hm < "13:00":
+	switch stage {
+	case "开盘集合竞价", "等待连续竞价":
+		return "盘前"
+	case "午间休市":
 		return "午休"
-	default:
+	case "连续竞价", "收盘集合竞价":
 		return "盘中"
 	}
+	return stage
 }
 
 func cutoff(day string, at time.Time) string {
@@ -114,13 +139,14 @@ func cutoff(day string, at time.Time) string {
 func session(dates []string) obj {
 	t := now()
 	day := dates[0]
-	phase := sessionPhase(t, day, openDay(today()))
+	open := openDay(t.Format("20060102"))
+	phase := sessionPhase(t, day, open)
 	closeDay := day
-	snapshot := day == today() && phase != "已收盘"
+	snapshot := day == t.Format("20060102") && (phase == "盘中" || phase == "午休")
 	if snapshot {
 		closeDay = previousDay(dates, day)
 	}
-	return obj{"date": day, "days": dates, "phase": phase, "cutoff": cutoff(day, t), "preferLive": snapshot, "slots": sessionKeys(observationStep, "15:00"), "closeDate": closeDay, "requested": t.Format(time.DateTime)}
+	return obj{"date": day, "days": dates, "phase": phase, "stage": tradingStage(t, open), "cutoff": cutoff(day, t), "preferLive": snapshot, "slots": sessionKeys(observationStep, "15:00"), "closeDate": closeDay, "requested": t.Format(time.DateTime)}
 }
 
 type security struct{ Name, Industry, Market, Spell, Listed, Status, Exchange, Delisted string }
