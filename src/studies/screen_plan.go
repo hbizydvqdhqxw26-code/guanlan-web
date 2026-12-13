@@ -48,13 +48,19 @@ func (p *Program) DailyInputs(snapshot func(string) bool) (full, prices bool, ev
 				}
 				return
 			}
-			if sourceRequiredBars[v.name] >= cumulativeHistoryBars {
+			// A 250-bar weighted volume window is finite even though it
+			// shares the warm-up estimate used by several stateful studies.
+			switch v.name {
+			case "td_yellow", "td_yellow_out", "td_orange", "td_bottom_confirm", "td_weak_rec", "boxz_frozen_upper",
+				"pvol_vol_yin", "pvol_vol_yin_y", "pvol_liang_wang", "fish_xys0", "fish_xys1", "fish_xys2", "fish_cys13",
+				"fish_level", "fish_big_fish", "fish_gold", "consec_up":
 				full = true
 			}
 			switch v.name {
 			case "is_zt", "is_dt", "zt_count_10d", "zt_count_20d":
 				events = max(events, span+max(1, derivedRequiredBars[v.name])-1)
-			case "volume", "v", "amount", "vol_ratio_5d", "vol_ratio_20d":
+			case "volume", "v", "amount", "vol_ratio_5d", "vol_ratio_20d", "pvol_vol_ratio1", "pvol_vol_ratio10",
+				"pvol_heap_wma5", "pvol_heap_wma5_up", "pvol_heap_ma5", "pvol_is_heap", "pvol_amo_new_high", "pvol_liang_wang":
 			default:
 				prices = true
 			}

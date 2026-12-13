@@ -553,8 +553,7 @@ func evalIdent(name string, s *Series) []float64 {
 	}
 	if sourceRequiredBars[name] > 0 {
 		base, start := s.historySpan()
-		base.sourceOnce.Do(func() { base.sourceCache = computeSourceIndicators(base) })
-		return base.sourceCache[name][start : start+n]
+		return base.sourceLine(name)[start : start+n]
 	}
 	if derivedRequiredBars[name] > 0 {
 		out := nanSlice(n)
@@ -963,10 +962,7 @@ func evalCall(c callNode, s *Series) []float64 {
 			fast = int(math.Round(c.args[0].(numNode).val))
 			slow = int(math.Round(c.args[1].(numNode).val))
 		}
-		return s.onTradingBars(s.Close, func(x []float64) []float64 {
-			dif, _, _ := calcMACD(x, fast, slow, 9)
-			return dif
-		})
+		return s.macdLine(fast, slow, 9, 0)
 	case "macd_dea":
 		fast, slow, sig := 12, 26, 9
 		if len(c.args) == 3 {
@@ -974,10 +970,7 @@ func evalCall(c callNode, s *Series) []float64 {
 			slow = int(math.Round(c.args[1].(numNode).val))
 			sig = int(math.Round(c.args[2].(numNode).val))
 		}
-		return s.onTradingBars(s.Close, func(x []float64) []float64 {
-			_, dea, _ := calcMACD(x, fast, slow, sig)
-			return dea
-		})
+		return s.macdLine(fast, slow, sig, 1)
 	case "macd_hist":
 		fast, slow, sig := 12, 26, 9
 		if len(c.args) == 3 {
@@ -985,10 +978,7 @@ func evalCall(c callNode, s *Series) []float64 {
 			slow = int(math.Round(c.args[1].(numNode).val))
 			sig = int(math.Round(c.args[2].(numNode).val))
 		}
-		return s.onTradingBars(s.Close, func(x []float64) []float64 {
-			_, _, hist := calcMACD(x, fast, slow, sig)
-			return hist
-		})
+		return s.macdLine(fast, slow, sig, 2)
 	case "kdj_k", "kdj_d", "kdj_j":
 		kn, m1, m2 := 9, 3, 3
 		if len(c.args) == 3 {
@@ -1623,4 +1613,25 @@ func EvalExpr(src string, s *Series) ([]float64, error) {
 		return nil, err
 	}
 	return program.EvalValues(s), nil
+}
+
+func (s *Series) macdLine(fast, slow, signal, index int) []float64 {
+	key := [3]int{fast, slow, signal}
+	s.macdMu.Lock()
+	defer s.macdMu.Unlock()
+	if lines, ok := s.macdCache[key]; ok {
+		return lines[index]
+	}
+	if slices.Contains(s.Suspended, true) || slices.Contains(s.MarketGap, true) {
+		return s.onTradingBars(s.Close, func(x []float64) []float64 {
+			a, b, c := calcMACD(x, fast, slow, signal)
+			return [3][]float64{a, b, c}[index]
+		})
+	}
+	if s.macdCache == nil {
+		s.macdCache = map[[3]int][3][]float64{}
+	}
+	a, b, c := calcMACD(s.Close, fast, slow, signal)
+	s.macdCache[key] = [3][]float64{a, b, c}
+	return s.macdCache[key][index]
 }

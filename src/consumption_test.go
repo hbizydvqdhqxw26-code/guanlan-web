@@ -113,7 +113,7 @@ func TestListingDayWithoutPrefix(t *testing.T) {
 	mem = map[string]*entry{}
 	defer func() { mem = old }()
 	seed := func(api, end, fields string, tt table) {
-		p := params{"ts_code": code, "start_date": shift(prev, -8200), "end_date": end}
+		p := params{"ts_code": code, "start_date": firstHistoryDay(prev), "end_date": end}
 		memo("chart-table:"+api+string(toJSON(p))+fields, time.Minute, func() (table, error) { return tt, nil })
 	}
 	seed("daily", prev, dailyFields, table{})

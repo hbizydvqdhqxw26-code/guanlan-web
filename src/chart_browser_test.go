@@ -50,7 +50,7 @@ func runChartChrome(t *testing.T, mode string) {
 		k := "chart-table:stk_mins" + string(toJSON(p)) + chartMinuteFields
 		delete(mem, k)
 		memo(k, time.Minute, func() (table, error) { return rows, nil })
-		q := params{"ts_code": code, "start_date": shift(prev, -8200), "end_date": prev}
+		q := params{"ts_code": code, "start_date": firstHistoryDay(prev), "end_date": prev}
 		raw, err := ts("daily", q, dailyFields, ttl(prev))
 		if err != nil {
 			t.Fatal(err)
@@ -66,7 +66,7 @@ func runChartChrome(t *testing.T, mode string) {
 	case "reference":
 		memo("bands"+day, time.Minute, func() (table, error) { return table{}, nil })
 	case "factor", "unchanged":
-		p := params{"ts_code": code, "start_date": shift(prev, -8200), "end_date": day}
+		p := params{"ts_code": code, "start_date": firstHistoryDay(prev), "end_date": day}
 		const fields = "ts_code,trade_date,adj_factor"
 		a, err := ts("adj_factor", p, fields, ttl(day))
 		if err != nil {

@@ -13,11 +13,11 @@ import (
 )
 
 type tableFormula struct {
-	ID        string `json:"id"`
-	Expr      string `json:"expr"`
-	Kind      string `json:"kind"`
-	program   *studies.Program
-	recursive bool
+	ID                string `json:"id"`
+	Expr              string `json:"expr"`
+	Kind              string `json:"kind"`
+	program           *studies.Program
+	recursive, prices bool
 }
 type tableFilter struct {
 	All    []tableFilter `json:"all"`
@@ -169,6 +169,7 @@ func (f tableFilter) matches(r *securityRow) studies.EvalOutcome {
 type scanPlan struct {
 	bars, eventBars                       int
 	full, prices, events, metrics, streak bool
+	finiteBars, finiteEvents              int
 	scalars                               map[string]bool
 }
 
@@ -190,10 +191,14 @@ func (s *tableRequest) prepare() error {
 		}
 		full, prices, events, err := f.program.DailyInputs(snapshotField)
 		p.eventBars = max(p.eventBars, events)
+		if !full {
+			p.finiteBars = max(p.finiteBars, f.program.RequiredBars())
+			p.finiteEvents = max(p.finiteEvents, events)
+		}
 		if err != nil {
 			return err
 		}
-		f.recursive = full
+		f.recursive, f.prices = full, prices
 		p.full, p.prices = p.full || full, p.prices || prices
 		p.bars = max(p.bars, f.program.RequiredBars())
 		for _, id := range f.program.UsedIdents() {
@@ -221,8 +226,10 @@ func (s *tableRequest) prepare() error {
 			p.metrics = true
 			if strings.HasPrefix(id, "zt_count_") {
 				p.eventBars = max(p.eventBars, n)
+				p.finiteEvents = max(p.finiteEvents, n)
 			}
 			p.bars = max(p.bars, n)
+			p.finiteBars = max(p.finiteBars, n)
 			if !strings.HasPrefix(id, "vol_ratio_") && !strings.HasPrefix(id, "zt_count_") {
 				p.prices = true
 			}
@@ -250,6 +257,9 @@ func scalar(v any) float64 {
 }
 
 func (s tableRequest) evaluate(r *securityRow, series *studies.Series, complete bool) {
+	s.evaluateInputs(r, series, complete, true)
+}
+func (s tableRequest) evaluateInputs(r *securityRow, series *studies.Series, adjusted, covered bool) {
 	last := series.Len() - 1
 	if s.plan.metrics {
 		d := studies.ComputeDerivedMetricsFor(series, last, true, false)
@@ -272,19 +282,28 @@ func (s tableRequest) evaluate(r *securityRow, series *studies.Series, complete 
 	for id := range s.plan.scalars {
 		series.Scalars[id] = scalar(r.value(id))
 	}
+	windows := map[int]*studies.Series{}
 	for _, f := range s.formulas {
 		if !s.needs(f.ID) {
 			continue
 		}
-		if f.recursive && !complete {
+		if f.recursive && (!covered || f.prices && !adjusted) {
 			continue
 		}
+		input := series
+		if !f.recursive {
+			n := f.program.RequiredBars()
+			if windows[n] == nil {
+				windows[n] = series.FiniteWindow(n)
+			}
+			input = windows[n]
+		}
 		if f.Kind == "bool" {
-			if hit, known := f.program.EvalLast(series); known {
+			if hit, known := f.program.EvalLast(input); known {
 				r.extra[f.ID] = hit
 			}
-		} else if values := f.program.EvalValues(series); len(values) > last {
-			r.extra[f.ID] = lineNumber(values[last])
+		} else if values := f.program.EvalValues(input); len(values) > 0 {
+			r.extra[f.ID] = lineNumber(values[len(values)-1])
 		}
 	}
 }

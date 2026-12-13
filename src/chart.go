@@ -184,80 +184,35 @@ func (c chartWindow) daily() (chartSeries, error) {
 	}
 	out := chartSeries{source: "Tushare " + feed}
 	end := c.anchor
-	p := params{"ts_code": c.code, "start_date": shift(end, -8200), "end_date": end}
 	var dynamic studies.BarInput
 	var dynamicFeed string
-	var intradayErr error
-	var raw, adj, basic table
-	var e, ae error
+	var intradayErr, loadErr error
+	var fac map[string]float64
+	var missing int
+	book, err := openHistory()
+	if err != nil {
+		return out, err
+	}
+	indexed := !c.index && book.covered(end) && dateID(c.previous) <= book.last()
 	parallel(func() {
 		if c.day != end {
 			dynamic, dynamicFeed, intradayErr = c.developingBar()
 		}
-	}, func() { raw, e = chartTable(feed, p, dailyFields, end) }, func() {
-		if !c.index && c.adjust != "none" {
-			// adj_factor is published pre-open. Keep today's daily and daily_basic out.
-			factorQuery := params{"ts_code": c.code, "start_date": p["start_date"], "end_date": c.day}
-			adj, ae = chartTable("adj_factor", factorQuery, "ts_code,trade_date,adj_factor", c.day)
-		}
 	}, func() {
-		if !c.index {
-			basic, _ = chartTable("daily_basic", p, "ts_code,trade_date,turnover_rate", end)
+		if indexed {
+			fac, missing, loadErr = c.indexedBars(&out, book)
+		} else {
+			fac, missing, loadErr = c.legacyBars(&out, feed)
 		}
 	})
-	if e != nil && !(dynamicFeed != "" && strings.Contains(e.Error(), "暂无记录")) {
-		return out, e
-	}
-	fac, turn := map[string]float64{}, map[string]float64{}
-	if ae == nil {
-		for _, r := range adj.Items {
-			if str(r[0]) == c.code && str(r[1]) <= c.day {
-				d := str(r[1])
-				if _, duplicate := fac[d]; duplicate {
-					fac[d] = math.NaN()
-				} else {
-					fac[d] = positiveField(r[2])
-				}
-			}
-		}
-	}
-	for _, r := range basic.Items {
-		if str(r[0]) == c.code && str(r[1]) <= end {
-			turn[str(r[1])] = missingNumber(r[2])
-		}
-	}
-	rows := slices.Clone(raw.Items)
-	if !c.index && c.day == end && end == today() && !slices.ContainsFunc(rows, func(r []any) bool { return r[1] == end }) {
-		// The day cross-section can arrive before the per-code range.
-		if r := dailyRecord(end, c.code); r != nil {
-			rows = append(rows, r)
-		}
-	}
-	slices.SortFunc(rows, func(a, b []any) int { return cmp.Compare(str(a[1]), str(b[1])) })
-	if len(rows) == 0 && dynamicFeed == "" {
-		return out, fmt.Errorf("没有日线")
+	if loadErr != nil && !(dynamicFeed != "" && strings.Contains(loadErr.Error(), "暂无记录")) {
+		return out, loadErr
 	}
 	if intradayErr != nil {
 		out.note += "未合成当日柱：" + intradayErr.Error() + "。"
 	}
-	prev := ""
-	missing := 0
-	for _, r := range rows {
-		d := str(r[1])
-		if len(d) != 8 || d > end || d <= prev || str(r[0]) != c.code {
-			return out, fmt.Errorf("日线标的、日期或顺序异常")
-		}
-		prev = d
-		if r[8] == 0.0 && r[9] == 0.0 {
-			continue
-		}
-		b := rawChartBar(r, c.index)
-		if t, ok := turn[d]; ok {
-			b.Turnover = t
-		} else {
-			missing++
-		}
-		out.bars = append(out.bars, b)
+	if fac == nil {
+		fac = map[string]float64{}
 	}
 	if dynamicFeed != "" {
 		if c.index {
@@ -288,7 +243,7 @@ func (c chartWindow) daily() (chartSeries, error) {
 	if !c.index && c.period == "101" {
 		for i := range out.bars {
 			b := &out.bars[i]
-			if !b.UnverifiedPrevClose {
+			if !b.UnverifiedPrevClose || !finite(b.RawClose) {
 				continue
 			}
 			day := strings.ReplaceAll(b.Date, "-", "")
@@ -492,6 +447,13 @@ func (c chartWindow) minutes() (chartSeries, error) {
 
 func (c chartWindow) series() (chartSeries, error) {
 	key := "chart-series:" + strings.Join([]string{c.code, c.day, c.next, c.anchor, c.at, c.until, c.period, c.adjust}, "|")
+	if !c.minute() && !c.index {
+		book, err := openHistory()
+		if err != nil {
+			return chartSeries{}, err
+		}
+		key += ":" + book.key()
+	}
 	age := 10 * time.Minute
 	if c.live {
 		age = 30 * time.Second
@@ -648,4 +610,72 @@ func chartQuery(dates []string, day, code string, p url.Values) (obj, error) {
 	out := c.metadata(data)
 	out["bars"], out["rows"], out["series"], out["custom"], out["prefix"] = bars, data.rows[start:], lines, custom, start
 	return out, nil
+}
+
+func (c chartWindow) legacyBars(out *chartSeries, feed string) (map[string]float64, int, error) {
+	end := c.anchor
+	p := params{"ts_code": c.code, "start_date": firstHistoryDay(end), "end_date": end}
+	var raw, adj, basic table
+	var e, ae error
+	parallel(func() { raw, e = chartTable(feed, p, dailyFields, end) }, func() {
+		if !c.index && c.adjust != "none" {
+			// adj_factor is published pre-open. Keep today's daily and daily_basic out.
+			factorQuery := params{"ts_code": c.code, "start_date": p["start_date"], "end_date": c.day}
+			adj, ae = chartTable("adj_factor", factorQuery, "ts_code,trade_date,adj_factor", c.day)
+		}
+	}, func() {
+		if !c.index {
+			basic, _ = chartTable("daily_basic", p, "ts_code,trade_date,turnover_rate", end)
+		}
+	})
+	if e != nil {
+		return nil, 0, e
+	}
+	fac, turn := map[string]float64{}, map[string]float64{}
+	if ae == nil {
+		for _, r := range adj.Items {
+			if str(r[0]) == c.code && str(r[1]) <= c.day {
+				d := str(r[1])
+				if _, duplicate := fac[d]; duplicate {
+					fac[d] = math.NaN()
+				} else {
+					fac[d] = positiveField(r[2])
+				}
+			}
+		}
+	}
+	for _, r := range basic.Items {
+		if str(r[0]) == c.code && str(r[1]) <= end {
+			turn[str(r[1])] = missingNumber(r[2])
+		}
+	}
+	rows := slices.Clone(raw.Items)
+	if !c.index && c.day == end && end == today() && !slices.ContainsFunc(rows, func(r []any) bool { return r[1] == end }) {
+		// The day cross-section can arrive before the per-code range.
+		if r := dailyRecord(end, c.code); r != nil {
+			rows = append(rows, r)
+		}
+	}
+	slices.SortFunc(rows, func(a, b []any) int { return cmp.Compare(str(a[1]), str(b[1])) })
+	prev := ""
+	missing := 0
+	for _, r := range rows {
+		d := str(r[1])
+		if len(d) != 8 || d > end || d <= prev || str(r[0]) != c.code {
+			return nil, 0, fmt.Errorf("日线标的、日期或顺序异常")
+		}
+		prev = d
+		if r[8] == 0.0 && r[9] == 0.0 {
+			continue
+		}
+		b := rawChartBar(r, c.index)
+		if t, ok := turn[d]; ok {
+			b.Turnover = t
+		} else {
+			missing++
+		}
+		out.bars = append(out.bars, b)
+	}
+
+	return fac, missing, nil
 }

@@ -624,7 +624,10 @@ func TestIndicatorHistoryOnPublicDateWindow(t *testing.T) {
 		}
 	}
 	_ = evalIdent("td_yellow", s)
-	first := s.sourceCache["fish_xys0"]
+	if s.sourceCache["fish_xys0"] != nil || s.sourceCache["boxz_breakout"] != nil || s.sourceCache["pvol_vol_yin"] != nil {
+		t.Fatal("top/bottom computed unrelated groups")
+	}
+	first := evalIdent("fish_xys0", s)
 	throughWindow := evalIdent("fish_xys0", s.WindowEndingAt(270, 5))
 	if &throughWindow[0] != &first[266] {
 		t.Fatal("multiple indicators and date windows must share one source calculation")
@@ -820,5 +823,54 @@ func TestRawPriceBoundaryDoesNotFalseTriggerFakeYin(t *testing.T) {
 	rows := ComputeChartSourceIndicators("sh600519", bars, SourceIndicatorOptions{Period: "101", PriceBasis: "provider-qfq", VerifiedFrom: 0, VerifiedEnd: 7})
 	if rows[6].VolCode == "fake_yin" {
 		t.Fatalf("raw-price missing->present boundary without exchange PrevClose must not false-report fake_yin: row=%+v", rows[6])
+	}
+}
+
+func TestSourceDemandParity(t *testing.T) {
+	for _, halt := range []bool{false, true} {
+		s := newBarSeries("test", 295, true)
+		for i := range s.Close {
+			v := 10 + math.Sin(float64(i)/8)
+			s.setBar(i, BarInput{Open: v + .1, Close: v, High: v + .2, Low: v - .2, Volume: float64(20 + i%5), Amount: float64(300 + i%7), Turnover: 1, PrevClose: v + .02, RawClose: v, RawOpen: v + .1})
+		}
+		if halt {
+			s.Suspended = make([]bool, s.Len())
+			s.Suspended[80] = true
+		}
+		all := computeSourceIndicators(s)
+		for _, field := range []string{"boxz_breakout", "pvol_vol_ratio1"} {
+			evalIdent(field, s)
+			if s.sourceCache["td_yellow"] != nil || s.sourceCache["fish_xys0"] != nil {
+				t.Fatal("unrelated recurrence", field)
+			}
+		}
+		evalIdent("pvol_vol_yin", s)
+		for k, want := range all {
+			got := evalIdent(k, s)
+			for i, x := range want {
+				if x != got[i] && !(math.IsNaN(x) && math.IsNaN(got[i])) {
+					t.Fatalf("%s[%d] = %v, want %v", k, i, got[i], x)
+				}
+			}
+		}
+		for i := range 3 {
+			s.macdLine(12, 26, 9, i)
+		}
+		if !halt && len(s.macdCache) != 1 {
+			t.Fatal("duplicate MACD")
+		}
+	}
+}
+
+func TestScreenRecurrenceIndependentOfWarmupLength(t *testing.T) {
+	for name, recursive := range map[string]bool{"pvol_heap_wma5": false, "pvol_heap_wma5_up": false, "td_bottom_confirm": true, "boxz_breakout": false, "boxz_frozen_upper": true, "consec_up": true} {
+		p, e := Compile(name)
+		if e != nil {
+			t.Fatal(e)
+		}
+		full, _, _, e := p.DailyInputs(func(string) bool { return false })
+		if e != nil || full != recursive {
+			t.Fatal(name, full, e)
+		}
 	}
 }

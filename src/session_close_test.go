@@ -178,7 +178,7 @@ func TestCloseConsumptionBySymbol(t *testing.T) {
 			if n == 1 {
 				// The symbol-specific history has not caught up to the cross-section.
 				for api, fields := range map[string]string{"daily": dailyFields, "daily_basic": "ts_code,trade_date,turnover_rate"} {
-					p := params{"ts_code": a, "start_date": shift(day, -8200), "end_date": day}
+					p := params{"ts_code": a, "start_date": firstHistoryDay(day), "end_date": day}
 					memo("chart-table:"+api+string(toJSON(p))+fields, time.Minute, func() (table, error) { return table{}, nil })
 				}
 				c, err := chartPoint(days, day, a, url.Values{"adj": {"raw"}})

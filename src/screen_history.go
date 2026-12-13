@@ -50,7 +50,11 @@ func (p scanPlan) series(w chartWindow, h []scanBar) (*studies.Series, bool) {
 		// Never substitute raw prices for an unavailable adjustment. Keep
 		// unrelated volume, price-limit flags and the current raw trade usable.
 		for i := range c.bars[:len(h)-1] {
-			scaleBar(&c.bars[i], math.NaN())
+			ratio := math.NaN()
+			if base, v := fac[w.day], fac[h[len(h)-1-i].day]; base > 0 && v > 0 {
+				ratio = v / base
+			}
+			scaleBar(&c.bars[i], ratio)
 		}
 	}
 	s := studies.NewSeriesFromBars(w.code, c.bars)
@@ -215,7 +219,7 @@ func (p scanPlan) needsEarlier(h []scanBar) bool {
 // Reuse the chart's raw ranges for a small recursive study. No chart, minute,
 // realtime or daily_basic endpoint is called. Large sets use market dates.
 func (p scanPlan) prefix(w chartWindow, head scanBar) ([]scanBar, error) {
-	q := params{"ts_code": w.code, "start_date": shift(w.anchor, -8200), "end_date": w.anchor}
+	q := params{"ts_code": w.code, "start_date": firstHistoryDay(w.day), "end_date": w.anchor}
 	raw, e := chartTable("daily", q, dailyFields, w.anchor)
 	if e != nil {
 		return nil, e
@@ -265,7 +269,7 @@ func scanDates(dates []string, w chartWindow, older bool) ([]string, error) {
 		return nil, fmt.Errorf("交易日历缺少观察日")
 	}
 	days := dates[i:]
-	start := shift(w.anchor, -8200)
+	start := firstHistoryDay(w.day)
 	if !older || days[len(days)-1] <= start {
 		return days, nil
 	}
@@ -345,7 +349,7 @@ func (p scanPlan) load(dates []string, w chartWindow, rows []*securityRow, incom
 		}
 		return h, err
 	}
-	start := shift(w.anchor, -8200)
+	start := firstHistoryDay(w.day)
 	for i := 0; i < len(days) && days[i] >= start; {
 		wanted := map[string]bool{}
 		for _, r := range rows {
@@ -354,6 +358,19 @@ func (p scanPlan) load(dates []string, w chartWindow, rows []*securityRow, incom
 			}
 		}
 		if len(wanted) == 0 {
+			break
+		}
+		if i > 0 && len(rows) > 12 && len(wanted) <= 12 && !p.full {
+			for _, r := range rows {
+				if wanted[r.Code] {
+					tail, e := p.tail(r, days[i:], h[r.Code])
+					h[r.Code] = tail
+					if e != nil {
+						warning = e
+						incomplete[r.Code] = true
+					}
+				}
+			}
 			break
 		}
 		n := min(4, len(days)-i)
@@ -408,16 +425,40 @@ func (s tableRequest) history(dates []string, point *deskObservation, rows []*se
 		return
 	}
 	w := chartWindow{day: point.date, anchor: point.anchor, previous: previousDay(dates, point.date)}
-	// Keep only evaluated cells in the bounded shared memo. The full market
-	// history is transient and independent of pagination and comparison bounds.
-	type calculation struct {
-		cells   map[string]obj
-		missing int
+	book, loadErr := openHistory()
+	if loadErr != nil {
+		out["historyError"] = loadErr.Error()
+		return
 	}
-	evaluate := func() (calculation, error) {
+	prepared := book.covered(w.anchor) && dateID(w.previous) <= book.last() && (s.plan.full || s.plan.bars > 1)
+	computed := false
+	evaluate := func() (scanResult, error) {
+		computed = true
+		if prepared {
+			q, e := newScanInputs(book, w, s.plan)
+			result, warn := q.run(s, rows)
+			if warn != nil {
+				return result, warn
+			}
+			return result, e
+		}
 		incomplete := map[string]bool{}
-		h, err := s.plan.load(dates, w, rows, incomplete)
-		result := calculation{cells: make(map[string]obj, len(rows))}
+		fallback := s.plan
+		if fallback.full && (len(rows) > 12 || slices.ContainsFunc(rows, func(r *securityRow) bool { return strings.HasSuffix(r.Code, ".BJ") }) || fallback.eventBars > 500) {
+			// A scan is not a market bootstrap. Keep unrelated finite cells usable.
+			fallback.full = false
+			fallback.bars = max(1, fallback.finiteBars)
+			fallback.eventBars = fallback.finiteEvents
+			for _, r := range rows {
+				incomplete[r.Code] = true
+			}
+			fallback.events = fallback.eventBars > 0
+		}
+		h, err := fallback.load(dates, w, rows, incomplete)
+		if err == nil && s.plan.full && !fallback.full {
+			err = fmt.Errorf("递推历史尚未覆盖至 %s，请用 history-data prepare 或 fill 补齐", w.previous)
+		}
+		result := scanResult{cells: make(map[string]obj, len(rows))}
 		for _, r := range rows {
 			w.code, w.tick = r.Code, r.quote
 			series, ok := s.plan.series(w, h[r.Code])
@@ -426,7 +467,7 @@ func (s tableRequest) history(dates []string, point *deskObservation, rows []*se
 			}
 			copyRow := *r
 			copyRow.extra = maps.Clone(r.extra)
-			s.evaluate(&copyRow, series, ok && !incomplete[r.Code])
+			s.evaluateInputs(&copyRow, series, ok, !incomplete[r.Code])
 			for k := range r.extra {
 				delete(copyRow.extra, k)
 			}
@@ -434,7 +475,7 @@ func (s tableRequest) history(dates []string, point *deskObservation, rows []*se
 		}
 		return result, err
 	}
-	var data calculation
+	var data scanResult
 	var err error
 	if s.custom || point.stats["sampleOnly"] == true || point.anchor == point.date && w.day == today() {
 		data, err = evaluate()
@@ -456,7 +497,7 @@ func (s tableRequest) history(dates []string, point *deskObservation, rows []*se
 				fx = append(fx, f)
 			}
 		}
-		key := fmt.Sprintf("scan:%x", sha256.Sum256(toJSON([]any{w.day, w.anchor, point.until, point.at, codes, ids, fx})))
+		key := fmt.Sprintf("scan:%x", sha256.Sum256(toJSON([]any{book.key(), w.day, w.anchor, point.until, point.at, codes, ids, fx})))
 		data, err = memo(key, postTTL(w.day, 10*time.Minute), evaluate)
 	}
 	for _, r := range rows {
@@ -466,4 +507,88 @@ func (s tableRequest) history(dates []string, point *deskObservation, rows []*se
 		out["historyError"] = err.Error()
 	}
 	out["history"] = obj{"period": "101", "adjust": "qfq", "forming": point.anchor != point.date, "recursive": s.plan.full, "factorMissing": data.missing}
+	if prepared {
+		info := out["history"].(obj)
+		info["marketStart"], info["boundary"], info["bars"] = book.marketStart, "以上市日及该证券已验证覆盖起点中较晚者为准，递推使用全部已取得前缀", data.bars
+		if computed {
+			info["preparation"] = data.actions
+		} else {
+			info["resultHit"] = true
+		}
+	}
+}
+
+// Once only a handful of candidates still need bars, do not request market
+// cross-sections to get past one halt. Keep calendar slots for unexplained
+// absences, including when the range happens to return no trades.
+func (p scanPlan) tail(r *securityRow, days []string, h []scanBar) ([]scanBar, error) {
+	for len(days) > 0 && days[0] >= r.listed && p.needsEarlier(h) {
+		n := min(len(days), max(16, p.bars-len(h)))
+		for n > 0 && days[n-1] < r.listed {
+			n--
+		}
+		if n == 0 {
+			break
+		}
+		a := params{"ts_code": r.Code, "start_date": days[n-1], "end_date": days[0]}
+		m := map[string]dailyPoint{}
+		read := func(api string) error {
+			t, e := chartTable(api, a, historyFields[api], days[0])
+			if e != nil && !strings.Contains(e.Error(), "暂无记录") {
+				return e
+			}
+			for _, row := range t.Items {
+				if row[0] != r.Code {
+					continue
+				}
+				d := str(row[1])
+				v, ok := m[d]
+				if !ok {
+					v = emptyPoint(dateID(d))
+				}
+				v.merge(pointFromRow(api, row))
+				m[d] = v
+			}
+			return nil
+		}
+		if e := read("daily"); e != nil {
+			return h, e
+		}
+		if len(m) < n {
+			if e := read("suspend_d"); e != nil {
+				return h, e
+			}
+		}
+		if p.prices {
+			if e := read("adj_factor"); e != nil {
+				return h, e
+			}
+		}
+		for _, day := range days[:n] {
+			if !p.needsEarlier(h) {
+				break
+			}
+			v, ok := m[day]
+			if !ok {
+				v = emptyPoint(dateID(day))
+			}
+			if v.suspended() {
+				continue
+			}
+			x := v.V
+			b := scanBar{day, x[histOpen], x[histHigh], x[histLow], x[histClose], x[histPrev], x[histVolume], x[histAmount], x[histFactor], math.NaN(), math.NaN()}
+			if len(h) < p.eventBars {
+				t, _ := priceBands(day)
+				for _, pair := range t.Items {
+					if pair[0] == r.Code {
+						b.bindLimit(pair)
+						break
+					}
+				}
+			}
+			h = append(h, b)
+		}
+		days = days[n:]
+	}
+	return h, nil
 }

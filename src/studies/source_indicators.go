@@ -1,22 +1,55 @@
 package screener
 
-import "math"
+import (
+	"maps"
+	"math"
+	"strings"
+)
 
 // SourceIndicators returns the cached chart-aligned four-group source indicators for s.
 func (s *Series) SourceIndicators() map[string][]float64 {
 	if s == nil {
 		return nil
 	}
-	s.sourceOnce.Do(func() {
-		prefix, start := s.prefix(s.Len())
-		s.sourceCache = computeSourceIndicators(prefix)
-		if start > 0 {
-			for k, values := range s.sourceCache {
-				s.sourceCache[k] = values[start:]
+	base, start := s.prefix(s.Len())
+	out := map[string][]float64{}
+	for name := range sourceRequiredBars {
+		out[name] = base.sourceLine(name)[start:]
+	}
+	return out
+}
+
+// Compute only the requested family. Perfect volume alone needs the yellow
+// state from top/bottom. Chart and formula windows share the original prefix.
+func (s *Series) sourceLine(name string) []float64 {
+	s.sourceMu.Lock()
+	defer s.sourceMu.Unlock()
+	if v := s.sourceCache[name]; v != nil {
+		return v
+	}
+	if s.sourceCache == nil {
+		s.sourceCache = map[string][]float64{}
+	}
+	family, _, _ := strings.Cut(name, "_")
+	if name == "pvol_vol_yin" || name == "pvol_vol_yin_y" {
+		family = "yin"
+	}
+	var turnover []float64
+	if family == "fish" {
+		turnover = evalIdent("turnover", s)
+	}
+	for i := range s.Suspended {
+		if s.suspendedAt(i) {
+			for k, v := range computeSourceIndicatorsWithoutSuspensions(s, turnover, family) {
+				if s.sourceCache[k] == nil {
+					s.sourceCache[k] = v
+				}
 			}
+			return s.sourceCache[name]
 		}
-	})
-	return s.sourceCache
+	}
+	s.computeFamily(s.sourceCache, turnover, nil, family)
+	return s.sourceCache[name]
 }
 
 // The four source studies mirror panels/dayk/sourceIndicators.ts. Numeric
@@ -26,13 +59,13 @@ func computeSourceIndicators(s *Series) map[string][]float64 {
 	turnover := evalIdent("turnover", s)
 	for i := range min(s.Len(), len(s.Suspended)) {
 		if s.suspendedAt(i) {
-			return computeSourceIndicatorsWithoutSuspensions(s, turnover)
+			return computeSourceIndicatorsWithoutSuspensions(s, turnover, "")
 		}
 	}
 	return computeSourceIndicatorBars(s, turnover)
 }
 
-func computeSourceIndicatorsWithoutSuspensions(s *Series, turnover []float64) map[string][]float64 {
+func computeSourceIndicatorsWithoutSuspensions(s *Series, turnover []float64, family string) map[string][]float64 {
 	// Keep missing market days in the sequence so they still interrupt windows.
 	tradedIdx := make([]int, 0, s.Len())
 	marketGaps := make([]bool, 0, s.Len())
@@ -67,7 +100,8 @@ func computeSourceIndicatorsWithoutSuspensions(s *Series, turnover []float64) ma
 		rawClose:     selectBars(s.rawClose),
 		rawPrevClose: selectBars(s.rawPrevClose),
 	}
-	out := computeSourceIndicatorBars(compact, selectBars(turnover))
+	out := map[string][]float64{}
+	compact.computeFamily(out, selectBars(turnover), nil, family)
 	for name, values := range out {
 		aligned := nanSlice(s.Len())
 		for j, i := range tradedIdx {
@@ -97,26 +131,71 @@ type sourceChartAux struct {
 const BuiltinIndicatorSemanticsVersion = "source_v2"
 
 func computeSourceIndicatorBarsWithAux(s *Series, turnover []float64, aux *sourceChartAux) map[string][]float64 {
-	n := s.Len()
 	out := make(map[string][]float64, len(sourceRequiredBars))
-	for name := range sourceRequiredBars {
-		out[name] = nanSlice(n)
-	}
-	close, volume, amount := s.Close, alignedValues(s.Volume, n), alignedValues(s.Amount, n)
-	high, low := alignedValues(s.High, n), alignedValues(s.Low, n)
-	yellow := sourceTopBottom(out, s, volume, aux)
-	prevVolume := sourceShift(s, volume)
-	ratio5 := sourceMean(s, prevVolume, 5)
-	for i, avg := range ratio5 {
-		ratio5[i] = VolumeRatio(volume[i], avg)
-	}
-	if aux != nil {
-		aux.volRatio5 = ratio5
-	}
-	sourceBoxZ(out, s, high, low, close, ratio5)
-	sourcePerfectVolume(out, s, volume, amount, prevVolume, ratio5, yellow)
-	sourceFish(out, s, high, low, volume, amount, turnover, aux)
+	s.computeFamily(out, turnover, aux, "")
 	return out
+}
+func (s *Series) computeFamily(out map[string][]float64, turnover []float64, aux *sourceChartAux, family string) {
+	n := s.Len()
+	needs := func(group string) bool { return family == "" || family == group || family == "yin" && group == "td" }
+	for name := range sourceRequiredBars {
+		group, _, _ := strings.Cut(name, "_")
+		if family != "" && (name == "pvol_vol_yin" || name == "pvol_vol_yin_y") {
+			continue
+		}
+		if needs(group) && out[name] == nil {
+			out[name] = nanSlice(n)
+		}
+	}
+	volume := alignedValues(s.Volume, n)
+	var yellow []bool
+	if needs("td") {
+		if family != "" && s.yellow != nil {
+			yellow = s.yellow
+		} else {
+			yellow = sourceTopBottom(out, s, volume, aux)
+			if family != "" {
+				s.yellow = yellow
+			}
+		}
+	}
+	if family == "yin" {
+		prev := sourceShift(s, volume)
+		out["pvol_vol_yin"], out["pvol_vol_yin_y"] = nanSlice(n), nanSlice(n)
+		for i, v := range volume {
+			o, c, pre := sourceRawOrPrice(s.rawOpen, s.Open, i), sourceRawOrPrice(s.rawClose, s.Close, i), sourcePreClose(s, i)
+			if finite(o) && finite(c) && finite(pre) && finite(v) && finite(prev[i]) {
+				_, yin := volumeFlags(v, prev[i], o, c, pre)
+				sourceYin(out, i, yin, yellow[i])
+			}
+		}
+	}
+	if needs("boxz") || needs("pvol") {
+		prevVolume := sourceShift(s, volume)
+		ratio5 := sourceMean(s, prevVolume, 5)
+		for i, avg := range ratio5 {
+			ratio5[i] = VolumeRatio(volume[i], avg)
+		}
+		if aux != nil {
+			aux.volRatio5 = ratio5
+		}
+		if needs("boxz") {
+			sourceBoxZ(out, s, alignedValues(s.High, n), alignedValues(s.Low, n), s.Close, ratio5)
+		}
+		if needs("pvol") {
+			target := out
+			if family == "pvol" && out["pvol_vol_yin"] != nil {
+				// The yellow split is already published and must remain immutable.
+				target = maps.Clone(out)
+				delete(target, "pvol_vol_yin")
+				delete(target, "pvol_vol_yin_y")
+			}
+			sourcePerfectVolume(target, s, volume, alignedValues(s.Amount, n), prevVolume, ratio5, yellow)
+		}
+	}
+	if needs("fish") {
+		sourceFish(out, s, alignedValues(s.High, n), alignedValues(s.Low, n), volume, alignedValues(s.Amount, n), turnover, aux)
+	}
 }
 
 // Math.round in the chart resolves an exact half toward positive infinity.
@@ -350,7 +429,7 @@ func sourcePerfectVolume(out map[string][]float64, s *Series, volume, amount, pr
 		ro := sourceRawOrPrice(s.rawOpen, s.Open, i)
 		rc := sourceRawOrPrice(s.rawClose, s.Close, i)
 		pre := sourcePreClose(s, i)
-		sourceVolumeCodes(out, i, v, vp, ro, rc, pre, yellow[i])
+		sourceVolumeCodes(out, i, v, vp, ro, rc, pre, len(yellow) > i && yellow[i])
 
 		heap := math.NaN()
 		if base[i] > 0 {
@@ -387,15 +466,23 @@ func sourcePerfectVolume(out map[string][]float64, s *Series, volume, amount, pr
 	}
 }
 
+func volumeFlags(v, vp, open, close, pre float64) (fake, yin bool) {
+	valid := finite(pre) && finite(open) && finite(close)
+	fake = valid && close < open && close > pre
+	yin = valid && finite(v) && finite(vp) && close < pre && v > vp && !fake
+	return
+}
+func sourceYin(out map[string][]float64, i int, yin, yellow bool) {
+	out["pvol_vol_yin"][i] = boolNum(yin && !yellow)
+	out["pvol_vol_yin_y"][i] = boolNum(yin && yellow)
+}
 func sourceVolumeCodes(out map[string][]float64, i int, v, vp, open, close, pre float64, yellow bool) {
 	validPrice := finite(pre) && finite(open) && finite(close)
-	fake := validPrice && close < open && close > pre
-	yin := validPrice && finite(v) && finite(vp) && close < pre && v > vp && !fake
+	fake, yin := volumeFlags(v, vp, open, close, pre)
 	if validPrice {
 		out["pvol_fake_yin"][i] = boolNum(fake)
-		if finite(v) && finite(vp) {
-			out["pvol_vol_yin"][i] = boolNum(yin && !yellow)
-			out["pvol_vol_yin_y"][i] = boolNum(yin && yellow)
+		if finite(v) && finite(vp) && out["pvol_vol_yin"] != nil {
+			sourceYin(out, i, yin, yellow)
 		}
 	}
 	if !finite(v) || !finite(vp) || vp <= 0 {

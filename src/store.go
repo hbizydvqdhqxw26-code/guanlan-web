@@ -170,23 +170,7 @@ func ts(name string, p params, fields string, ttl time.Duration) (table, error) 
 		if len(v.Items) == 0 && name != "suspend_d" {
 			return v, fmt.Errorf("%s 暂无记录 %v", name, p)
 		}
-		maxRows := 6000
-		switch name {
-		case "stk_limit":
-			maxRows = 5800
-		case "suspend_d", "dc_index", "limit_list_ths":
-			maxRows = 5000
-		case "stock_st", "bse_mapping":
-			maxRows = 1000
-		case "stk_premarket", "moneyflow_dc", "dc_member", "stk_mins":
-			maxRows = 8000
-		case "bak_basic":
-			maxRows = 7000
-		case "limit_list_d":
-			maxRows = 2500
-		case "top_list", "top_inst":
-			maxRows = 10000
-		}
+		maxRows := rowLimit(name)
 		if v.Has_more || len(v.Items) >= maxRows {
 			return v, fmt.Errorf("%s 命中条数限制，停止汇总", name)
 		}
@@ -232,3 +216,24 @@ func ttl(d string) time.Duration {
 func str(v any) string               { s, _ := v.(string); return s }
 func num(v any) float64              { n, _ := v.(float64); return n }
 func round(n float64, i int) float64 { p := math.Pow10(i); return math.Round(n*p) / p }
+
+func rowLimit(name string) int {
+	maxRows := 6000
+	switch name {
+	case "stk_limit":
+		maxRows = 5800
+	case "suspend_d", "dc_index", "limit_list_ths":
+		maxRows = 5000
+	case "stock_st", "bse_mapping":
+		maxRows = 1000
+	case "stk_premarket", "moneyflow_dc", "dc_member", "stk_mins":
+		maxRows = 8000
+	case "bak_basic":
+		maxRows = 7000
+	case "limit_list_d":
+		maxRows = 2500
+	case "top_list", "top_inst":
+		maxRows = 10000
+	}
+	return maxRows
+}

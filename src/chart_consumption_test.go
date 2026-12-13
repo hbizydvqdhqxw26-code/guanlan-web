@@ -58,7 +58,7 @@ func chartSample(t *testing.T, rows, factors [][]any, factorErr error) func(stri
 	t.Cleanup(func() { mem = old })
 	const day = "20261211"
 	const code = "300750.SZ"
-	p := params{"ts_code": code, "start_date": shift(day, -8200), "end_date": day}
+	p := params{"ts_code": code, "start_date": firstHistoryDay(day), "end_date": day}
 	seed := func(api, fields string, items [][]any, err error) {
 		memo("chart-table:"+api+string(toJSON(p))+fields, time.Minute, func() (table, error) { return table{Items: items}, err })
 	}

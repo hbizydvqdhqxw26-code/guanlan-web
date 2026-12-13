@@ -48,6 +48,7 @@ var help = `观澜 Web • 本机行情研究
     表模式按上市身份取范围，金额和市值阈值为元，成交量为手，百分比为百分数。未知条件单列计数。
   stock code=300750.SZ period=D|W|M adj=raw|qfq|hfq
   minute code=300750.SZ | book code=300750.SZ (仅最新)
+  history-data status | prepare input=来源清单.json | revise input=修订清单.json | read code=... from=... date=... | update date=... | fill from=... date=... [codes=...] [fields=daily,adj_factor,suspend_d] [config=...]
   history days=10 [code=...] [sector=...] | track anchor=YYYYMMDD pool=zt
   lhb [code=...]  不带证券返回榜单，带证券返回当日席位
   screen 组合 min/max + pct,amount,turn,level,close,amplitude,cap,ratio,pe,ret5,vol5  study=1 返回五日指标
@@ -391,6 +392,12 @@ func main() {
 		return
 	}
 	route := os.Args[1]
+	if route == "history-data" {
+		if e := historyCLI(os.Args[2:]); e != nil {
+			log.Fatal(e)
+		}
+		return
+	}
 	if route == "help" || route == "--help" {
 		fmt.Print(help)
 		return
