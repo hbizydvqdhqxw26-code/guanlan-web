@@ -328,6 +328,29 @@ func fetchBatch(codes []string, read func(string, params, string) (table, error)
 	slices.SortFunc(joined.Items, func(a, b []any) int { return cmp.Compare(str(a[0]), str(b[0])) })
 	return joined, missing
 }
+
+// rt_k supplies raw prices and cumulative volume in shares at the same instant.
+// readEquity has already converted the dated floating capital to shares.
+func (f *frame) applyLiveFacts(d directory) {
+	for i := range f.rows {
+		q := &f.rows[i]
+		s := d.Names[q.Code]
+		q.Industry, q.Spell = s.Industry, s.Spell
+		floating := f.shares[q.Code].floating
+		if floating <= 0 {
+			continue
+		}
+		if q.Close > 0 {
+			mv := q.Close * floating
+			q.Cap = &mv
+		}
+		if q.Shares > 0 {
+			turn := q.Shares / floating * 100
+			q.Turn = &turn
+		}
+	}
+}
+
 func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 	d, err := catalog()
 	if err != nil {
@@ -406,9 +429,7 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 		}
 		f.depth[str(r[0])] = l1{Time: str(r[2]), RawTrades: rawTrades, Trades: book[0], Bid: book[1], BidSize: book[2], Ask: book[3], AskSize: book[4]}
 	}
-	for i := range f.rows {
-		f.rows[i].Spell = d.Names[f.rows[i].Code].Spell
-	}
+	f.applyLiveFacts(d)
 	if idxErr == nil {
 		idx, idxErr = checkIndex(idx, day, phase, st)
 	} else {

@@ -1,14 +1,24 @@
-import {useMemo, type MouseEvent, type ReactNode} from 'react'
+import {useMemo, type MouseEvent, type ReactNode, type Ref} from 'react'
 import {ArrowDown} from 'lucide-react'
 import {cn} from '../../lib/cn'
 import {dirClass, fmtMoney, fmtNum, fmtPct, fmtPrice, fmtRate, priceDigits} from '../../lib/format'
 import {planColumns, type TableColSpec} from '../../lib/tableCols'
-import {fixedStyle} from '../../lib/tableColsUi'
 import {ScrollArea} from '../../ui/ScrollArea'
-import type {RankField, RankRow} from './projection'
+import type {RankField} from './projection'
 
-export type RankingTableRow = Pick<RankRow, 'code' | 'name' | 'price' | 'changePct'>
-  & Partial<Pick<RankRow, 'speed' | 'turnover' | 'volumeRatio' | 'amount' | 'floatMv' | 'mainNet' | 'mainNetPct' | 'industry'>>
+export interface RankingTableRow {
+  code: string
+  name: string
+  price: number | null
+  changePct: number | null
+  turnover?: number | null
+  volumeRatio?: number | null
+  amount?: number | null
+  floatMv?: number | null
+  mainNet?: number | null
+  mainNetPct?: number | null
+  industry?: string | null
+}
 
 interface RowDecoration {
   beforeName?: ReactNode
@@ -25,6 +35,8 @@ interface RankingTableProps<Row extends RankingTableRow> {
   viewportWidth?: number
   onScrollportWidthChange?: (w: number) => void
   order?: {field: RankField; ascending: boolean; onChange?: (field: RankField) => void}
+  tableRef?: Ref<HTMLTableElement>
+  onStep?: (delta: -1 | 1) => void
   selectedCode?: string | null
   onSelect?: (row: Row) => void
   onRowContextMenu?: (row: Row, event: MouseEvent<HTMLTableRowElement>) => void
@@ -44,7 +56,6 @@ const COLUMNS: readonly Column[] = [
   {key: 'name', label: '名称', left: true},
   {key: 'price', label: '现价', field: 'price'},
   {key: 'change_pct', label: '涨幅', field: 'change_pct', title: '当日涨跌幅'},
-  {key: 'speed', label: '涨速', field: 'speed', title: '5 分钟涨速'},
   {key: 'turnover', label: '换手', field: 'turnover'},
   {key: 'volume_ratio', label: '量比', field: 'volume_ratio'},
   {key: 'amount', label: '成交额', field: 'amount'},
@@ -56,23 +67,20 @@ const COLUMNS: readonly Column[] = [
 
 const RANK_SPECS: readonly TableColSpec[] = [
   {key: 'name', main: true},
-  {key: 'change_pct', width: 68, keep: 1},
-  {key: 'price', width: 66, keep: 2},
-  {key: 'amount', width: 78, keep: 3},
-  {key: 'main_net', width: 80, keep: 4},
-  {key: 'turnover', width: 60, keep: 5},
-  {key: 'main_net_pct', width: 68, keep: 6},
-  {key: 'speed', width: 60, keep: 7},
-  {key: 'volume_ratio', width: 54, keep: 8},
-  {key: 'float_mv', width: 82, keep: 9},
-  {key: 'industry', width: 74, keep: 10},
+  {key: 'change_pct', width: 74, min: 66, keep: 1},
+  {key: 'price', width: 74, min: 66, keep: 2},
+  {key: 'amount', width: 86, min: 78, keep: 3},
+  {key: 'float_mv', width: 86, min: 78, keep: 4},
+  {key: 'turnover', width: 70, keep: 5},
+  {key: 'volume_ratio', width: 58, keep: 6},
+  {key: 'industry', width: 84, keep: 7},
+  {key: 'main_net', width: 86, keep: 3},
+  {key: 'main_net_pct', width: 82, keep: 4},
 ]
 
-const RANK_PLAN = planColumns(RANK_SPECS, {mainMin: 128})
-const KEEP_ORDER = RANK_SPECS.filter(spec => !spec.main).map(spec => spec.key)
-const SIGNED_SORT_FIELDS = new Set<RankField>(['change_pct', 'speed', 'main_net', 'main_net_pct'])
+const SIGNED_SORT_FIELDS = new Set<RankField>(['change_pct', 'main_net', 'main_net_pct'])
 const VALUE_KEYS = {
-  price: 'price', change_pct: 'changePct', speed: 'speed', turnover: 'turnover',
+  price: 'price', change_pct: 'changePct', turnover: 'turnover',
   volume_ratio: 'volumeRatio', amount: 'amount', float_mv: 'floatMv',
   main_net: 'mainNet', main_net_pct: 'mainNetPct',
 } as const satisfies Record<RankField, keyof RankingTableRow>
@@ -93,36 +101,45 @@ function formatCell(row: RankingTableRow, field: RankField, value: number | null
   }
 }
 
-function visibleColumns(viewportWidth: number | undefined, field: RankField | undefined) {
-  const visible = viewportWidth === undefined
-    ? new Set(['name', 'price', 'change_pct'])
-    : RANK_PLAN.visibleAt(viewportWidth)
-  if (field && !visible.has(field)) {
-    const shownOptional = KEEP_ORDER.filter(key => visible.has(key))
-    const lastOptional = shownOptional[shownOptional.length - 1]
-    if (viewportWidth !== undefined && lastOptional) visible.delete(lastOptional)
-    visible.add(field)
-  }
-  return COLUMNS.filter(column => visible.has(column.key))
+function columnPlan(supported: readonly string[] | undefined, active?: RankField) {
+  const specs = RANK_SPECS.filter(s => !supported || supported.includes(s.key))
+  return planColumns(specs.map(s => s.key === active ? {...s, always: true, keep: undefined} : s), {mainMin: 128})
 }
 
 /** 行情榜单展示。引入公共组件样式后可直接传入报价行。 */
 export function RankingTable<Row extends RankingTableRow>({
-  rows, supported,viewportWidth, onScrollportWidthChange, order, selectedCode, onSelect, onRowContextMenu, decorateRow,
+  rows, supported, viewportWidth, onScrollportWidthChange, order, selectedCode, onSelect, onRowContextMenu, decorateRow,
+  tableRef, onStep,
   emptyText = '源已响应，当前没有可排的行情记录。',
 }: RankingTableProps<Row>) {
   const activeField = order?.field
   const orderChange = order?.onChange
-  const columns = useMemo(() => visibleColumns(viewportWidth, activeField).filter(c=>!supported||supported.includes(c.key)), [viewportWidth,activeField,supported])
+  const plan = useMemo(() => columnPlan(supported, activeField), [supported, activeField])
+  const layout = viewportWidth === undefined ? null : plan.widthsAt(viewportWidth)
+  const visible = layout?.visible ?? new Set(['name', 'price', 'change_pct', activeField])
+  const columns = COLUMNS.filter(column => visible.has(column.key) && (!supported || supported.includes(column.key)))
+  const widthOf = (key: string) => layout ? layout.width.get(key) : plan.widthOf(key) ?? undefined
   const maxSortAbs = useMemo(() => {
     if (!activeField || activeField === 'price') return 0
     return rows.reduce((max, row) => Math.max(max, Math.abs(numericValue(row, activeField) ?? 0)), 0)
   }, [rows, activeField])
 
-
-
   const table = (
-    <table className="tbl" aria-label="行情榜单">
+    <table
+      ref={tableRef}
+      className="tbl"
+      style={{minWidth: plan.minWidth, overflowAnchor: 'none'}}
+      aria-label="行情榜单"
+      tabIndex={onStep ? 0 : undefined}
+      onKeyDown={onStep && (event => {
+        if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        if (event.target !== event.currentTarget && !(event.target as Element).closest('tbody button')) return
+        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+        event.preventDefault()
+        event.currentTarget.focus({preventScroll: true})
+        onStep(event.key === 'ArrowDown' ? 1 : -1)
+      })}
+    >
       <thead className="sticky top-0 z-(--z-sticky) bg-panel">
         <tr>
           {columns.map(column => {
@@ -134,7 +151,7 @@ export function RankingTable<Row extends RankingTableRow>({
                 data-align={column.left ? 'left' : undefined}
                 aria-sort={sorted ? (order.ascending ? 'ascending' : 'descending') : order && field ? 'none' : undefined}
                 title={column.title}
-                style={fixedStyle(RANK_PLAN, column.key)}
+                style={{width: widthOf(column.key)}}
                 className={cn('group/th', column.key === 'name' && 'min-w-0', column.left && 'text-left')}
               >
                 {field && orderChange ? (
@@ -169,7 +186,7 @@ export function RankingTable<Row extends RankingTableRow>({
             <td colSpan={columns.length} className="!py-10 text-center">
               <div className="flex flex-col items-center justify-center gap-2 text-[12px] text-muted">
                 <span>{emptyText}</span>
-</div>
+              </div>
             </td>
           </tr>
         ) : rows.map(row => {
@@ -181,11 +198,14 @@ export function RankingTable<Row extends RankingTableRow>({
               key={row.code}
               aria-selected={!!selectedCode && selectedCode.toLowerCase() === row.code.toLowerCase()}
               title={decoration?.title}
-              onClick={onSelect && (() => onSelect(row))}
+              onClick={onSelect && (event => {
+                if (onStep) event.currentTarget.closest('table')?.focus({preventScroll: true})
+                onSelect(row)
+              })}
               onContextMenu={onRowContextMenu && (event => onRowContextMenu(row, event))}
             >
               {columns.map(column => {
-                const style = fixedStyle(RANK_PLAN, column.key)
+                const style = {width: widthOf(column.key)}
                 if (column.key === 'name') {
                   return (
                     <td
@@ -206,7 +226,7 @@ export function RankingTable<Row extends RankingTableRow>({
                               {label}
                             </button>
                           ) : <span className="truncate font-medium" title={label}>{label}</span>}
-                          <span className="num flex-none text-[10.5px] text-faint @max-[108px]/ranking-name:hidden">
+                          <span className="num flex-none text-[10.5px] text-faint @max-[100px]/ranking-name:hidden">
                             {row.code.replace(/^(sh|sz|bj)/i, '')}
                           </span>
                           <div className="flex flex-none items-center gap-1 empty:hidden @max-[158px]/ranking-name:hidden">

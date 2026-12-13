@@ -202,7 +202,10 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		case "stocks":
 			rows := make([]obj, 0, len(f.rows))
 			for _, q := range f.rows {
-				r := obj{"code": q.Code, "name": q.Name, "pct": q.Pct, "close": q.Close, "prev": q.Prev, "amount": q.Amount, "turn": q.Turn, "ratio": q.Ratio, "pool": q.Pool}
+				r := obj{"code": q.Code, "name": q.Name, "pct": q.Pct, "close": q.Close, "prev": q.Prev, "amount": q.Amount, "turn": q.Turn, "ratio": q.Ratio, "float_mv": q.Cap, "pool": q.Pool}
+				if q.Industry != "" && q.Industry != "未分类" {
+					r["industry"] = q.Industry
+				}
 				q.describeClose(day, r)
 				q.describeReference(r)
 				f.changes(q.Code, r)

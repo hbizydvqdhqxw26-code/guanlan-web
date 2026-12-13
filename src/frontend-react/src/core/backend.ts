@@ -117,7 +117,7 @@ export interface Stock {
   first?: string
   last?: string
   fund?: number
-  turn?: number
+  turn?: number | null
   opens?: number
   reason?: string
   loss?: boolean
