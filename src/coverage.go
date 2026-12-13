@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -12,9 +13,11 @@ import (
 // The exchange listing interval, not the presence of a price, defines identity.
 // Keep suspended names in the universe. Their price rows are optional.
 type universe struct {
-	day                      string
-	listed, suspended, first map[string]bool
-	refs                     map[string]float64
+	day                                    string
+	listed, suspended, first               map[string]bool
+	refs                                   map[string]float64
+	skipped                                int
+	directoryIncomplete, suspensionUnknown bool
 }
 
 func postTTL(day string, normal time.Duration) time.Duration {
@@ -25,151 +28,150 @@ func postTTL(day string, normal time.Duration) time.Duration {
 }
 func identities(day string) (*universe, error) {
 	return memo("identities:"+day, 5*time.Minute, func() (*universe, error) {
-		cat, e := catalog()
-		if e != nil {
-			return nil, e
+		cat, err := catalog()
+		if err != nil {
+			return nil, err
 		}
-		u := &universe{day: day, listed: map[string]bool{}, suspended: map[string]bool{}, first: map[string]bool{}, refs: map[string]float64{}}
-		outsideInterval := map[string]bool{}
-		for c, s := range cat.Names {
-			if len(s.Listed) != 8 || !aShare(c) {
-				return nil, fmt.Errorf("上市身份异常 %s", c)
+		u := &universe{day: day, listed: map[string]bool{}, first: map[string]bool{}, skipped: cat.Skipped}
+		include := func(code, listed, delisted string) {
+			if !aShare(code) || !validInterval(listed, delisted) {
+				u.skipped++
+				return
 			}
-			if s.Listed > day || s.Delisted != "" && day >= s.Delisted {
-				outsideInterval[c] = true
-				continue
+			if listed <= day && (delisted == "" || day < delisted) {
+				u.listed[code] = true
+				if listed == day {
+					u.first[code] = true
+				}
 			}
-			u.listed[c] = true
-			if s.Listed == day {
-				u.first[c] = true
-			}
+		}
+		for code, entry := range cat.Names {
+			include(code, entry.Listed, entry.Delisted)
 		}
 		if day < today() {
-			retired, e := memo("delisted:"+today(), 12*time.Hour, func() (table, error) {
+			retired, err := memo("delisted:"+today(), 12*time.Hour, func() (table, error) {
 				return ts("stock_basic", params{"list_status": "D"}, "ts_code,list_date,delist_date", 12*time.Hour)
 			})
-			if e != nil {
-				return nil, e
-			}
-			for _, r := range retired.Items {
-				c := str(r[0])
-				if !aShare(c) {
-					continue
-				}
-				if len(str(r[1])) != 8 || len(str(r[2])) != 8 {
-					return nil, fmt.Errorf("退市区间异常 %s", c)
-				}
-				if str(r[1]) > day || day >= str(r[2]) {
-					outsideInterval[c] = true
-				} else {
-					u.listed[c] = true
-					if r[1] == day {
-						u.first[c] = true
+			if err != nil {
+				u.directoryIncomplete = true
+			} else {
+				for _, row := range retired.Items {
+					if len(row) != 3 {
+						u.skipped++
+						continue
 					}
+					code := str(row[0])
+					if !aShare(code) {
+						continue
+					}
+					if str(row[2]) == "" {
+						u.skipped++
+						continue
+					}
+					include(code, str(row[1]), str(row[2]))
 				}
 			}
 		}
 		if len(u.listed) == 0 {
-			return nil, fmt.Errorf("无可核对的上市身份")
+			return u, fmt.Errorf("无可核对的上市身份")
 		}
-		// A price-band file also contains B shares. Never union it into the directory.
-		// Band and reference data enrich prices; the listing interval defines membership.
-		bands, bandErr := priceBands(day)
-		if bandErr != nil {
-			bands = table{}
+		u.directoryIncomplete = u.directoryIncomplete || u.skipped > 0
+		susp, err := ts("suspend_d", params{"trade_date": day}, "ts_code,trade_date,suspend_timing,suspend_type", min(ttl(day), 5*time.Minute))
+		if err != nil {
+			u.suspensionUnknown = true
+			return u, nil
 		}
-		known := map[string]bool{}
-		for _, r := range bands.Items {
-			c := str(r[0])
-			if r[1] != day || known[c] {
-				return nil, fmt.Errorf("限价日期或身份重复 %s", c)
-			}
-			known[c] = true
-			if numberPresent(r[2]) && num(r[2]) > 0 {
-				u.refs[c] = num(r[2])
-			}
-		}
-		var unmapped bool
-		for c := range u.listed {
-			if strings.HasSuffix(c, ".BJ") && !known[c] {
-				unmapped = true
-				break
-			}
-		}
-		if unmapped && bandErr == nil {
-			aliases, e := ts("bse_mapping", params{}, "o_code,n_code", 24*time.Hour)
-			if e != nil || len(aliases.Items) >= 1000 {
-				aliases = table{}
-			}
-			for _, r := range aliases.Items {
-				old, newCode := str(r[0]), str(r[1])
-				if u.listed[newCode] && !known[newCode] && known[old] && !u.listed[old] {
-					delete(u.listed, newCode)
-					u.listed[old] = true
-					if u.first[newCode] {
-						delete(u.first, newCode)
-						u.first[old] = true
-					}
-				}
-			}
-		}
-		for c := range known {
-			if aShare(c) && !strings.HasPrefix(c, "900") && !outsideInterval[c] && !u.listed[c] {
-				return nil, fmt.Errorf("限价表存在目录外证券 %s，身份待核", c)
-			}
-		}
-		// No records is a legitimate answer here, unlike a missing daily snapshot.
-		susp, e := ts("suspend_d", params{"trade_date": day}, "ts_code,trade_date,suspend_timing,suspend_type", min(ttl(day), 5*time.Minute))
-		if e != nil {
-			return nil, e
-		}
+		u.suspended = map[string]bool{}
 		resumed := map[string]bool{}
-		for _, r := range susp.Items {
-			c := str(r[0])
-			if r[1] != day || !validCode.MatchString(c) || (r[3] != "R" && r[3] != "S") {
-				return nil, fmt.Errorf("停复牌记录不符 %s", c)
-			}
-			if !u.listed[c] {
+		for _, row := range susp.Items {
+			if len(row) != 4 || row[1] != day || !validCode.MatchString(str(row[0])) || (row[3] != "R" && row[3] != "S") {
+				u.suspensionUnknown = true
 				continue
 			}
-			if _, ok := r[2].(string); r[2] != nil && !ok {
-				return nil, fmt.Errorf("停牌时段无法解析 %s", c)
+			code := str(row[0])
+			if !u.listed[code] {
+				continue
 			}
-			if r[3] == "R" {
-				resumed[c] = true
-			} else if r[2] == nil || r[2] == "" {
-				u.suspended[c] = true
+			if _, ok := row[2].(string); row[2] != nil && !ok {
+				u.suspensionUnknown = true
+				continue
+			}
+			if row[3] == "R" {
+				resumed[code] = true
+			} else if row[2] == nil || row[2] == "" {
+				u.suspended[code] = true
 			}
 		}
-		for c := range resumed {
-			delete(u.suspended, c)
+		for code := range resumed {
+			delete(u.suspended, code)
 		}
 		return u, nil
 	})
 }
 
+func (u universe) withBands(bands table) *universe {
+	u.refs = make(map[string]float64, len(bands.Items))
+	bjCodes := map[string]bool{}
+	needMapping := false
+	for _, row := range bands.Items {
+		code := str(row[0])
+		if numberPresent(row[2]) && num(row[2]) > 0 {
+			u.refs[code] = num(row[2])
+		}
+		if strings.HasSuffix(code, ".BJ") {
+			bjCodes[code] = true
+			if !u.listed[code] && !strings.HasPrefix(code, "92") {
+				needMapping = true
+			}
+		}
+	}
+	if !needMapping {
+		return &u
+	}
+	aliases, err := ts("bse_mapping", params{}, "o_code,n_code", 24*time.Hour)
+	if err != nil {
+		return &u
+	}
+	u.listed, u.first, u.suspended = maps.Clone(u.listed), maps.Clone(u.first), maps.Clone(u.suspended)
+	for _, row := range aliases.Items {
+		old, current := str(row[0]), str(row[1])
+		if bjCodes[old] && !u.listed[old] && u.listed[current] && !bjCodes[current] {
+			for _, set := range []map[string]bool{u.listed, u.first, u.suspended} {
+				if set[current] {
+					delete(set, current)
+					set[old] = true
+				}
+			}
+		}
+	}
+	return &u
+}
+
 type coverage struct {
-	FirstDay      int      `json:"firstDayReferences"`
-	Returned      int      `json:"returned"`
-	Quoted        int      `json:"quoted"`
-	Traded        int      `json:"traded"`
-	Comparable    int      `json:"comparable"`
-	Unconfirmed   int      `json:"unconfirmed"`
-	Conflicts     int      `json:"conflicts"`
-	WaitingVenues []string `json:"waitingVenues,omitempty"`
-	State         string   `json:"state"`
-	Listed        int      `json:"listed"`
-	Expected      int      `json:"expected"`
-	Valid         int      `json:"valid"`
-	Suspended     int      `json:"suspended"`
-	NoTrade       int      `json:"noTrade"`
-	Missing       int      `json:"missing"`
-	Invalid       int      `json:"invalid"`
-	BadTime       int      `json:"badTime"`
-	Unknown       int      `json:"unexpected"`
-	Duplicate     int      `json:"duplicate"`
-	Truncated     bool     `json:"truncated,omitempty"`
-	Example       string   `json:"example,omitempty"`
+	SkippedIdentities   int      `json:"skippedIdentities,omitempty"`
+	DirectoryIncomplete bool     `json:"directoryIncomplete,omitempty"`
+	SuspensionUnknown   bool     `json:"suspensionUnknown,omitempty"`
+	FirstDay            int      `json:"firstDayReferences"`
+	Returned            int      `json:"returned"`
+	Quoted              int      `json:"quoted"`
+	Traded              int      `json:"traded"`
+	Comparable          int      `json:"comparable"`
+	Unconfirmed         int      `json:"unconfirmed"`
+	Conflicts           int      `json:"conflicts"`
+	WaitingVenues       []string `json:"waitingVenues,omitempty"`
+	State               string   `json:"state"`
+	Listed              int      `json:"listed"`
+	Expected            int      `json:"expected"`
+	Valid               int      `json:"valid"`
+	Suspended           int      `json:"suspended"`
+	NoTrade             int      `json:"noTrade"`
+	Missing             int      `json:"missing"`
+	Invalid             int      `json:"invalid"`
+	BadTime             int      `json:"badTime"`
+	Unknown             int      `json:"unexpected"`
+	Duplicate           int      `json:"duplicate"`
+	Truncated           bool     `json:"truncated,omitempty"`
+	Example             string   `json:"example,omitempty"`
 }
 
 func (v coverage) err() error {
@@ -180,6 +182,12 @@ func (v coverage) err() error {
 		return fmt.Errorf("等待成交样本，已成交 %d/%d，待确认市场 %v", v.Valid, v.Expected, v.WaitingVenues)
 	}
 	var details []string
+	if v.DirectoryIncomplete {
+		details = append(details, "上市目录未核全")
+	}
+	if v.SuspensionUnknown {
+		details = append(details, "停复牌未核全")
+	}
 	for _, issue := range []struct {
 		label string
 		count int
@@ -253,6 +261,7 @@ func (u *universe) checkAgainst(t table, phase string, at time.Time, prior *fram
 // another symbol or an optional measurement prevents full coverage.
 func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, usable *table) coverage {
 	v := coverage{Listed: len(u.listed), Suspended: len(u.suspended), Expected: len(u.listed) - len(u.suspended), State: "partial"}
+	v.SkippedIdentities, v.DirectoryIncomplete, v.SuspensionUnknown = u.skipped, u.directoryIncomplete, u.suspensionUnknown
 	seen := make(map[string]bool, len(t.Items))
 	duplicates := map[string]bool{}
 	issue := func(c string) {
@@ -273,7 +282,7 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			continue
 		}
 		c := str(r[0])
-		if !u.listed[c] || !aShare(c) {
+		if !aShare(c) || u.listed != nil && !u.listed[c] {
 			v.Unknown++
 			issue(c)
 			continue
@@ -396,7 +405,7 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 	}
 	slices.Sort(v.WaitingVenues)
 	v.Truncated = t.Has_more
-	if v.Missing+v.Invalid+v.Unknown+v.Duplicate+v.BadTime+v.Conflicts+v.Unconfirmed > 0 || v.Truncated {
+	if v.Missing+v.Invalid+v.Unknown+v.Duplicate+v.BadTime+v.Conflicts+v.Unconfirmed > 0 || v.Truncated || v.DirectoryIncomplete || v.SuspensionUnknown {
 		return v
 	}
 	if v.Valid == 0 || len(v.WaitingVenues) > 0 {
@@ -450,11 +459,21 @@ func idlePrice(o, h, l, c any, basis float64) bool {
 	}
 	return true
 }
-func observedDaily(day string) (table, coverage, error) {
-	u, e := identities(day)
-	if e != nil {
-		return table{}, coverage{State: "unknown"}, e
+func dailyUniverse(day string) *universe {
+	u, _ := identities(day)
+	if u == nil {
+		u = &universe{day: day, directoryIncomplete: true, suspensionUnknown: true}
 	}
+	bands, _ := priceBands(day)
+	return u.withBands(bands)
+}
+
+func observedDaily(day string) (table, coverage, error) {
+	return dailyUniverse(day).observeDaily()
+}
+
+func (u *universe) observeDaily() (table, coverage, error) {
+	day := u.day
 	t, e := memo("raw"+day, postTTL(day, 2*time.Minute), func() (table, error) { return ts("daily", params{"trade_date": day}, dailyFields, ttl(day)) })
 	if e != nil {
 		return table{}, coverage{State: "unknown", Listed: len(u.listed), Expected: len(u.listed) - len(u.suspended), Suspended: len(u.suspended)}, e
@@ -469,7 +488,11 @@ func observedDaily(day string) (table, coverage, error) {
 }
 
 func dailyRecord(day, code string) []any {
-	data, _, err := observedDaily(day)
+	return dailyUniverse(day).dailyRecord(code)
+}
+
+func (u *universe) dailyRecord(code string) []any {
+	data, _, err := u.observeDaily()
 	if err == nil {
 		for _, r := range data.Items {
 			if r[0] == code {
@@ -486,13 +509,13 @@ func stockST(day string) (map[string]bool, error) {
 		if e != nil {
 			return nil, e
 		}
+		rows := uniqueDayRows(t, day, 2)
 		st := map[string]bool{}
-		for _, r := range t.Items {
-			c := str(r[0])
-			if r[1] != day || !aShare(c) || st[c] {
-				return nil, fmt.Errorf("ST名单日期或身份异常 %s", c)
-			}
-			st[c] = true
+		for _, row := range rows.Items {
+			st[str(row[0])] = true
+		}
+		if len(st) != len(t.Items) || len(st) == 0 {
+			return st, fmt.Errorf("ST 名单未核全，有效 %d/%d", len(st), len(t.Items))
 		}
 		return st, nil
 	})

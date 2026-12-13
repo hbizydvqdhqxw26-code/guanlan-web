@@ -202,6 +202,9 @@ func ts(name string, p params, fields string, ttl time.Duration) (table, error) 
 				return v, fmt.Errorf("%s 字段顺序变化 %s", name, actual)
 			}
 		}
+		if name == "stock_basic" && p["list_status"] == "D" || p["trade_date"] != "" && (name == "daily" || name == "stock_st" || name == "stk_limit" || name == "suspend_d") {
+			return v, nil
+		}
 		for _, r := range v.Items {
 			if len(r) != len(v.Fields) {
 				return v, fmt.Errorf("%s 返回残行", name)

@@ -153,6 +153,17 @@ type security struct{ Name, Industry, Market, Spell, Listed, Status, Exchange, D
 
 const listingFields = "ts_code,name,industry,market,cnspell,list_date,list_status,exchange,delist_date"
 
+func validInterval(listed, delisted string) bool {
+	if _, err := time.Parse("20060102", listed); err != nil {
+		return false
+	}
+	if delisted == "" {
+		return true
+	}
+	_, err := time.Parse("20060102", delisted)
+	return err == nil && listed < delisted
+}
+
 func listing(r []any) (string, security, error) {
 	if len(r) != 9 {
 		return "", security{}, fmt.Errorf("证券目录残行")
@@ -162,21 +173,23 @@ func listing(r []any) (string, security, error) {
 	if !aShare(c) || s.Status != "L" || s.Exchange == "" || s.Exchange != map[string]string{"SH": "SSE", "SZ": "SZSE", "BJ": "BSE"}[c[7:]] {
 		return "", security{}, fmt.Errorf("上市状态或交易所不符 %s", c)
 	}
-	if _, e := time.Parse("20060102", s.Listed); e != nil {
-		return "", security{}, fmt.Errorf("上市日缺失 %s", c)
+	if !validInterval(s.Listed, s.Delisted) || r[8] != nil && s.Delisted == "" && r[8] != "" {
+		return "", security{}, fmt.Errorf("上市区间异常 %s", c)
 	}
 	return c, s, nil
 }
 
 type directory struct {
-	Names map[string]security
-	AsOf  string
+	Names   map[string]security
+	AsOf    string
+	Skipped int
 }
 
 func catalog() (directory, error) {
 	return memo("names"+today(), time.Hour, func() (directory, error) {
 		return cached("security-v3-"+today(), 24*time.Hour, func() (directory, error) {
-			m := map[string]security{}
+			d := directory{Names: map[string]security{}, AsOf: today()}
+			pages := map[string]int{}
 			for off := 0; ; off += 5000 {
 				v, e := direct("stock_basic", params{"list_status": "L", "limit": "5000", "offset": strconv.Itoa(off)}, listingFields)
 				if e != nil {
@@ -186,14 +199,26 @@ func catalog() (directory, error) {
 					return directory{}, fmt.Errorf("证券目录字段不符")
 				}
 				for _, r := range v.Items {
+					if len(r) == 9 && (r[6] == "UN" || validCode.MatchString(str(r[0])) && !aShare(str(r[0]))) {
+						continue
+					}
 					c, s, err := listing(r)
 					if err != nil {
-						return directory{}, err
+						d.Skipped++
+						continue
 					}
-					if _, ok := m[c]; ok {
-						return directory{}, fmt.Errorf("证券目录分页重复 %s", c)
+					if page, seen := pages[c]; seen {
+						if page != off {
+							return directory{}, fmt.Errorf("证券目录分页重复 %s", c)
+						}
+						d.Skipped++
+						if previous := d.Names[c]; previous.Listed != s.Listed || previous.Delisted != s.Delisted {
+							delete(d.Names, c)
+						}
+						continue
 					}
-					m[c] = s
+					pages[c] = off
+					d.Names[c] = s
 				}
 				if len(v.Items) < 5000 && !v.Has_more {
 					break
@@ -202,10 +227,10 @@ func catalog() (directory, error) {
 					return directory{}, fmt.Errorf("证券目录分页异常")
 				}
 			}
-			if len(m) == 0 {
+			if len(d.Names) == 0 {
 				return directory{}, fmt.Errorf("证券目录不全")
 			}
-			return directory{m, today()}, nil
+			return d, nil
 		})
 	})
 }

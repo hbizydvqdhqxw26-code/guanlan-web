@@ -228,6 +228,49 @@ func tags(reason string) []string {
 	}
 	return out
 }
+func dailyQuote(r []any, u *universe, s security, fallbackName string) quote {
+	c := str(r[0])
+	if s.Market == "" {
+		switch {
+		case strings.HasSuffix(c, ".BJ"):
+			s.Market = "北交所"
+		case strings.HasPrefix(c, "30"):
+			s.Market = "创业板"
+		case strings.HasPrefix(c, "68"):
+			s.Market = "科创板"
+		default:
+			s.Market = "主板"
+		}
+	}
+	if s.Name == "" {
+		s.Name = fallbackName
+	}
+	if s.Industry == "" {
+		s.Industry = "未分类"
+	}
+	q := quote{Code: c, Name: s.Name, Industry: s.Industry, Venue: s.Market, Spell: s.Spell, Open: num(r[2]), High: num(r[3]), Low: num(r[4]), Close: num(r[5]), Vol: num(r[8]), Amount: num(r[9]) * 1000}
+	q.basis(u, r[6], false)
+	if !q.NoPct && numberPresent(r[7]) && math.Abs(num(r[7])-q.Pct) < 0.0001 {
+		q.Pct = num(r[7])
+	}
+	q.VWAP, _ = CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
+
+	return q
+}
+
+func (q *quote) applyBasic(r []any) {
+	q.Turn = opt(r[2], 1)
+	q.Ratio = opt(r[3], 1)
+	q.PE = opt(r[4], 1)
+	q.PB = opt(r[5], 1)
+	if num(r[6]) > 0 {
+		q.TotalCap = opt(r[6], 1e4)
+	}
+	if num(r[7]) > 0 {
+		q.Cap = opt(r[7], 1e4)
+	}
+}
+
 func dayFor(day string) (*dayData, error) {
 	return memo("day"+day, postTTL(day, 25*time.Minute), func() (*dayData, error) {
 		var daily, basic table
@@ -235,21 +278,16 @@ func dayFor(day string) (*dayData, error) {
 		var u *universe
 		var names directory
 		var p poolSet
-		var err, metaErr, basicErr error
+		var err, basicErr error
 		parallel(func() {
-			daily, cv, err = observedDaily(day)
-			if err == nil {
-				u, err = identities(day)
-			}
+			u = dailyUniverse(day)
+			daily, cv, err = u.observeDaily()
 		},
-			func() { names, metaErr = catalog() }, func() { p = pools(day) }, func() {
+			func() { names, _ = catalog() }, func() { p = pools(day) }, func() {
 				basic, basicErr = basicData(day)
 			})
 		if err != nil {
 			return nil, err
-		}
-		if metaErr != nil {
-			return nil, metaErr
 		}
 		if basicErr != nil {
 			basic = table{}
@@ -259,50 +297,13 @@ func dayFor(day string) (*dayData, error) {
 
 		for _, r := range daily.Items {
 			c := str(r[0])
-			if _, ok := d.ByCode[c]; ok || len(c) != 9 || str(r[1]) != day {
-				return nil, fmt.Errorf("日线日期或代码异常 %s", c)
-			}
-			s := names.Names[c]
-			if s.Market == "" {
-				switch {
-				case strings.HasSuffix(c, ".BJ"):
-					s.Market = "北交所"
-				case strings.HasPrefix(c, "30"):
-					s.Market = "创业板"
-				case strings.HasPrefix(c, "68"):
-					s.Market = "科创板"
-				default:
-					s.Market = "主板"
-				}
-			}
-			if s.Name == "" {
-				s.Name = p.Names[c]
-			}
-			if s.Industry == "" {
-				s.Industry = "未分类"
-			}
-			q := quote{Code: c, Name: s.Name, Industry: s.Industry, Venue: s.Market, Spell: s.Spell, Open: num(r[2]), High: num(r[3]), Low: num(r[4]), Close: num(r[5]), Vol: num(r[8]), Amount: num(r[9]) * 1000}
-			q.basis(u, r[6], false)
-			if !q.NoPct && numberPresent(r[7]) && math.Abs(num(r[7])-q.Pct) < 0.0001 {
-				q.Pct = num(r[7])
-			}
-			q.VWAP, _ = CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
+			q := dailyQuote(r, u, names.Names[c], p.Names[c])
 			d.ByCode[c] = len(d.Rows)
 			d.Rows = append(d.Rows, q)
 		}
 		for _, r := range basic.Items {
 			if i, ok := d.ByCode[str(r[0])]; ok && str(r[1]) == day {
-				q := &d.Rows[i]
-				q.Turn = opt(r[2], 1)
-				q.Ratio = opt(r[3], 1)
-				q.PE = opt(r[4], 1)
-				q.PB = opt(r[5], 1)
-				if num(r[6]) > 0 {
-					q.TotalCap = opt(r[6], 1e4)
-				}
-				if num(r[7]) > 0 {
-					q.Cap = opt(r[7], 1e4)
-				}
+				d.Rows[i].applyBasic(r)
 			}
 		}
 		for k, list := range p.Rows {

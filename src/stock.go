@@ -64,13 +64,47 @@ func stock(dates []string, day, code string, p url.Values) (obj, error) {
 	out := c.metadata(data)
 	out["bars"], out["period"], out["adj"], out["asof"], out["note"] = bars, period, adj, bars[len(bars)-1]["date"], data.note
 	if p.Get("view") == "" && !c.index && c.anchor == c.day {
-		if info, e := dayFor(c.day); e == nil {
-			if i, ok := info.ByCode[code]; ok {
-				out["quote"] = info.Rows[i].view()
-			}
+		if q := stockQuote(c.day, code); q != nil {
+			out["quote"] = q
 		}
 	}
 	return out, nil
+}
+
+// Reuse pool enrichment if the day is already published. Never start or
+// wait for pool, sector or breadth calculations to read a single quote.
+func stockQuote(day, code string) obj {
+	mu.Lock()
+	var ready *dayData
+	if e := mem["day"+day]; e != nil && e.err == nil && time.Now().Before(e.until) {
+		ready, _ = e.data.(*dayData)
+	}
+	mu.Unlock()
+	if ready != nil {
+		if i, ok := ready.ByCode[code]; ok {
+			return ready.Rows[i].view()
+		}
+	}
+	u := dailyUniverse(day)
+	r := u.dailyRecord(code)
+	if r == nil {
+		return nil
+	}
+	names, _ := catalog()
+	q := dailyQuote(r, u, names.Names[code], "")
+	if basic, e := basicData(day); e == nil {
+		for _, row := range basic.Items {
+			if row[0] == code && row[1] == day {
+				q.applyBasic(row)
+				break
+			}
+		}
+	}
+	v := q.view()
+	for _, field := range []string{"pool", "level", "yesterday", "reason"} {
+		delete(v, field)
+	}
+	return v
 }
 
 func deskLines(s *studies.Series, bars []obj) error {

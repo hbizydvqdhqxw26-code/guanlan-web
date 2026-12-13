@@ -142,6 +142,7 @@ type frame struct {
 	coverage             coverage
 	shares               map[string]equity
 	st, suspended        map[string]bool
+	stPartial            bool
 	digest               [32]byte
 	published            int64
 	depth                map[string]l1
@@ -235,7 +236,7 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 			continue
 		}
 		b, ok := limits[q.Code]
-		if ok && (f.replay || f.st != nil && !f.st[q.Code]) && b[0] > q.Prev && b[1] < q.Prev && q.High >= q.Close && q.High <= b[0] && q.Close >= b[1] {
+		if ok && (f.replay || !f.st[q.Code]) && b[0] > q.Prev && b[1] < q.Prev && q.High >= q.Close && q.High <= b[0] && q.Close >= b[1] {
 			f.limitCoverage++
 			f.banded[q.Code] = true
 			pct[q.Code] = q.Pct
@@ -297,6 +298,12 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 			f.sent["coverage"] = f.coverage
 		}
 	}
+	if !f.replay && (f.st == nil || f.stPartial) {
+		f.sent["sampleOnly"] = true
+		f.sent["source"] = "价格 × 当日限价 · ST 排除不完整"
+		f.stats["stIncomplete"] = true
+		f.sent["stIncomplete"] = true
+	}
 	f.stats["missingPools"] = p.Missing
 }
 
@@ -354,11 +361,9 @@ func replayFrame(day, prev, until string) (*frame, error) {
 			return nil, e
 		}
 		prior, _ := limitList(prev)
-		refs := map[string]float64{}
+		u = u.withBands(t)
+		refs := u.refs
 		names := priorNames(prev)
-		for _, r := range t.Items {
-			refs[str(r[0])] = num(r[2])
-		}
 		f := &frame{date: day, total: a.Requested, replay: true, start: "09:30:00", end: until + ":00", at: iso(day) + " " + until + ":00"}
 		for _, x := range a.Last {
 			if x.Amount <= 0 && !x.MissingAmount || x.Close <= 0 {

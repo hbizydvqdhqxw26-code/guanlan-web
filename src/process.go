@@ -10,11 +10,13 @@ import (
 	"time"
 )
 
-// Use the session's morning price-band file as the candidate universe. Never
-// select the universe by a closing price, a closing pool or a current listing.
 func priceBands(day string) (table, error) {
 	return memo("bands"+day, 20*time.Minute, func() (table, error) {
-		return ts("stk_limit", params{"trade_date": day}, "ts_code,trade_date,pre_close,up_limit,down_limit", ttl(day))
+		bands, err := ts("stk_limit", params{"trade_date": day}, "ts_code,trade_date,pre_close,up_limit,down_limit", ttl(day))
+		if err != nil {
+			return table{}, err
+		}
+		return uniqueDayRows(bands, day, 5), nil
 	})
 }
 
@@ -47,7 +49,7 @@ func aShare(code string) bool {
 	case "SZ":
 		return code[0] == '0' || code[0] == '3'
 	case "BJ":
-		return strings.ContainsRune("489", rune(code[0]))
+		return strings.HasPrefix(code, "92") || code[0] == '4' || code[0] == '8'
 	}
 	return false
 }
@@ -143,6 +145,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	if err != nil {
 		return processResult{}, err
 	}
+	u = u.withBands(bands)
 	state := map[string]*minuteState{}
 	var codes []string
 	for _, r := range bands.Items {
@@ -190,6 +193,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	size := batchSize(len(slots))
 	batches := slices.Collect(slices.Chunk(codes, size))
 	result := processResult{Rows: slices.Clone(base.Rows), BarCount: base.BarCount, Date: day, Through: through, Step: step, Requested: len(codes), Batches: len(batches)}
+	result.Partial = u.directoryIncomplete || u.suspensionUnknown
 	tables := make([]table, len(batches))
 	errs := make([]error, len(batches))
 	load := func(i int) {

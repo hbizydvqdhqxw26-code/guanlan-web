@@ -358,6 +358,7 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 	st := now()
 	priorFrame, _ := latest()
 	usable := table{Fields: t.Fields}
+	u = u.withBands(bounds)
 	cv := u.inspect(t, phase, st, priorFrame, &usable)
 	if err != nil && cv.err() == nil {
 		cv.State = "partial"
@@ -380,6 +381,7 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 	f.shares = capital.rows
 	f.limits = map[string][2]float64{}
 	f.st = stList
+	f.stPartial = stErr != nil
 	if stErr != nil {
 		meta["stError"] = stErr.Error()
 	}
@@ -452,7 +454,7 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 	f.enrich(prior["zt"], bounds)
 	// A corrected trading reference can change dependent statistics even
 	// when the raw tick has not changed.
-	f.digest = sha256.Sum256(toJSON([]any{t.Items, idx.Items, bounds.Items, f.limitCoverage, len(prior["zt"]), capital.digest, stList != nil}))
+	f.digest = sha256.Sum256(toJSON([]any{t.Items, idx.Items, bounds.Items, f.limitCoverage, len(prior["zt"]), capital.digest, stList, f.stPartial, cv}))
 	builds.Add(1)
 	meta["computeMs"] = time.Since(st).Milliseconds()
 	if tm, err := time.ParseInLocation(time.DateTime, iso(day)+" "+f.end, sh); err == nil {
