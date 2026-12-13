@@ -15,6 +15,9 @@ import (
 type universe struct {
 	day                                    string
 	listed, suspended, first               map[string]bool
+	listDates                              map[string]string
+	names                                  map[string]security
+	oldSuspended                           map[string]bool
 	refs                                   map[string]float64
 	bands                                  table
 	skipped                                int
@@ -43,6 +46,10 @@ func identities(day string) (*universe, error) {
 			return nil, err
 		}
 		u := &universe{day: day, listed: map[string]bool{}, first: map[string]bool{}, skipped: cat.Skipped}
+		u.listDates = make(map[string]string, len(cat.Names))
+		if day == today() {
+			u.names = cat.Names
+		}
 		include := func(code, listed, delisted string) {
 			if !aShare(code) || !validInterval(listed, delisted) {
 				u.skipped++
@@ -50,6 +57,7 @@ func identities(day string) (*universe, error) {
 			}
 			if listed <= day && (delisted == "" || day < delisted) {
 				u.listed[code] = true
+				u.listDates[code] = listed
 				if listingDay(day, listed) {
 					u.first[code] = true
 				}
@@ -99,7 +107,8 @@ func identities(day string) (*universe, error) {
 				continue
 			}
 			code := str(row[0])
-			if !u.listed[code] {
+			legacy := !u.listed[code] && strings.HasSuffix(code, ".BJ") && !strings.HasPrefix(code, "92")
+			if !u.listed[code] && !legacy {
 				continue
 			}
 			if _, ok := row[2].(string); row[2] != nil && !ok {
@@ -109,11 +118,19 @@ func identities(day string) (*universe, error) {
 			if row[3] == "R" {
 				resumed[code] = true
 			} else if row[2] == nil || row[2] == "" {
-				u.suspended[code] = true
+				if legacy {
+					if u.oldSuspended == nil {
+						u.oldSuspended = map[string]bool{}
+					}
+					u.oldSuspended[code] = true
+				} else {
+					u.suspended[code] = true
+				}
 			}
 		}
 		for code := range resumed {
 			delete(u.suspended, code)
+			delete(u.oldSuspended, code)
 		}
 		return u, nil
 	})
@@ -142,9 +159,17 @@ func (u universe) withBands(bands table) *universe {
 		return &u
 	}
 	u.listed, u.first, u.suspended = maps.Clone(u.listed), maps.Clone(u.first), maps.Clone(u.suspended)
+	u.listDates = maps.Clone(u.listDates)
 	for _, row := range aliases.Items {
 		old, current := str(row[0]), str(row[1])
 		if bjCodes[old] && !u.listed[old] && u.listed[current] && !bjCodes[current] {
+			if u.listDates != nil {
+				u.listDates[old] = u.listDates[current]
+				delete(u.listDates, current)
+			}
+			if u.oldSuspended[old] {
+				u.suspended[old] = true
+			}
 			for _, set := range []map[string]bool{u.listed, u.first, u.suspended} {
 				if set[current] {
 					delete(set, current)
@@ -179,6 +204,8 @@ type coverage struct {
 	Example             string `json:"example,omitempty"`
 	amount              float64
 	amountCount         int
+	// A valid, dated trading reference can survive rejection of the trade.
+	untradedRefs map[string]float64
 }
 
 func (v coverage) err() error {
@@ -320,6 +347,13 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			issue(c)
 			continue
 		}
+		valid := validPrice(o, h, l, close) && r[8] != 0.0
+		if (u.suspended[c] || !valid) && numberPresent(ref) && num(ref) > 0 {
+			if v.untradedRefs == nil {
+				v.untradedRefs = map[string]float64{}
+			}
+			v.untradedRefs[c] = num(ref)
+		}
 		if u.suspended[c] {
 			if num(r[8]) > 0 || num(r[9]) > 0 {
 				v.Conflicts++
@@ -335,7 +369,7 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			}
 			v.amountCount++
 		}
-		if !validPrice(o, h, l, close) || r[8] == 0.0 {
+		if !valid {
 			v.Invalid++
 			if prior != nil && prior.executed(c) {
 				v.Conflicts++

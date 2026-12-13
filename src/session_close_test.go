@@ -148,6 +148,14 @@ func TestCloseConsumptionBySymbol(t *testing.T) {
 				rows[str(r["code"])] = r
 			}
 			t.Log("daily", n, "sampleOnly", v["sampleOnly"], "stocks", rows)
+			tab := queryTable(t, "fields=code,price&sort=code&order=asc")
+			prices := tab["rows"].([]obj)
+			if len(prices) != 2 || prices[0]["price"] != rows[a]["close"] || prices[1]["price"] != rows[b]["close"] {
+				t.Fatal("table differs from stocks", n, tab)
+			}
+			if partial && (tab["mixed"] != (n == 1) || tab["sampleOnly"] != true || prices[1]["priceSource"] != "rt_k" || prices[1]["tradeTime"] != "2000-01-01 14:56:59") || n == 1 && prices[0]["priceSource"] != "daily" || !partial && tab["supplemented"] == true {
+				t.Fatal("table closing provenance", n, tab)
+			}
 			watched, err := query("watch", nil)
 			if err != nil || watched.(obj)["rows"].([]obj)[0]["close"] != rows[b]["close"] {
 				t.Error("watch lost quote", n, watched, err)

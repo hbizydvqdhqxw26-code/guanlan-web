@@ -150,6 +150,7 @@ func deriveFeedback(s obj, p poolSet) {
 }
 
 type frame struct {
+	identity             *universe
 	limits               map[string][2]float64
 	coverage             coverage
 	shares               map[string]equity
@@ -206,7 +207,7 @@ func previousDay(dates []string, day string) string {
 
 // Identity, timestamps and OHLC were checked against this same table.
 func parseFrame(u *universe, t table, at string) (*frame, error) {
-	f := &frame{date: u.day, start: "23:59:59", total: len(u.listed), at: at}
+	f := &frame{identity: u, date: u.day, start: "23:59:59", total: len(u.listed), at: at}
 	for _, r := range t.Items {
 		if num(r[7]) <= 0 || r[8] == 0.0 {
 			continue
@@ -226,16 +227,21 @@ func parseFrame(u *universe, t table, at string) (*frame, error) {
 	return f, nil
 }
 
-// Daily exchange price bands, not a rounded percent threshold. Today's
-// intraday streak can only use the previous published closing pool.
-func (f *frame) enrich(prior []poolRow, bounds table) {
-	f.banded = map[string]bool{}
-	f.limits = map[string][2]float64{}
+// Daily exchange price bands, not a rounded percent threshold.
+func dailyLimits(day string, bounds table) map[string][2]float64 {
+	limits := make(map[string][2]float64, len(bounds.Items))
 	for _, r := range bounds.Items {
-		if up, down := limitPrices(r); r[1] == f.date && up > 0 {
-			f.limits[str(r[0])] = [2]float64{up, down}
+		if up, down := limitPrices(r); r[1] == day && up > 0 {
+			limits[str(r[0])] = [2]float64{up, down}
 		}
 	}
+	return limits
+}
+
+// Today's intraday streak can only use the previous published closing pool.
+func (f *frame) enrich(prior []poolRow, bounds table) {
+	f.banded = map[string]bool{}
+	f.limits = dailyLimits(f.date, bounds)
 	p := poolSet{Rows: map[string][]poolRow{}, Estimated: true, decided: f.banded}
 	prev := map[string]int{}
 	for _, r := range prior {
@@ -409,7 +415,7 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		prior, priorErr := limitList(prev)
 		u = u.withBands(t)
 		names := priorNames(prev)
-		f := &frame{date: day, total: a.Requested, replay: true, start: "09:30:00", end: until + ":00", at: iso(day) + " " + until + ":00"}
+		f := &frame{identity: u, date: day, total: a.Requested, replay: true, start: "09:30:00", end: until + ":00", at: iso(day) + " " + until + ":00"}
 		for _, x := range a.Last {
 			if x.Amount <= 0 && !x.MissingAmount || x.Close <= 0 {
 				continue
@@ -685,7 +691,7 @@ func closingQuotes(day string) (*dayData, error) {
 	if err != nil {
 		d = &dayData{Summary: obj{"sampleOnly": true, "error": err.Error()}, ByCode: map[string]int{}}
 	}
-	out := &dayData{Rows: slices.Clip(d.Rows), ByCode: maps.Clone(d.ByCode), Summary: d.Summary, Pools: d.Pools}
+	out := &dayData{identity: d.identity, Rows: slices.Clip(d.Rows), ByCode: maps.Clone(d.ByCode), Summary: d.Summary, Pools: d.Pools}
 	partial, _ := frameAt("")
 	complete, _ := latest()
 	for _, f := range []*frame{partial, complete} {

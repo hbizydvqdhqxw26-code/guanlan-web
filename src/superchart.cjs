@@ -482,7 +482,7 @@ const { chromium } = require(process.env.PW || 'playwright'),
         assert.match(await pos(), /57$/)
         await shot('distribution')
         const selected = await sym()
-        await p.locator('header select').last().selectOption('11:00')
+        await require('./replay_controls.cjs').setObservation(p, '11:00')
         await pause(680)
         await canvas()
         log.afterCutoff = { position: await pos(), code: await sym(), last: log.chart.at(-1)?.to }

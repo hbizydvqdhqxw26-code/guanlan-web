@@ -112,61 +112,12 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		}
 		return obj{"date": day, "cutoff": until, "anchor": anchor, "rows": matches}, nil
 	}
-	stamp := p.Get("asof")
-	if stamp != "" && day != today() {
-		return nil, fmt.Errorf("历史观察不接受实时版本")
-	}
-	var f *frame
-	var formal poolSet
-	var err error
-	if p.Has("until") {
-		if stamp != "" || !validEnd(p.Get("until"), until) {
-			return nil, fmt.Errorf("截止时点无效")
-		}
-		until = p.Get("until")
-		anchor = previousDay(dates, day)
-		if anchor == "" {
-			return nil, fmt.Errorf("缺少上一交易日")
-		}
-		f, err = replayFrame(day, anchor, until)
-	} else if closingObservation(day, p) && (kind == "stocks" || kind == "members" || kind == "search") {
-		d, e := closingQuotes(day)
-		if e != nil {
-			return nil, e
-		}
-		f = &frame{date: day, rows: d.Rows, stats: d.Summary}
-		formal = d.Pools
-	} else if !(kind == "flow" && closingObservation(day, p)) && currentFeed(dates, day, p) {
-		f, err = frameAt(stamp)
-		if err == nil {
-			if f.date != day {
-				return nil, fmt.Errorf("报价日不符")
-			}
-			until = min(until, f.end[:5])
-			if until > "11:30" && until < "13:01" {
-				until = "11:30"
-			}
-			anchor = previousDay(dates, day)
-		}
-	} else if kind == "boards" || kind == "flow" || kind == "kline" {
-		f = &frame{date: day}
-	} else {
-		var d *dayData
-		d, err = dayFor(day)
-		if err == nil {
-			f = &frame{date: day, rows: d.Rows, stats: d.Summary}
-			formal = d.Pools
-		}
-	}
+	point, err := selectDeskObservation(dates, day, p)
 	if err != nil {
 		return nil, err
 	}
-	if stamp != "" && f.at != stamp {
-		return nil, fmt.Errorf("观察日与快照版本不匹配")
-	}
-	if anchor == "" {
-		return nil, fmt.Errorf("缺少已完成交易日")
-	}
+	f, formal := point.frame, point.formal
+	anchor, until = point.anchor, point.until
 	board := strings.ToUpper(p.Get("board"))
 	// Include the actual market instant, never the time a component mounted.
 	key := fmt.Sprint("desk|", day, "|", anchor, "|", until, "|", f.at, "|", p.Encode())
@@ -210,10 +161,10 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				q.describeReference(r)
 				f.changes(q.Code, r)
 				if q.High > 0 && q.Close > 0 {
-					r["fromHigh"] = round((q.Close/q.High-1)*100, 2)
+					r["fromHigh"] = q.fromHighPct()
 				}
 				if q.Prev > 0 && q.High > 0 {
-					r["peak"] = round(studies.Pct(q.High, q.Prev), 2)
+					r["peak"] = q.peakPct()
 				}
 				if q.Spell != "" {
 					r["spell"] = q.Spell
@@ -294,7 +245,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 					row["main_net"], row["main_net_pct"] = money["net"], money["netRatio"]
 				}
 				if q.Prev > 0 {
-					row["change"] = round(q.Close-q.Prev, 4)
+					row["change"] = q.changeAmount()
 				}
 				if q.Vol > 0 {
 					row["volume"] = q.Vol
@@ -368,6 +319,72 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		out["feed"] = feedStatus()
 	}
 	return out, e
+}
+
+type deskObservation struct {
+	*frame
+	formal        poolSet
+	anchor, until string
+}
+
+// Resolve before caching or filtering. Even a repeated request for a pinned
+// version must still find that exact frame in the publication window.
+func selectDeskObservation(dates []string, day string, p url.Values) (*deskObservation, error) {
+	kind, anchor, until := p.Get("view"), day, cutoff(day, now())
+	stamp := p.Get("asof")
+	if stamp != "" && day != today() {
+		return nil, fmt.Errorf("历史观察不接受实时版本")
+	}
+	var f *frame
+	var d *dayData
+	var formal poolSet
+	var err error
+	if p.Has("until") {
+		if stamp != "" || !validEnd(p.Get("until"), until) {
+			return nil, fmt.Errorf("截止时点无效")
+		}
+		until = p.Get("until")
+		anchor = previousDay(dates, day)
+		if anchor == "" {
+			return nil, fmt.Errorf("缺少上一交易日")
+		}
+		f, err = replayFrame(day, anchor, until)
+	} else if closingObservation(day, p) && (kind == "stocks" || kind == "members" || kind == "search" || kind == "table") {
+		d, err = closingQuotes(day)
+	} else if !(kind == "flow" && closingObservation(day, p)) && currentFeed(dates, day, p) {
+		anchor = previousDay(dates, day)
+		f, err = frameAt(stamp)
+		if err == nil {
+			if f.date != day || len(f.end) < 5 {
+				return nil, fmt.Errorf("报价日不符")
+			}
+			until = min(until, f.end[:5])
+			if until > "11:30" && until < "13:01" {
+				until = "11:30"
+			}
+		}
+	} else if kind == "boards" || kind == "flow" || kind == "kline" {
+		f = &frame{date: day}
+	} else {
+		d, err = dayFor(day)
+	}
+	if err != nil {
+		if kind != "table" || stamp != "" {
+			return nil, err
+		}
+		// A missing price set does not revoke dated listing identities.
+		f = &frame{date: day, replay: p.Has("until"), stats: obj{"sampleOnly": true, "error": err.Error()}}
+	} else if d != nil {
+		f = &frame{identity: d.identity, date: day, rows: d.Rows, stats: d.Summary}
+		formal = d.Pools
+	}
+	if stamp != "" && f.at != stamp {
+		return nil, fmt.Errorf("观察日与快照版本不匹配")
+	}
+	if anchor == "" {
+		return nil, fmt.Errorf("缺少已完成交易日")
+	}
+	return &deskObservation{f, formal, anchor, until}, nil
 }
 
 // The drawer and the desk use the same symbol window, even if the

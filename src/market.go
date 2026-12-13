@@ -26,12 +26,13 @@ type quote struct {
 	Turn, Ratio, Cap, TotalCap, PE, PB                           *float64
 }
 type dayData struct {
-	Rows    []quote
-	ByCode  map[string]int
-	Summary obj
-	Sectors []obj
-	Pools   poolSet
-	Catalog string
+	identity *universe
+	Rows     []quote
+	ByCode   map[string]int
+	Summary  obj
+	Sectors  []obj
+	Pools    poolSet
+	Catalog  string
 }
 
 // OHLC and traded volume do not require a previous price. A listing-day
@@ -44,6 +45,11 @@ func (q *quote) basis(u *universe, raw any, rt bool) {
 		q.Pct = pct(q.Close, q.Prev)
 	}
 }
+
+func (q quote) changeAmount() float64 { return round(q.Close-q.Prev, 4) }
+func (q quote) peakPct() float64      { return round(studies.Pct(q.High, q.Prev), 2) }
+func (q quote) fromHighPct() float64  { return round(studies.Pct(q.Close, q.High), 2) }
+
 func (q quote) describeReference(r obj) {
 	for _, field := range []string{"open", "high", "low"} {
 		if r[field] == 0.0 {
@@ -339,7 +345,7 @@ func dayFor(day string) (*dayData, error) {
 			basic = table{}
 		}
 		builds.Add(1)
-		d := &dayData{ByCode: map[string]int{}, Pools: p, Catalog: names.AsOf, Rows: make([]quote, 0, len(daily.Items))}
+		d := &dayData{identity: u, ByCode: map[string]int{}, Pools: p, Catalog: names.AsOf, Rows: make([]quote, 0, len(daily.Items))}
 
 		for _, r := range daily.Items {
 			c := str(r[0])

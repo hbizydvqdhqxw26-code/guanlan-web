@@ -336,18 +336,21 @@ func (f *frame) applyLiveFacts(d directory) {
 		q := &f.rows[i]
 		s := d.Names[q.Code]
 		q.Industry, q.Spell = s.Industry, s.Spell
-		floating := f.shares[q.Code].floating
-		if floating <= 0 {
-			continue
-		}
-		if q.Close > 0 {
-			mv := q.Close * floating
-			q.Cap = &mv
-		}
-		if q.Shares > 0 {
-			turn := q.Shares / floating * 100
-			q.Turn = &turn
-		}
+		q.applyFloating(f.shares[q.Code].floating)
+	}
+}
+
+func (q *quote) applyFloating(floating float64) {
+	if floating <= 0 {
+		return
+	}
+	if q.Cap == nil && q.Close > 0 {
+		mv := q.Close * floating
+		q.Cap = &mv
+	}
+	if q.Turn == nil && q.Shares > 0 {
+		turn := q.Shares / floating * 100
+		q.Turn = &turn
 	}
 }
 
@@ -463,7 +466,7 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 	}
 	// A corrected trading reference can change dependent statistics even
 	// when the raw tick has not changed.
-	f.digest = sha256.Sum256(toJSON([]any{t.Items, idx.Items, bounds.Items, f.limitCoverage, prior["zt"], meta["priorError"], capital.digest, stList, f.stPartial, cv}))
+	f.digest = sha256.Sum256(toJSON([]any{t.Items, idx.Items, bounds.Items, f.limitCoverage, prior["zt"], meta["priorError"], capital.digest, stList, f.stPartial, cv, cv.untradedRefs}))
 	builds.Add(1)
 	meta["computeMs"] = time.Since(st).Milliseconds()
 	if tm, err := time.ParseInLocation(time.DateTime, iso(day)+" "+f.end, sh); err == nil {

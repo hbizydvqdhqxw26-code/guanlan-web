@@ -41,12 +41,16 @@ var help = `观澜 Web • 本机行情研究
   papers code=300750.SZ kind=notice|report
   screen q=宁德 sector=电气设备 pool=zt nost=1 minpct=2 minamount=5 sort=amount order=desc limit=100 offset=0
   chart code=300750.SZ period=D|W|M|1|5|15|30|60 adj=qfq|hfq|raw count=420 [date=YYYYMMDD] [until=11:00] [studies=JSON] [custom=id,id] | indicators
+  screen view=table [date=20261211] [until=11:00|asof=版本] [codes=300750.SZ,000001.SZ] [board=BK1033.DC] [venue=创业板]
+    fields=code,name,price,change_pct,amount,float_mv,turnover sort=amount order=desc offset=0 limit=100
+    q=名称或代码 exchange=SZ is_st=false suspended=false minamount=100000000 maxfloat_mv=15000000000 minturnover=3
+    表模式按上市身份取范围，金额和市值阈值为元，成交量为手，百分比为百分数。未知条件单列计数。
   stock code=300750.SZ period=D|W|M adj=raw|qfq|hfq
   minute code=300750.SZ | book code=300750.SZ (仅最新)
   history days=10 [code=...] [sector=...] | track anchor=YYYYMMDD pool=zt
   lhb [code=...]  不带证券返回榜单，带证券返回当日席位
   screen 组合 min/max + pct,amount,turn,level,close,amplitude,cap,ratio,pe,ret5,vol5  study=1 返回五日指标
-  金额、市值筛选单位为亿，返回值为元。涨跌幅为百分数，成交量为手。
+  原 screen 金额、市值筛选单位为亿，返回值为元。涨跌幅为百分数，成交量为手。
 `
 
 //go:embed all:frontend-react/dist
@@ -54,7 +58,8 @@ var assets embed.FS
 var validCode = regexp.MustCompile(`^[0-9]{6}\.(SH|SZ|BJ)$`)
 
 func query(route string, p url.Values) (any, error) {
-	if p.Has("until") && !slices.Contains([]string{"observe", "cycle", "pulse", "trend", "market", "indices", "sentiment", "minute", "desk", "chart", "stock"}, route) {
+	tableView := route == "screen" && p.Get("view") == "table"
+	if p.Has("until") && !tableView && !slices.Contains([]string{"observe", "cycle", "pulse", "trend", "market", "indices", "sentiment", "minute", "desk", "chart", "stock"}, route) {
 		return nil, fmt.Errorf("该接口不支持截止时点")
 	}
 
@@ -256,6 +261,9 @@ func query(route string, p url.Values) (any, error) {
 	case "lhb":
 		return lhb(day, code)
 	case "screen":
+		if tableView {
+			return screenTable(dates, day, p)
+		}
 		p.Del("preset")
 		p.Del("date")
 		if p.Get("q") != "" || len(p.Encode()) > 250 || len(p.Get("limit")) >= 4 {
