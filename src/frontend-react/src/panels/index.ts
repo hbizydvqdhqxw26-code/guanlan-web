@@ -2,6 +2,7 @@ import { definePanel, type PanelDef } from '../core/panels'
 import { MarketTempView } from './markettemp/MarketTempView'
 import { BreadthView } from './breadth/BreadthView'
 import { SentimentView } from './sentiment/SentimentView'
+import { SuperchartPanel } from './superchart/Panel'
 import { Comparison } from '../views/Comparison'
 import { LadderView } from './ladder/LadderView'
 import { ZtPoolView } from './pool/ZtPoolView'
@@ -18,7 +19,7 @@ function add(type: string, title: string, group: PanelDef['group'], View: PanelD
     description,
     projection: type,
     commands: [],
-    defaultW: type === 'comparison' ? 8 : 4,
+    defaultW: type === 'comparison' || type === 'superchart' ? 8 : 4,
     defaultH: 10,
     minPxW: 236,
     minPxH: 194,
@@ -37,5 +38,6 @@ add('ztPool', '四池', '板块与连板', ZtPoolView, '涨停、炸板、跌停
 add('watchlist', '自选', '行情', RankingView, '本机自选股行情')
 add('ranking', '行情排行', '行情', RankingView, '成交额、涨跌幅与换手排序')
 add('anomaly', '异动观察', '行情', RankingView, '相对日内最高价回落至少 5%')
+add('superchart', '超级图表', '图表', SuperchartPanel, '联动标的、多周期行情与指标')
 add('minute', '分时', '图表', MinuteView, '个股价格、均价与成交量')
 add('dayk', '日 K', '图表', DayKView, '日周月线、复权及基础指标')

@@ -1,4 +1,4 @@
-import {useScene,useMetrics,usePulse,useOverview,useBreadthHistory} from '../../core/projection'
+import {useScene,useCycle,useMetrics,usePulse,useOverview,useBreadthHistory} from '../../core/projection'
 import {useMemo, useState} from 'react'
 import {FeedRetryNote, PanelEmpty, PanelFoot, PanelStatusBar} from '../../canvas/PanelStates'
 import {MetricCell} from '../../components/MetricCell'
@@ -42,7 +42,8 @@ export function BreadthView() {
   const history = useBreadthHistory()
   const prevFeed = useMetrics()
   const pulse = usePulse()
-  const {pick,snapshot,cycle} = useScene()
+  const {pick,snapshot} = useScene()
+  const cycle = useCycle()
   const phase=snapshot.data?.live?'continuous':'close'
   const [pickedBin, setPickedBin] = useState<string | null>(null)
   const panelBox = usePanelContainerSize()

@@ -115,6 +115,21 @@ func TestStrictBatch(t *testing.T) {
 		}
 	}
 }
+func TestFeedOperationalFields(t *testing.T) {
+	q := quoteFeed{changed: make(chan struct{}), trial: 1}
+	q.finish(sampleFrame("10:00:00", 1), nil, obj{"phase": "盘中", "indexError": "missing", "stockMs": 31}, time.Second)
+	status, _ := q.status()
+	stats := q.stats()
+	if status["version"] != stats["version"] || status["indexError"] != "missing" || status["coverage"] == nil || stats["pace"] != "conservative" {
+		t.Fatal(status, stats)
+	}
+	for _, k := range []string{"pace", "stockMs", "publishedMs", "periodMs", "totalMs", "serverMs"} {
+		if status[k] != nil || stats[k] == nil {
+			t.Fatal(k, status, stats)
+		}
+	}
+}
+
 func TestVersionNotification(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(versions))
 	defer s.Close()
@@ -242,7 +257,7 @@ func TestDirectClosedQuotes(t *testing.T) {
 	if bar == nil || bar["tradeTime"] != first.depth["300750.SZ"].Time || bar["final"] != false || bar["asof"] != first.at || netCalls.Load() != before {
 		t.Fatal("shared raw bar")
 	}
-	if first.date == "20261211" && (bar["volumeShares"] != 55160311. || bar["amountYuan"] != 11233335270.52 || bar["close"] != 206.34 || bar["totalShares"] != 4627249686. || bar["floatShares"] != 4260617083. || bar["premarketBandsMatch"] != true) {
+	if first.date == "20261211" && (bar["volumeShares"] != 55160311. || bar["amountYuan"] != 11233335270.52 || bar["close"] != 206.34 || bar["totalShares"] != 4627249686. || bar["floatShares"] != 4260617083. || bar["shareSource"] != "stk_premarket" || bar["limitSource"] != "stk_limit" || bar["premarketBandsMatch"] != nil) {
 		t.Fatal("source unit mismatch", bar)
 	}
 	t.Log("readers=160 extra external", netCalls.Load()-before)

@@ -114,8 +114,6 @@ export interface Stock {
   pct?: number
   amount?: number
   close?: number
-  minuteClose?: number
-  nextTime?: string
   fromHigh?: number
   level?: number
   first?: string
@@ -148,14 +146,9 @@ export interface Mood {
   outcomes?: { advanced: number; red: number; flat: number; green: number; limitDown: number }
   rungs?: { level: number; count: number; base?: number; rate?: number; avg?: number; members: Stock[] }[]
 }
-type CloseState = { state: 'observed' | 'pending' | 'complete' | 'partial' | 'unknown' | 'reported' | 'empty'; valid?: number; expected?: number; rows?: number }
-type CloseStatus = {
-  daily: CloseState & { suspended: number; conflicts: number }
-  dailyBasic: CloseState
-  pools: Record<'zt' | 'dt' | 'zb' | 'yzt', CloseState>
-  moneyflow: CloseState
-}
+type CloseStatus = { daily: { state: string; valid: number; expected: number } }
 export interface Snapshot {
+  feed?: import('./FeedNotice').Notice
   closeStatus?: CloseStatus
   date: string
   previous: string
@@ -177,7 +170,7 @@ export interface Snapshot {
     error?: string
     traded?: number
     amountCount?: number
-    coverage?: { expected: number; valid: number; comparable: number; firstDayReferences: number }
+    coverage?: { expected: number; valid: number; comparable: number; firstDayReferences: number; state?: string; badTime?: number; truncated?: boolean }
     total: number
     up: number
     flat: number
@@ -247,18 +240,14 @@ interface Slot {
   total: number
 }
 export interface Process {
-  closedCount?: number
   date: string
   previous: string
   cutoff: string
   step: number
-  bars: number
   requestedCodes: number
   returnedCodes: number
   unavailable?: string
   rows: Slot[]
-  differences?: Stock[]
-  closeDetails?: Stock[]
 }
 export interface Calendar {
   closeStatus?: CloseStatus
@@ -313,7 +302,7 @@ const http = {
       s,
       formula,
     ),
-  calendar: () => get<Calendar>('calendar'),
+  calendar: (clockOnly = false) => get<Calendar>('calendar', clockOnly ? { clock: '1' } : {}),
   observe: (p: Point) => get<Snapshot>('observe', { ...p, panels: '1' }),
   cycle: (p: Point) => get<Cycle>('cycle', { ...p, panels: '1' }),
   trend: (p: Point) => get<MarketTrend & { date: string; cutoff: string }>('trend', { ...p }),

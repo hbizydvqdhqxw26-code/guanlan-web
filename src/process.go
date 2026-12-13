@@ -65,7 +65,6 @@ type processResult struct {
 	Step, Requested, Returned, BarCount, Batches int
 	Rows                                         []obj
 	Last, Previous                               []minutePoint
-	Missing                                      []string
 	Partial                                      bool
 }
 
@@ -104,7 +103,7 @@ func rebuild(day, prev, through string, step int, live bool) (processResult, err
 	if day == today() {
 		period = 5 * time.Minute
 	}
-	id := fmt.Sprintf("intraday-v9-%s-%d-%s", day, step, through)
+	id := fmt.Sprintf("intraday-v10-%s-%d-%s", day, step, through)
 	return memo(id, postTTL(day, 10*time.Minute), func() (processResult, error) {
 		// An incomplete reconstruction is usable now, but must not become
 		// a permanent day file or a prefix for the next observation.
@@ -290,7 +289,6 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	for _, code := range codes {
 		point, ok := grid[through][code]
 		if !ok {
-			result.Missing = append(result.Missing, code)
 			continue
 		}
 		point.High = state[code].high
@@ -307,8 +305,6 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 	var rows []quote
 	var sum float64
 	denom, touch, atUp, atDown, yCount, yUp, high, candidates := 0, 0, 0, 0, 0, 0, 0, 0
-	sets := map[string][]string{"atUp": {}, "atDown": {}, "touched": {}, "offHigh": {}, "priorMatched": {}}
-	detail := map[string]obj{}
 	for c, b := range g {
 		q := state[c]
 		// A missing interval makes only the cumulative value unknown.
@@ -332,37 +328,21 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 		if q.prior > 0 && !row.NoPct {
 			sum += row.Pct
 			yCount++
-			sets["priorMatched"] = append(sets["priorMatched"], c)
 		}
 		banded := q.up > q.down && q.down > 0 && b.Close >= q.down && b.Close <= q.up && q.high <= q.up
-		if q.prior > 0 || banded && (q.high == q.up || b.Close == q.up || b.Close == q.down) {
-			detail[c] = obj{"close": b.Close}
-			if !row.NoPct {
-				detail[c]["pct"] = row.Pct
-			}
-			if !q.missingAmount {
-				detail[c]["amount"] = round(q.amount, 0)
-			}
-		}
 		if !banded {
 			continue
 		}
 		denom++
 		if q.high == q.up || b.Close == q.up {
 			touch++
-			sets["touched"] = append(sets["touched"], c)
-			if b.Close < q.up {
-				sets["offHigh"] = append(sets["offHigh"], c)
-			}
 		}
 		if b.Close == q.up {
 			atUp++
 			high = max(high, q.prior+1)
-			sets["atUp"] = append(sets["atUp"], c)
 		}
 		if b.Close == q.down {
 			atDown++
-			sets["atDown"] = append(sets["atDown"], c)
 		}
 		if q.prior > 0 {
 			candidates++
@@ -375,11 +355,7 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 		return nil
 	}
 	m := summarize(rows)
-	r := obj{"time": key, "up": m["up"], "flat": m["flat"], "down": m["down"], "median": m["median"], "total": m["total"], "bandTotal": denom, "received": len(g), "priorMatched": yCount, "prior": prior, "members": sets}
-	r["detail"] = detail
-	for _, list := range sets {
-		slices.Sort(list)
-	}
+	r := obj{"time": key, "up": m["up"], "flat": m["flat"], "down": m["down"], "median": m["median"], "total": m["total"], "bandTotal": denom, "received": len(g), "priorMatched": yCount, "prior": prior}
 	if denom > 0 {
 		r["atUp"] = atUp
 		r["atDown"] = atDown
@@ -403,7 +379,6 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 		delete(r, "prior")
 		delete(r, "priorMatched")
 		delete(r, "height")
-		delete(sets, "priorMatched")
 	}
 	return r
 }

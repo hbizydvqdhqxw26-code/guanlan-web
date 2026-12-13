@@ -31,7 +31,7 @@ export const DEMO_LAYOUTS: LayoutDef[] = [
       L('d-live-bd', 0, 9, 4, 10),
       L('d-live-ct', 4, 10, 4, 9),
       L('d-live-ff', 8, 16, 4, 10),
-      L('d-live-sc', 0, 19, 8, 8), L('d-live-m',0,27,4,10), L('d-live-k',4,27,4,10),
+      L('d-live-sc', 0, 19, 8, 18),
       L('d-live-an', 8, 26, 4, 11),
       L('d-live-rk', 0, 37, 6, 10), L('d-live-w',6,37,6,10),
     ],
@@ -86,7 +86,7 @@ export const DEMO_PANELS: Record<string, PanelInstance> = {
   'd-live-bd': {id: 'd-live-bd', type: 'board', link: '1', params: {tab: 'rank', board: 'industry', level: 2, display: 'relationship'}},
   'd-live-ct': {id: 'd-live-ct', type: 'constituents', link: '1', params: {view: 'table'}},
   'd-live-ff': {id: 'd-live-ff', type: 'fundflow', link: '1', params: {tab: 'stock', ind: 'money', view: 'rank', dir: 'out', kind: 'industry', stock: 'r3_net'}},
-  'd-live-sc': {id: 'd-live-sc', type: 'comparison', link: '1'},
+  'd-live-sc': {id: 'd-live-sc', type: 'superchart', link: '1'},
   'd-live-an': {id: 'd-live-an', type: 'anomaly', link: '1', params: {aggregate: true, mode: 'rt', preset: 'all'}},
   'd-live-rk': {id: 'd-live-rk', type: 'ranking', link: '1'},
 
@@ -113,8 +113,6 @@ export const DEMO_PANELS: Record<string, PanelInstance> = {
   'd-mn1': {id:'d-mn1',type:'board',link:'1'},
   'd-fn1': {id:'d-fn1',type:'constituents',link:'1'},
   'd-ft1': {id:'d-ft1',type:'ranking',link:'1'},
-  'd-live-k': {id:'d-live-k',type:'dayk',link:'1'},
-  'd-live-m': {id:'d-live-m',type:'minute',link:'1'},
   'd-live-w': {id:'d-live-w',type:'watchlist',link:'1'},
 }
 

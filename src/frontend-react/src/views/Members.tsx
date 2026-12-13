@@ -3,7 +3,7 @@ import { execute } from '../core/commands'
 import { normalizeCode } from '../lib/format'
 import { useRef, useState, useEffect, type ReactNode } from 'react'
 import { backend, type Stock } from '../core/backend'
-import { useScene } from '../core/projection'
+import { useCycle, useScene } from '../core/projection'
 import { fmtPct, dirClass, shortDate, fmtMoneySummary } from '../lib/format'
 export interface Sample {
   title: string
@@ -13,7 +13,7 @@ export interface Sample {
 }
 const outcome = { advanced: '晋级', red: '其余上涨', flat: '平盘', green: '其余下跌', limitDown: '跌停' }
 export function Members({ sample, close, icon }: { sample: Sample; close: () => void; icon: ReactNode }) {
-  const { cycle, snapshot, point, change } = useScene()
+  const { snapshot, point, change } = useScene()
   const box = useRef<HTMLDialogElement>(null)
   const [fetched, set] = useState<Stock[]>()
   const [error, fail] = useState('')
@@ -48,6 +48,7 @@ export function Members({ sample, close, icon }: { sample: Sample; close: () => 
       active = false
     }
   }, [sample, point.date, point.until, point.asof])
+  const cycle = useCycle(!!selected)
   const days = cycle.data?.rows.slice().reverse() ?? []
   return (
     <dialog
@@ -121,7 +122,7 @@ export function Members({ sample, close, icon }: { sample: Sample; close: () => 
               {cols.level && <th>板位</th>}
               {cols.outcome && <th>去向</th>}
               {cols.amount && <th>成交额</th>}
-              {cols.close && <th>{rows?.[0]?.minuteClose != null ? '日线 / 15:00 末价' : '价格'}</th>}
+              {cols.close && <th>价格</th>}
             </tr>
           </thead>
           <tbody>
@@ -156,9 +157,8 @@ export function Members({ sample, close, icon }: { sample: Sample; close: () => 
                 {cols.outcome && <td>{r.outcome ? outcome[r.outcome] : '—'}</td>}
                 {cols.amount && <td>{fmtMoneySummary(r.amount ?? null)}</td>}
                 {cols.close && (
-                  <td title={r.nextTime ? r.reason : undefined}>
+                  <td>
                     {r.close?.toFixed(2) ?? '—'}
-                    {r.minuteClose != null ? ' / ' + r.minuteClose.toFixed(2) : ''}
                   </td>
                 )}
               </tr>

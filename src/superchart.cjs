@@ -241,7 +241,7 @@ const { chromium } = require(process.env.PW || 'playwright'),
           await shot('trust-' + t.replace(':', ''))
         }
         await atTime('10:30', 201.82)
-        await p.getByLabel('观察时点').selectOption('11:00')
+        await require('./replay_controls.cjs').setObservation(p, '11:00')
         await pause(620)
         await canvas()
         await atTime('11:00', 203.19)

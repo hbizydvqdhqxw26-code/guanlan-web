@@ -488,20 +488,20 @@ func uniqueDayRows(t table, day string, width int) table {
 	return t
 }
 
-type equity struct{ total, floating, upper, lower float64 }
+type equity struct{ total, floating float64 }
 type equityData struct {
 	rows   map[string]equity
 	digest [32]byte
 }
 
 func readEquity(day string, t table) equityData {
-	t = uniqueDayRows(t, day, 7)
+	t = uniqueDayRows(t, day, 4)
 	m := map[string]equity{}
 	// Hash only consumed fields, once per metadata read. Ignore provider order.
-	fields := make(map[string][4]float64, len(t.Items))
+	fields := make(map[string][2]float64, len(t.Items))
 	for _, r := range t.Items {
 		c := str(r[0])
-		x := equity{upper: num(r[5]), lower: num(r[6])}
+		x := equity{}
 		if numberPresent(r[2]) && num(r[2]) > 0 {
 			x.total = math.Round(num(r[2]) * 10000)
 		}
@@ -509,13 +509,13 @@ func readEquity(day string, t table) equityData {
 			x.floating = math.Round(num(r[3]) * 10000)
 		}
 		m[c] = x
-		fields[c] = [4]float64{x.total, x.floating, x.upper, x.lower}
+		fields[c] = [2]float64{x.total, x.floating}
 	}
 	return equityData{m, sha256.Sum256(toJSON(fields))}
 }
 func premarket(day string) (equityData, error) {
 	return memo("pre:"+day, time.Hour, func() (equityData, error) {
-		t, e := ts("stk_premarket", params{"trade_date": day}, "ts_code,trade_date,total_share,float_share,pre_close,up_limit,down_limit", ttl(day))
+		t, e := ts("stk_premarket", params{"trade_date": day}, "ts_code,trade_date,total_share,float_share", ttl(day))
 		if e != nil {
 			return equityData{}, e
 		}

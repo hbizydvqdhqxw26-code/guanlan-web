@@ -1,4 +1,4 @@
-import {useScene} from '../../core/projection'
+import {useScene,useCycle} from '../../core/projection'
 import {Fragment, useMemo, useRef, useState} from 'react'
 import {FeedGate, PanelEmpty, PanelFoot, PanelStatusBar} from '../../canvas/PanelStates'
 import {panelLink} from '../../core/appState'
@@ -51,7 +51,8 @@ import {useLadder} from './projection'
 // 缺日列画斜纹轨道并标「缺」，与真实 0 家严格分开；点击股票名同步联动同组 K 线与盘口。
 
 export function LadderView({panel}: PanelProps) {
-  const {snapshot,cycle:history}=useScene()
+  const {snapshot}=useScene()
+  const history=useCycle()
   const feed = useLadder()
   const poolFeed = usePool()
   const {stockMap} = useStockCrossContext(poolFeed.data?.date)
@@ -425,7 +426,8 @@ export function LadderView({panel}: PanelProps) {
 
 // Resolve drill-down against the displayed day, including first boards.
 function Roster({date,level,children}:{date:string;level?:number;children:React.ReactNode}){
-  const {snapshot,cycle,pick}=useScene()
+  const {snapshot,pick}=useScene()
+  const cycle=useCycle()
   const live=snapshot.data
   const source=date===live?.date?live.emotion.zt:cycle.data?.rows.find(d=>d.date===date)?.zt
   const label=level===1?'首板':level?level+' 板':'涨停'

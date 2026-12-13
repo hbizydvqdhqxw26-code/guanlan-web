@@ -96,7 +96,7 @@ func TestP0CoverageGate(t *testing.T) {
 		}
 		q.finish(nil, cv.err(), obj{"phase": phase, "attemptCoverage": cv}, time.Second)
 		s, _ := q.status()
-		if q.version != 1 || s["error"] == nil || s["stale"] != true || s["end"] != "11:00:00" || s["lastSourceAgeMs"] == nil {
+		if q.version != 1 || s["error"] == nil || s["stale"] != true || s["end"] != "11:00:00" || s["lastSourceAgeMs"] != nil || q.stats()["lastSourceAgeMs"] == nil {
 			t.Fatal(fault, s)
 		}
 		t.Logf("%s retained v%d stale=%v %v", fault, q.version, s["stale"], cv.err())
@@ -233,7 +233,12 @@ func TestP0RealClose(t *testing.T) {
 	memo("limits"+day, time.Minute, func() (map[string][]poolRow, error) { return map[string][]poolRow{"zt": {}, "zb": {}, "dt": {}}, nil })
 	status, ready := closing(day)
 	t.Logf("secondary gaps ready=%t status=%s", ready, toJSON(status))
-	if !ready || status["moneyflow"].(obj)["state"] != "partial" || status["dailyBasic"].(obj)["state"] != "partial" || status["pools"].(obj)["zt"].(obj)["state"] != "partial" {
+	if !ready || status["moneyflow"] != nil || status["pools"] != nil {
+		t.Fatal(status)
+	}
+	d, err := dayFor(day)
+	funds, fe := flow(day, "in")
+	if err != nil || fe != nil || funds["status"].(obj)["state"] != "partial" || d.Summary["dailyBasic"].(obj)["state"] != "partial" || sentimentSummary(day)["ztCount"] != 0 {
 		t.Fatal(status)
 	}
 }

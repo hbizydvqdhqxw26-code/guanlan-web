@@ -1,5 +1,6 @@
-import {blindRun, setBlind} from '../superchart/open'
+import {blindRun, chartSelection, openChart, setBlind} from '../superchart/open'
 import {useScene} from '../../core/projection'
+import {MarketAlerts} from '../../core/FeedNotice'
 import {
   useCallback,
   useEffect,
@@ -501,9 +502,13 @@ export function SuperchartShowroomView({
   const setReplay=useCallback((update: ReplayState | ((prev: ReplayState)=>ReplayState))=>{
     const previous=blindRun.get()?.state ?? picking
     const next=typeof update==='function' ? update(previous) : update
+    if (next.active && !chartSelection.get()) {
+      const item = {code: symbol.code, name: symbol.name || symbol.code}
+      openChart(item, [item], '盲训', searchPoint.date, searchPoint.until)
+    }
     if (next.active || previous.active) setBlind(next,axis)
     else setPicking(next)
-  },[axis,picking])
+  },[axis,picking,symbol,searchPoint.date,searchPoint.until])
   useEffect(()=>{
     if (!d || !replay.active || !replay.playing) return
     const id=window.setTimeout(()=>setReplay(prev=>stepReplay(prev,1,axis.length)),replayIntervalMs(replay.speed))
@@ -901,7 +906,7 @@ export function SuperchartShowroomView({
       const inInput = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
       if (inInput) return
       const activeEl = document.activeElement
-      const inside = !rootRef.current || !!activeEl?.closest('[data-superchart]') || activeEl === document.body
+      const inside = rootRef.current?.contains(activeEl) || (!onToggleFullscreen && activeEl === document.body)
       if (!inside) return
 
       if (e.key === 'Escape') {
@@ -1887,6 +1892,7 @@ export function SuperchartShowroomView({
       </header>
 
       {/* 非正常数据状态条 */}
+      {isFull && !blind && <MarketAlerts />}
       {stale && (
         <PanelStatusBar tone="stale" asOf={asOfText(feed.asOf, feed.fetchedAt)}>
           本次刷新失败，保留上一次有效 K 线快照：{feed.error}

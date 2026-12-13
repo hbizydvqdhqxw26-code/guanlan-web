@@ -33,8 +33,10 @@ const evidence = { requests: [], errors: [], measure: [], quotes: [] }
   try {
     evidence.before = await api('stats')
     if (live) {
-      await p.exposeFunction('quoteTiming', (x) => {
-        evidence.measure.push(x)
+      await p.exposeFunction('quoteTiming', async (x) => {
+        const { feed } = await api('stats')
+        const published = x.at === feed.sampleAt ? feed.samplePublishedMs : x.at === feed.at ? feed.publishedMs : null
+        evidence.measure.push({ ...x, published, notifyMs: published ? x.received - published : null })
       })
       await p.addInitScript(() => {
         const data = new Map()
@@ -43,7 +45,6 @@ const evidence = { requests: [], errors: [], measure: [], quotes: [] }
             if (e.name === 'quote-received') {
               data.set(e.detail.at, {
                 at: e.detail.at,
-                published: e.detail.published,
                 received: performance.timeOrigin + e.startTime,
               })
             }
@@ -52,7 +53,6 @@ const evidence = { requests: [], errors: [], measure: [], quotes: [] }
               window.quoteTiming({
                 ...x,
                 render: performance.timeOrigin + e.startTime,
-                notifyMs: x.received - x.published,
                 paintMs: performance.timeOrigin + e.startTime - x.received,
               })
             }
@@ -68,6 +68,8 @@ const evidence = { requests: [], errors: [], measure: [], quotes: [] }
       while (Date.now() < end) {
         const data = await api('feed?code=300750.SZ')
         delete data.observed
+        const {feed} = await api('stats')
+        if (feed.version === data.version) Object.assign(data, feed)
         const key = JSON.stringify([data.started, data.version, data.minute?.time, data.error, data.stale])
         if (key !== prev) {
           if (data.preferLive && !data.error && data.at && !evidence.probe) {
@@ -146,9 +148,9 @@ const evidence = { requests: [], errors: [], measure: [], quotes: [] }
       assert(!(await bshare.textContent()).includes('0.00%'))
       await snap('feed-concepts')
       await p.locator('[aria-label="还原"]').first().click()
-      await p.locator('[aria-label="观察时点"]').selectOption('')
+      await require('./replay_controls.cjs').setObservation(p, '')
       await board.getByText(/资金覆盖/).waitFor()
-      await p.getByText(/日线齐.*停牌 4.*指标齐.*四池已报.*资金齐/).first().waitFor()
+      await p.getByRole('status').filter({ hasText: '已覆盖 5,579/5,579' }).first().waitFor()
       await snap('feed-close')
       const prior = await api('stats')
       const frame = await api('feed')

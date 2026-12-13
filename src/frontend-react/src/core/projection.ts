@@ -1,5 +1,5 @@
 import { useState, useEffect, createContext, useContext } from 'react'
-import { backend, iso, type Point, type Snapshot, type Stock, type Cycle, type Process } from './backend'
+import { backend, iso, type Point, type Stock, type Cycle, type Process } from './backend'
 import { useFeed, type FeedState } from './feed'
 import { marketTrendResult } from '../panels/markettemp/trendResult'
 import type { IntradayPulseWire } from './intradayWire'
@@ -7,52 +7,65 @@ import { overviewFrom } from './overviewModel'
 import type { DayIn } from '../panels/breadth/model'
 
 import {useVersionedFeed} from './useVersionedFeed'
+import type { Notice } from './FeedNotice'
 export type Pick = (title: string, rows: Stock[] | string, base?: Stock[], date?: string) => void
-function useFeeds(point: Point, snapshot: FeedState<Snapshot>) {
-  const raw = snapshot.data
-  const stamp = raw?.live ? raw.at : undefined
-  const p = { ...point, asof: stamp }
-  const key = (name:string) => raw ? 'web:'+name+':'+JSON.stringify({...point,live:!!stamp}) : null
-  const minute=stamp ? raw?.cutoff : undefined
-  const [ready, start] = useState(false)
-  const loaded = !!raw
-  useEffect(() => {
-    if (!loaded) return
-    const id = window.setTimeout(() => start(true), 200)
-    return () => clearTimeout(id)
-  }, [loaded])
-  const cycle = useVersionedFeed<Cycle>(
-    ready ? key('cycle') : null, stamp,
-    async () => ({ data: await backend().cycle(p) }),
+function useResearchPoint(name: string) {
+  const { snapshot, point } = useScene()
+  const { date, until, asof } = point
+  const key = snapshot.data ? 'web:' + name + ':' + JSON.stringify({ date, until, live: !!asof }) : null
+  return { key, point, minute: asof ? snapshot.data?.cutoff : undefined }
+}
+
+export function useCycle(active = true) {
+  const { key, point } = useResearchPoint('cycle')
+  return useVersionedFeed<Cycle>(
+    active ? key : null, point.asof,
+    async () => ({ data: await backend().cycle(point) }),
     150000,
   )
-  const trend = useVersionedFeed(
-    key('trend'), minute,
-    async () => marketTrendResult(await backend().trend(p), null),
+}
+
+export function useTrend() {
+  const { key, point, minute } = useResearchPoint('trend')
+  return useVersionedFeed(
+    key, minute,
+    async () => marketTrendResult(await backend().trend(point), null),
     120000,
   )
-  const process = useVersionedFeed<Process>(
-    ready ? key('pulse') : null, minute,
-    async () => ({ data: await backend().pulse(p) }),
-    180000,
-  )
-  return { snapshot, point: p, cycle, trend, process }
 }
-type Scene = ReturnType<typeof useFeeds> & { blind: boolean; pick: Pick; change: (d: string) => void }
+
+type Scene = ReturnType<typeof useMarket> & { blind: boolean; pick: Pick; change: (d: string) => void; calendarError: string }
 export const Context = createContext<Scene | null>(null)
 export const useScene = () => useContext(Context)!
-export function useMarket(point: Point, blind: boolean) {
+export function useMarket(point: Point, blind: boolean, current: boolean) {
+  const [notice, setNotice] = useState<Notice>()
+  useEffect(() => setNotice(undefined), [point.date, point.until, blind, current])
   const snapshot = useFeed(
     blind ? null : 'web:observe:' + JSON.stringify(point),
     async () => ({ data: await backend().observe(point) }),
     () => 0,
     180000,
   )
-  return useFeeds(point, snapshot)
+  const stamp = snapshot.data?.live ? snapshot.data.at : undefined
+  // A published quote can precede /observe. Market aggregates still refer to
+  // their own completed snapshot, while individual panels share the notice.
+  const live = current && !blind && !point.until
+  const latest = live && notice?.date === point.date && notice.preferLive ? notice : undefined
+  const asof = live ? latest?.sampleAt ?? latest?.at ?? stamp : undefined
+  return {
+    snapshot, point: { ...point, asof: stamp }, notice: latest,
+    streamStatus: live ? notice : undefined, setNotice, symbolPoint: { ...point, asof },
+  }
 }
 
 export function usePulse(): FeedState<IntradayPulseWire> {
-  const { process, snapshot } = useScene()
+  const { snapshot } = useScene()
+  const { key, point, minute } = useResearchPoint('pulse')
+  const process = useVersionedFeed<Process>(
+    key, minute,
+    async () => ({ data: await backend().pulse(point) }),
+    180000,
+  )
   const p = process.data
   if (!p) return { ...process, data: null }
   const today = p.rows
@@ -109,7 +122,8 @@ export function useOverview() {
   return { ...snapshot, data: { ...o, ...s.breadth, ratio: s.market.ratio } }
 }
 export function useBreadthHistory(): FeedState<DayIn[]> {
-  const { cycle, snapshot } = useScene()
+  const { snapshot } = useScene()
+  const cycle = useCycle()
   return {
     ...cycle,
     data:
@@ -133,7 +147,8 @@ export function useBreadthHistory(): FeedState<DayIn[]> {
   }
 }
 export function useMetrics() {
-  const { cycle, snapshot } = useScene()
+  const { snapshot } = useScene()
+  const cycle = useCycle()
   const s = snapshot.data
   if (cycle.data || !s) return { data: cycle.data?.metrics ?? null }
   const m = s.market,

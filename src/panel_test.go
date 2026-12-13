@@ -106,6 +106,12 @@ func TestMarketPanelsReplay(t *testing.T) {
 			if len(rows) != 7 || numeric(rows[6]["up"]) != 1332 || rows[6]["time"] != "11:00" || numeric(rows[6]["atUp"]) != 37 {
 				t.Fatal("morning coverage", len(rows), rows[len(rows)-1])
 			}
+			for _, group := range []string{"atUp", "atDown", "offHigh", "touched", "priorMatched"} {
+				list, err := query("observe", url.Values{"date": {"20261211"}, "until": {"11:00"}, "group": {group}})
+				if err != nil || len(list.(obj)["rows"].([]obj)) != int(numeric(rows[6][group])) {
+					t.Fatalf("%s: drill-down disagrees with 11:00 aggregate (%v)", group, err)
+				}
+			}
 		}
 	}
 }

@@ -28,7 +28,6 @@ func TestBJCloseEvidence(t *testing.T) {
 	if e != nil || len(rows) != 264 {
 		t.Fatal(e, len(rows))
 	}
-	var codes []string
 	var endpoints table
 	a := processResult{Date: day, Through: "15:00", Step: 15}
 	d := &dayData{ByCode: map[string]int{}}
@@ -37,7 +36,6 @@ func TestBJCloseEvidence(t *testing.T) {
 		if _, dup := d.ByCode[c]; dup || !strings.HasSuffix(c, ".BJ") {
 			t.Fatal(c)
 		}
-		codes = append(codes, c)
 		v := map[string]float64{}
 		for i, s := range row[1:] {
 			v[rows[0][i+1]], e = strconv.ParseFloat(s, 64)
@@ -69,10 +67,7 @@ func TestBJCloseEvidence(t *testing.T) {
 			[]any{c, "2026-12-11 15:00:00", minute, v["m1_vol_1500"], v["m1_amount_1500"]},
 			[]any{c, "2026-12-11 15:01:00", v["m1_close_1501"], v["m1_vol_1501"], v["m1_amount_1501"]})
 	}
-	p := params{"ts_code": strings.Join(codes, ","), "freq": "1min", "start_date": "2026-12-11 15:00:00", "end_date": "2026-12-11 15:01:00"}
-	memo("chart-table:stk_mins"+string(toJSON(p))+"ts_code,trade_time,close,vol,amount", time.Minute, func() (table, error) { return endpoints, nil })
-	memo("day"+day, time.Minute, func() (*dayData, error) { return d, nil })
-	memo("intraday-v9-20261211-15-15:00", time.Minute, func() (processResult, error) { return a, nil })
+	memo("intraday-v10-20261211-15-15:00", time.Minute, func() (processResult, error) { return a, nil })
 	for _, date := range []string{day, prev} {
 		for _, code := range []string{"000001.SH", "399106.SZ"} {
 			memo(fmt.Sprint("idxmin", code, date, "15:00", false), time.Minute, func() (map[string]obj, error) { return nil, nil })
@@ -83,8 +78,10 @@ func TestBJCloseEvidence(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	details, _ := got["closeDetails"].([]obj)
-	warnings, _ := got["differences"].([]obj)
+	if got["closeDetails"] != nil || got["differences"] != nil {
+		t.Fatal("investigation leaked into pulse")
+	}
+	warnings, details := auditCloseFixture(a.Last, d, endpoints)
 	if len(details) != 263 || len(warnings) != 0 || details[0]["minuteClose"] != 9.56 || details[0]["close"] != 9.53 || details[0]["nextTime"] != "2026-12-11 15:01:00" {
 		t.Fatalf("details=%d warnings=%d", len(details), len(warnings))
 	}
@@ -102,11 +99,9 @@ func TestBJCloseEvidence(t *testing.T) {
 	d.ByCode["000001.SZ"] = len(d.Rows)
 	d.Rows = append(d.Rows, quote{Code: "000001.SZ", Close: 12.10})
 	a.Last = append(a.Last, minutePoint{Code: "000001.SZ", Close: 12., Amount: 1.})
-	delete(mem, "intraday-v9-20261211-15-15:00")
-	memo("intraday-v9-20261211-15-15:00", time.Minute, func() (processResult, error) { return a, nil })
-	got, e = pulse(v, 0, false)
-	if e != nil || len(got["differences"].([]obj)) != 9 {
-		t.Error("unverified differences lost", e)
+	warnings, _ = auditCloseFixture(a.Last, d, endpoints)
+	if len(warnings) != 9 {
+		t.Error("unverified differences lost", len(warnings))
 	}
 	v["replay"] = true
 	got, e = pulse(v, 0, false)
@@ -157,4 +152,35 @@ func TestMinuteCloseAndCutoff(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Historical investigation only. Exercise the independent raw labels and turnover checks against the CSV.
+func auditCloseFixture(mismatches []minutePoint, d *dayData, endpoints table) ([]obj, []obj) {
+	const end, next = "2026-12-11 15:00:00", "2026-12-11 15:01:00"
+	tails := map[string][][]any{}
+	for _, r := range endpoints.Items {
+		tails[str(r[0])] = append(tails[str(r[0])], r)
+	}
+	warnings, details := []obj{}, []obj{}
+	for _, b := range mismatches {
+		q := d.Rows[d.ByCode[b.Code]]
+		row := obj{"code": q.Code, "name": q.Name, "close": q.Close, "minuteClose": b.Close, "minuteTime": end}
+		if pair := tails[b.Code]; len(pair) == 2 && !b.MissingAmount && b.Amount > 0 {
+			x, y := pair[0], pair[1]
+			if x[1] == next {
+				x, y = y, x
+			}
+			vol, amount := num(y[3]), num(y[4])
+			if x[1] == end && x[2] == b.Close && x[3] == 0.0 && x[4] == 0.0 &&
+				y[1] == next && y[2] == q.Close && vol > 0 && amount > 0 &&
+				math.Abs(amount-vol*q.Close) < 0.005 && math.Abs(b.Amount+amount-q.Amount) < 0.005 {
+				row["nextTime"], row["nextClose"], row["nextVolumeShares"], row["nextAmount"] = next, q.Close, vol, amount
+				row["reason"] = "15:00 一分钟零成交，15:01 末价及累计成交额与日线一致"
+				details = append(details, row)
+				continue
+			}
+		}
+		warnings = append(warnings, row)
+	}
+	return warnings, details
 }

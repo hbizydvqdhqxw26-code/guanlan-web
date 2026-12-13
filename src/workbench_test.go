@@ -151,7 +151,7 @@ func TestColdMinuteWindows(t *testing.T) {
 			t.Fatal("cache mismatch")
 		}
 		slots := sessionKeys(15, end)
-		t.Logf("%s requested=%d returned=%d missing=%d slots=%d maxCodes=%d batches=%d bars=%d Tushare=%d cold=%v raw-cache=%v cacheBytes=%d", end, r.Requested, r.Returned, len(r.Missing), len(slots), batchSize(len(slots)), r.Batches, r.BarCount, calls, elapsed, warm, compressed)
+		t.Logf("%s requested=%d returned=%d missing=%d slots=%d maxCodes=%d batches=%d bars=%d Tushare=%d cold=%v raw-cache=%v cacheBytes=%d", end, r.Requested, r.Returned, r.Requested-r.Returned, len(slots), batchSize(len(slots)), r.Batches, r.BarCount, calls, elapsed, warm, compressed)
 		if r.BarCount != len(slots)*r.Returned || r.Returned != 5583 || len(files) != r.Batches {
 			t.Fatal("bad grid")
 		}

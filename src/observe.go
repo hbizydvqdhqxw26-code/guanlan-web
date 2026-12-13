@@ -350,6 +350,37 @@ func sampleMembers(rows []quote, group string) ([]obj, error) {
 	return result, nil
 }
 
+// Resolve a single process group from the requested replay frame. The same
+// pool rows drive the displayed totals, including a touch followed by limit down.
+func (f *frame) members(group string) ([]obj, error) {
+	keys := map[string][]string{"atUp": {"zt"}, "atDown": {"dt"}, "offHigh": {"zb"}, "touched": {"zt", "zb"}, "priorMatched": {"yzt"}}
+	if keys[group] == nil {
+		return sampleMembers(f.rows, group)
+	}
+	if !f.replay {
+		return nil, fmt.Errorf("过程名单须指定 until")
+	}
+	selected := map[string]bool{}
+	for _, k := range keys[group] {
+		rows, ok := f.sent[k].([]obj)
+		if !ok {
+			return nil, fmt.Errorf("观察时点缺少对应样本")
+		}
+		for _, r := range rows {
+			if k != "yzt" || r["pct"] != nil && r["level"].(int) > 0 {
+				selected[str(r["code"])] = true
+			}
+		}
+	}
+	var rows []quote
+	for _, q := range f.rows {
+		if selected[q.Code] {
+			rows = append(rows, q)
+		}
+	}
+	return sampleMembers(rows, "all")
+}
+
 func replayFrame(day, prev, until string) (*frame, error) {
 	return memo("replay"+day+until, postTTL(day, 15*time.Minute), func() (*frame, error) {
 		a, e := rebuild(day, prev, until, observationStep, day == today())
@@ -501,7 +532,7 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 		if g == "above" && f.stats["abovePct"] == nil {
 			return nil, fmt.Errorf("缺有效成交均价")
 		}
-		list, e := sampleMembers(f.rows, g)
+		list, e := f.members(g)
 		if e != nil {
 			return nil, e
 		}
@@ -605,7 +636,6 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 		}
 		result["start"], result["end"], result["at"], result["limitCoverage"] = f.start, f.end, f.at, f.limitCoverage
 		result["feed"] = feedStatus()
-		result["publishedMs"] = f.published
 		result["current"] = day == today() && sourceClock(day, iso(day)+" "+f.start, phase, now()) && (result["feed"].(obj)["sampleAt"] == f.at && result["feed"].(obj)["sampleReceived"] == true || result["feed"].(obj)["stale"] != true && result["feed"].(obj)["at"] == f.at)
 	}
 	return result, nil

@@ -105,26 +105,30 @@ func (q *quoteFeed) status() (obj, <-chan struct{}) {
 	return q.statusLocked(), q.changed
 }
 func (q *quoteFeed) statusLocked() obj {
-	s := maps.Clone(q.state)
-	s["version"] = q.version
-	s["available"] = false
-	s["serverMs"] = time.Now().UnixMilli()
+	// Timing and sampler counters stay on /stats. Quote consumers need the
+	// session, observed coverage and errors from the current attempt.
+	s := obj{"version": q.version, "available": false}
+	for k, v := range q.state {
+		switch k {
+		case "date", "phase", "stage", "preferLive", "sampleReceived", "attemptCoverage", "staleCodes", "error":
+			s[k] = v
+		default:
+			if strings.HasSuffix(k, "Error") {
+				s[k] = v
+			}
+		}
+	}
 	if f := q.partial; f != nil && f.date == s["date"] {
 		s["sampleAt"] = f.at
-		s["samplePublishedMs"] = f.published
 		s["sampleCount"] = len(f.rows)
 	}
 	if len(q.frames) > 0 && (s["date"] == nil || s["date"] == q.frames[0].date) {
 		f := q.frames[0]
 		s["at"], s["day"], s["end"], s["start"] = f.at, f.date, f.end, f.start
-		s["publishedMs"] = f.published
 		s["available"] = true
 		s["valid"], s["directory"] = len(f.rows), f.total
 		s["stale"] = s["error"] != nil || !sourceClock(f.date, iso(f.date)+" "+f.start, str(s["phase"]), now())
 		s["coverage"] = f.coverage
-		if stamp, e := time.ParseInLocation(time.DateTime, iso(f.date)+" "+f.end, sh); e == nil {
-			s["lastSourceAgeMs"] = now().Sub(stamp).Milliseconds()
-		}
 		if s["staleCodes"] == nil {
 			s["staleCodes"] = f.lagging
 		}
@@ -134,6 +138,25 @@ func (q *quoteFeed) statusLocked() obj {
 		s["minute"] = closed.last
 	}
 	closed.Unlock()
+	return s
+}
+
+func (q *quoteFeed) stats() obj {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	s := q.statusLocked()
+	maps.Copy(s, q.state)
+	s["serverMs"] = time.Now().UnixMilli()
+	if s["sampleAt"] != nil {
+		s["samplePublishedMs"] = q.partial.published
+	}
+	if s["available"] == true {
+		f := q.frames[0]
+		s["publishedMs"] = f.published
+		if stamp, e := time.ParseInLocation(time.DateTime, iso(f.date)+" "+f.end, sh); e == nil {
+			s["lastSourceAgeMs"] = now().Sub(stamp).Milliseconds()
+		}
+	}
 	return s
 }
 func feedStatus() obj        { s, _ := stream.status(); return s }
@@ -319,7 +342,6 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 	var capital equityData
 	var stList map[string]bool
 	var capitalErr, stErr error
-	meta["requested"] = len(codes)
 	var t, idx, bounds table
 	var idxErr, bandErr, errorPrior error
 	var prior map[string][]poolRow
@@ -372,18 +394,12 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 		meta["capitalError"] = capitalErr.Error()
 	}
 	f.depth = make(map[string]l1, len(t.Items))
-	gaps := 0
 	for _, r := range t.Items {
 		book := slices.Clone(r[10:])
-		gap := false
 		for i, x := range book {
 			if !numberPresent(x) || num(x) < 0 {
 				book[i] = nil
-				gap = true
 			}
-		}
-		if gap {
-			gaps++
 		}
 		// The BSE supplied num=0 even for positive volume and value.
 		var rawTrades any
@@ -392,21 +408,12 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 		}
 		f.depth[str(r[0])] = l1{Time: str(r[2]), RawTrades: rawTrades, Trades: book[0], Bid: book[1], BidSize: book[2], Ask: book[3], AskSize: book[4]}
 	}
-	meta["level1Gaps"] = gaps
-	matched, conflicts := 0, 0
 	for _, row := range bounds.Items {
 		c := str(row[0])
 		if num(row[3]) > num(row[2]) && num(row[2]) > num(row[4]) && num(row[4]) > 0 {
 			f.limits[c] = [2]float64{num(row[3]), num(row[4])}
 		}
-		if x, ok := f.shares[c]; ok && x.upper > 0 && x.lower > 0 {
-			matched++
-			if x.upper != num(row[3]) || x.lower != num(row[4]) {
-				conflicts++
-			}
-		}
 	}
-	meta["premarketMatched"], meta["limitConflicts"] = matched, conflicts
 	for i := range f.rows {
 		f.rows[i].Spell = d.Names[f.rows[i].Code].Spell
 	}
@@ -530,7 +537,7 @@ func (q *quoteFeed) step() time.Duration {
 			e = fmt.Errorf("等待时段末快照，数据仅到 %s", f.end)
 		}
 		delay := q.finish(f, e, info, time.Since(start))
-		refreshMinute(day, previousDay(days, day), cutoff(day, now()))
+		refreshMinute(day, cutoff(day, now()))
 		return delay
 	}
 	q.mu.Lock()
@@ -566,7 +573,6 @@ func feedReport(code string) obj {
 		f = stream.partial
 		s["marketAt"] = s["at"]
 		s["at"], s["start"], s["end"], s["day"], s["coverage"], s["sampleOnly"] = f.at, f.start, f.end, f.date, f.coverage, true
-		s["publishedMs"] = f.published
 	}
 	if f != nil {
 		s["observed"] = slices.Clone(stream.tape)
@@ -626,9 +632,6 @@ func (f *frame) dayBar(code string) obj {
 		}
 		if b, ok := f.limits[code]; ok {
 			bar["upLimit"], bar["downLimit"], bar["limitSource"] = b[0], b[1], "stk_limit"
-			if x, ok := f.shares[code]; ok && x.upper > 0 && x.lower > 0 {
-				bar["premarketBandsMatch"] = x.upper == b[0] && x.lower == b[1]
-			}
 		}
 		return bar
 	}

@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { blindRun, chartSelection, resumeChart, openChart } from './panels/superchart/open'
 const ChartHost = lazy(() => import('./panels/superchart'))
-import { useState, useEffect, useLayoutEffect } from 'react'
+import { useState, useEffect, useLayoutEffect, useContext } from 'react'
 import './panels'
 import './commands/canvas'
 import './commands/layout'
@@ -18,6 +18,7 @@ import { addBlank } from './canvas/fill'
 import { ToastHost } from './shell/ToastHost'
 import { LayoutTabs } from './shell/LayoutTabs'
 import { Search } from './shell/Search'
+import { ReplaySlider } from './shell/ReplaySlider'
 import { app } from './core/appState'
 import { useStore } from './core/store'
 import { hydrate, startAutoSave, saveState } from './core/persist'
@@ -26,84 +27,15 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight, Sun, Moon, X, RefreshCw } from 'lucide-react'
 import './styles/base.css'
 import { backend, iso, type Calendar, type Point } from './core/backend'
-import { Context, useMarket, useScene, type Pick } from './core/projection'
+import { Context, useMarket, type Pick } from './core/projection'
 import { wakeActiveFeeds } from './core/feed'
 import { queryClient } from './core/queryClient'
 import { Members, type Sample } from './views/Members'
 
 import { FeedNotice, CurrentSession } from './core/FeedNotice'
-function Settlement({ data }: { data: NonNullable<Calendar['closeStatus']> }) {
-  const label = (v: typeof data.dailyBasic) =>
-    v.state === 'observed' ? '已报' : v.state === 'pending' || v.state === 'unknown' ? '待核' : v.state === 'partial' ? '部分' : v.state === 'empty' ? '空' : v.state === 'reported' ? '已报' : '齐'
-  const pools = [data.pools.zt, data.pools.zb, data.pools.dt, data.pools.yzt]
-  const pending = pools.some((p) => p.state === 'unknown' || p.state === 'partial')
-  return (
-    <span title={'涨停 / 炸板 / 跌停 / 昨板反馈 ' + pools.map((p) => label(p) + (p.rows ?? '')).join(' / ') + '。炸板仅按正式源返回，无法从日线确认完整性。'}>
-      日线{label(data.daily)}{!!data.daily.unconfirmed && ' · 未证实 ' + data.daily.unconfirmed}{!!data.daily.conflicts && ' · 成交冲突 ' + data.daily.conflicts} · 停牌 {data.daily.suspended} · 指标{label(data.dailyBasic)} · 四池{pending ? '待核' : '已报'} · 资金{label(data.moneyflow)}
-    </span>
-  )
-}
 function Workspace() {
-  const { snapshot, process, trend, pick } = useScene()
-  const s = snapshot.data,
-    p = process.data
   return (
     <>
-      <div
-        className="num flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1 text-[11.5px] text-muted"
-        role="status"
-      >
-        <FeedNotice />
-        {s ? (
-          <>
-            <b className="font-medium text-fg">
-              {iso(s.date)} {s.live ? s.start + '–' + s.end : s.cutoff} ·{' '}
-              {s.replay ? '回放' : s.stage}
-              {(s.phase === '盘前' || s.phase === '休市') && ' · 上日收盘'}
-              {s.live && !s.current && (s.phase === '盘中' || s.phase === '午休') && ' · 非当前报价'}
-            </b>
-            {snapshot.error && <span className="text-warn">更新失败 · 保留上次报价 {snapshot.error}</span>}
-            <span>
-              {s.market.error ? <strong className="text-warn">当日日线未到　</strong> : s.sampleOnly && <strong className="text-warn">样本行情 · 非全市场　</strong>}
-              {(s.market.traded ?? s.market.total).toLocaleString('zh-CN')} 家有效成交
-              {!!s.market.coverage?.expected && <span> / 应观察 {s.market.coverage.expected} 家</span>}
-              {s.market.traded !== undefined && s.market.traded !== s.market.total && ' · 可算涨跌 ' + s.market.total}
-              {s.market.amountCount != null && s.market.traded != null && s.market.amountCount < s.market.traded && ' · 有成交额 ' + s.market.amountCount + ' 家'}
-              {!!s.market.coverage?.noTrade && ' · 未成交 ' + s.market.coverage.noTrade}
-              {!!s.market.coverage?.firstDayReferences && ' · 首日按参考价 ' + s.market.coverage.firstDayReferences + ' 家'}
-            </span>
-            <span>
-              {s.estimated
-                ? '限价推算 ' + s.limitCoverage + ' 家 · ' + (s.replay ? '含 ST' : '不含 ST') + ' · 非正式池'
-                : '盘后 · 池不含 ST'}
-            </span>
-            {s.closeStatus && <Settlement data={s.closeStatus} />}
-            {p?.closeDetails?.length ? (
-              <button className="text-link" title="查看收盘数据详情。分时保留原始时间，回放不回填。"
-                onClick={() => pick('收盘数据详情 · 15:01 末价及累计额与日线一致', p.closeDetails!)}>
-                15 分钟重算 · {p.returnedCodes} / {p.requestedCodes} · 数据详情
-              </button>
-            ) : (
-              <span>
-                {s.live && p?.closedCount ? (p.closedCount+" 个闭合分钟 · "+(p.unavailable || "与历史序列合并")) : process.error ||
-                  p?.unavailable ||
-                  (p ? `15 分钟重算 · ${p.returnedCodes} / ${p.requestedCodes}` : '正在恢复分钟过程')}
-              </span>
-            )}
-            {!!p?.differences?.length && (
-              <button
-                className="text-warn"
-                title="按行情源原始时间戳比较，15:00 之后的记录不回填。点击查看日线与分钟末价。"
-                onClick={() => pick('15:00 末价与日线不同', p.differences!)}
-              >
-                {p.differences.length} 股分钟末价与日线不同
-              </button>
-            )}
-            <Search />
-            <span title={'请求 ' + s.requested}>Tushare · 上海时间</span>
-          </>
-        ) : null}
-      </div>
       <div className="flex min-h-0 flex-1">
         <PanelLibrary />
         <Canvas />
@@ -112,29 +44,33 @@ function Workspace() {
       <StageHost />
       <LayoutCenter />
       <ToastHost />
-      <footer className="flex flex-wrap items-center gap-x-5 border-t border-line px-4 py-1.5 text-[11px] text-muted">
-        <span>{trend.error || '指数与成交按分钟 · 广度优先取 15 分钟，实时补闭合末价 · 含 ST'}</span>
-        <span>触板未封按累计最高价与末价判断，与正式炸板池分列</span>
-        <span className="ml-auto">连板基数取上日正式涨停池</span>
-      </footer>
     </>
   )
 }
-function Market({ point, change }: { point: Point; change: (day: string) => void }) {
+function Market({ point, change, calendarError }: { point: Point; change: (day: string) => void; calendarError: string }) {
   const cursor = useStore(blindRun, (s) => s?.point)
-  const scene = useMarket(cursor ?? point, !!cursor)
+  const scene = useMarket(cursor ?? point, !!cursor, useContext(CurrentSession))
   const chart = useStore(chartSelection, (s) => s)
   const [selection, show] = useState<Sample | null>(null)
+  useEffect(() => show(null), [point.date, point.until])
   const pick: Pick = (title, rows, base, date) => show({ title, rows, base, date })
   return (
-    <Context.Provider value={{ ...scene, blind: !!cursor, pick, change }}>
-      {!cursor && <Workspace />}
-      {chart && (
-        <Suspense fallback={<div className="fixed inset-0 z-50 bg-panel p-6">加载超级图表…</div>}>
-          <ChartHost />
-        </Suspense>
+    <Context.Provider value={{ ...scene, blind: !!cursor, pick, change, calendarError }}>
+      {!cursor && (
+        <div className="flex shrink-0 items-center gap-3 px-4 py-1 text-xs text-muted">
+          <FeedNotice key={point.date + (point.until ?? '')} />
+          {!chart && <Search />}
+        </div>
       )}
-      {!cursor && selection && (
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {!cursor && <Workspace />}
+        {chart && (
+          <Suspense fallback={<div className="absolute inset-0 z-50 bg-panel p-6">加载超级图表…</div>}>
+            <ChartHost />
+          </Suspense>
+        )}
+      </div>
+      {!cursor && scene.snapshot.data && selection && (
         <Members key={selection.title} sample={selection} close={() => show(null)} icon={<X size={16} />} />
       )}
     </Context.Provider>
@@ -172,7 +108,7 @@ function App() {
     const update = async () => {
       if (blindRun.get() || document.hidden || document.querySelector('dialog[open]')) return
       try {
-        const c = await backend().calendar()
+        const c = await backend().calendar(!calendar)
         if (disposed) return
         setCalendar(c)
         error('')
@@ -190,7 +126,7 @@ function App() {
         if (!disposed) error(String(e))
       }
     }
-    if (!calendar) void update()
+    if (!calendar || (calendar.phase === '已收盘' && !calendar.closeStatus)) void update()
     document.addEventListener('visibilitychange', update)
     window.addEventListener('market-calendar',update)
     const timer = setInterval(update,60000)
@@ -211,14 +147,17 @@ function App() {
   const point = { ...selected, date: selected.date || calendar.date }
   const i = calendar.days.indexOf(point.date)
   const change = (date: string, until?: string) => {
-    const params = new URLSearchParams()
-    if (date === calendar.date && until && until > calendar.cutoff) until = undefined
+    const params = new URLSearchParams(location.search)
+    if (date === calendar.date && until && until > calendar.cutoff) until = available.at(-1)
     if (date) params.set('date', date)
+    else params.delete('date')
     if (until) params.set('until', until)
+    else params.delete('until')
     history.pushState(null, '', '/' + (params.size ? '?' + params : ''))
     select({ date, until })
   }
-  const last = point.date === calendar.date ? calendar.cutoff : '15:00'
+  const available = calendar.slots.filter((k) => k <= calendar.cutoff)
+  const slots = point.date === calendar.date ? available : calendar.slots
   return (
     <div className="flex h-full flex-col">
       <header className="flex min-h-12 flex-wrap items-center gap-2 border-b border-line bg-panel px-4 py-2">
@@ -279,21 +218,18 @@ function App() {
                 <ChevronRight size={14} />
               </button>
             </div>
-            <select
-              className="rounded-ctl bg-tile px-2 py-1"
-              aria-label="观察时点"
-              value={point.until || ''}
-              onChange={(e) => change(point.date, e.target.value || undefined)}
+            <button
+              className={point.until ? 'btn btn-pri' : 'btn'}
+              aria-expanded={!!point.until}
+              aria-controls={point.until ? 'market-replay' : undefined}
+              disabled={!point.until && !slots.length}
+              title={!point.until && !slots.length ? '尚无可回放的观察时点' : undefined}
+              onClick={() => point.until
+                ? change(point.date === calendar.date ? '' : point.date)
+                : change(point.date, slots.at(-1))}
             >
-              <option value="">{calendar.preferLive && point.date === calendar.date ? '当日快照' : '盘后收盘'}</option>
-              {calendar.slots
-                .filter((k) => k <= last)
-                .map((k) => (
-                  <option key={k} value={k}>
-                    {k} 回放
-                  </option>
-                ))}
-            </select>
+              {point.until ? '关闭回放' : '回放'}
+            </button>
             <button className="px-2 text-link" onClick={() => change('')}>
               最新交易日
             </button>
@@ -306,9 +242,11 @@ function App() {
           </>
         )}
       </header>
-      {err && <div className="text-warn">{err}</div>}
+      {!cursor && point.until && (
+        <ReplaySlider key={point.date} slots={slots} until={point.until} onCommit={(time) => change(point.date, time)} />
+      )}
       <CurrentSession.Provider value={!!calendar.preferLive && point.date === calendar.date && !point.until}>
-        <Market key={JSON.stringify(point) + version} point={point} change={(d) => change(d)} />
+        <Market key={version} point={point} change={(d) => change(d)} calendarError={err} />
       </CurrentSession.Provider>
     </div>
   )

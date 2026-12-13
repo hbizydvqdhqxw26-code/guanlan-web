@@ -1,4 +1,4 @@
-import { useScene } from '../core/projection'
+import { useCycle, useScene } from '../core/projection'
 import type { CycleDay } from '../core/backend'
 import { shortDate, fmtPct, dirClass } from '../lib/format'
 
@@ -15,7 +15,8 @@ const fields: [keyof CycleDay, string, 'pct' | 'share' | 'count'][] = [
   ['premium', '昨板均涨', 'pct'],
 ]
 export function Comparison() {
-  const { cycle, snapshot, pick, change } = useScene()
+  const { snapshot, pick, change } = useScene()
+  const cycle = useCycle()
   const s = snapshot.data
   if (!cycle.data || !s) return <div className="m-auto text-muted">{cycle.error || '读取前十个交易日…'}</div>
   const rows = cycle.data.rows.slice().reverse()

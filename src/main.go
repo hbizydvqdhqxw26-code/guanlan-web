@@ -35,6 +35,7 @@ var help = `观澜 Web • 本机行情研究
   observe [date=YYYYMMDD | mode=live] [group=up|down|flat|above|all|bin.gt7] 快照名单须带 asof=返回的at
   desk view=stocks|boards|members|flow|minute|sparks|kline [date=YYYYMMDD] [until=11:00] [board=BK1033.DC] [code=300750.SZ]
   trend 同时获取指数分时和沪深成交进度
+  observe date=YYYYMMDD until=11:00 group=atUp|atDown|offHigh|touched|priorMatched 过程名单
   cycle | pulse [date=YYYYMMDD | mode=live] [idx=0..4] 十日对照及分钟重算；与 observe 均可指定 until=11:00 回放
   flow [direction=out] 盘后资金流
   papers code=300750.SZ kind=notice|report
@@ -60,7 +61,7 @@ func query(route string, p url.Values) (any, error) {
 	if route == "stats" {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
-		return obj{"httpReads": webReads.snapshot(), "datasets": datasetReads.snapshot(), "tushare": apiAttempts.snapshot(), "rawCache": rawHits.snapshot(), "pid": os.Getpid(), "heapMiB": round(float64(m.HeapAlloc)/1048576, 2), "external": netCalls.Load(), "diskHits": reads.Load(), "memoryHits": hits.Load(), "joined": joins.Load(), "computations": builds.Load(), "help": help}, nil
+		return obj{"feed": stream.stats(), "httpReads": webReads.snapshot(), "datasets": datasetReads.snapshot(), "tushare": apiAttempts.snapshot(), "rawCache": rawHits.snapshot(), "pid": os.Getpid(), "heapMiB": round(float64(m.HeapAlloc)/1048576, 2), "external": netCalls.Load(), "diskHits": reads.Load(), "memoryHits": hits.Load(), "joined": joins.Load(), "computations": builds.Load(), "help": help}, nil
 	}
 	code := full(strings.ToUpper(p.Get("code")))
 	if code != "" && !validCode.MatchString(code) {
@@ -97,7 +98,7 @@ func query(route string, p url.Values) (any, error) {
 	}
 	if route == "calendar" {
 		s := session(dates)
-		if s["phase"] == "已收盘" {
+		if s["phase"] == "已收盘" && p.Get("clock") != "1" {
 			s["closeStatus"], _ = closing(dates[0])
 		}
 		return s, nil
@@ -177,8 +178,6 @@ func query(route string, p url.Values) (any, error) {
 			points := []obj{}
 			for _, x := range q["rows"].([]obj) {
 				if x["median"] != nil {
-					delete(x, "detail")
-					delete(x, "members")
 					points = append(points, x)
 				}
 			}

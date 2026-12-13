@@ -76,7 +76,7 @@ async function run() {
   try {
     details.pid = (await api('stats')).pid
     await p.goto(url + '/?date=20261211')
-    await waitText(p.locator('[role=status]').first(), '5,579')
+    await waitText(p.locator('[role=status]').first(), '已覆盖 5,579/5,579')
     details.first = Date.now() - start
     if (mode === 'save') {
       await tab('布局中心')
@@ -118,7 +118,7 @@ async function run() {
       await waitText(selector('分时'), '241 点')
       await shot('restore')
     } else {
-      await waitText(p.locator('[role=status]').first(), '15 分钟重算')
+      await selector('超级图表').locator('canvas').first().waitFor()
       const ct = selector('板块成分股'),
         bd = selector('板块排行'),
         k = selector('日 K'),
@@ -132,6 +132,11 @@ async function run() {
       assert.equal(await p.locator('dialog tbody tr').count(), 57)
       await shot('member-list')
       await p.keyboard.press('Escape')
+      await max('超级图表')
+      await waitText(p.locator('[data-maximized=true]'), '已覆盖 5,579/5,579')
+      await shot('superchart')
+      await back()
+      await add('comparison')
       await max('市场与短线 · 逐日对照')
       await shot('comparison')
       await back()
@@ -252,7 +257,7 @@ async function run() {
       await waitText(st, '241 点')
       await shot('context')
       await p.getByLabel('关闭浮窗').click()
-      await p.selectOption('[aria-label=观察时点]', '11:00')
+      await require('./replay_controls.cjs').setObservation(p, '11:00')
       await waitText(ct, '2026-12-10 成分')
       await waitText(k, '仅至上个收盘日 2026-12-10')
       await waitText(m, '11:00')
@@ -263,9 +268,9 @@ async function run() {
       await waitText(ct, '2026-12-07 成分')
       await waitText(k, '仅至上个收盘日 2026-12-07')
       await waitText(m, '2026-12-08')
-      assert.equal(await p.locator('[aria-label=观察时点]').inputValue(), '11:00')
+      assert.equal(await p.locator('[aria-label=观察时点]').getAttribute('aria-valuetext'), '11:00')
       await shot('switch')
-      await p.selectOption('[aria-label=观察时点]', '')
+      await require('./replay_controls.cjs').setObservation(p, '')
       await waitText(ct, '2026-12-08 成分')
       await waitText(k, '2026-12-08')
       await waitText(m, '最新 15:00')

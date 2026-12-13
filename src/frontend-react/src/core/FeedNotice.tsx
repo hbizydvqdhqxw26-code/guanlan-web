@@ -1,26 +1,22 @@
-import { useEffect, useState, useRef, createContext, useContext } from 'react'
+import { useEffect, useRef, createContext, useContext } from 'react'
 import { wakeActiveFeeds, feedStats } from './feed'
 import { useScene } from './projection'
+import { iso } from './backend'
 
-type Notice = {
+export type Notice = {
   version: number
+  disconnected?: boolean
   date?: string
+  day?: string
   at?: string
   sampleAt?: string
-  sampleReceived?: boolean
-  samplePublishedMs?: number
-  phase?: string
   preferLive?: boolean
-  publishedMs?: number
   stale?: boolean
-  end?: string
-  stError?: string
-  level1Gaps?: number
   staleCodes?: number
   error?: string
+  stockError?: string
   indexError?: string
   limitError?: string
-  priorError?: string
   minute?: { time: string; covered?: number; error?: string; swError?: string }
 }
 
@@ -28,9 +24,7 @@ type Notice = {
 export const CurrentSession = createContext(false)
 export function FeedNotice() {
   const active = useContext(CurrentSession)
-  const { snapshot, point } = useScene()
-  const [notice, set] = useState<Notice>()
-  const [lost, offline] = useState(false)
+  const { snapshot, point, notice: latest, setNotice } = useScene()
   const rendered = useRef(snapshot.data?.at)
   rendered.current = snapshot.data?.at
   useEffect(() => {
@@ -42,12 +36,13 @@ export function FeedNotice() {
       link?.close()
       if (document.hidden) return
       const source = (link = new EventSource('/api/versions'))
-      source.onerror = () => offline(true)
+      source.onerror = () => {
+        if (source === link) setNotice((prev) => ({ version: 0, ...prev, disconnected: true }))
+      }
       source.onmessage = (ev) => {
         if (source !== link) return
         const n: Notice = JSON.parse(ev.data)
-        offline(false)
-        set(n)
+        setNotice(n)
         if (n.date && (n.date !== point.date || !n.preferLive)) {
           window.dispatchEvent(new Event('market-calendar'))
           return
@@ -55,7 +50,7 @@ export function FeedNotice() {
         const at = n.sampleAt ?? n.at
         if (at && at !== last && at !== rendered.current) {
           performance.clearMarks('quote-received')
-          performance.mark('quote-received', { detail: { at, published: n.sampleAt ? n.samplePublishedMs : n.publishedMs } })
+          performance.mark('quote-received', { detail: { at } })
           performance.clearMarks('quote-rendered')
           if (last || !feedStats().some((x) => x.key.startsWith('web:observe:') && x.inflight))
             wakeActiveFeeds((k) => k.startsWith('web:observe:'))
@@ -72,9 +67,10 @@ export function FeedNotice() {
     document.addEventListener('visibilitychange', connect)
     return () => {
       link?.close()
+      link = undefined
       document.removeEventListener('visibilitychange', connect)
     }
-  }, [active, point.date])
+  }, [active, point.date, setNotice])
   useEffect(() => {
     if (!active || !snapshot.data?.at) return
     const id = requestAnimationFrame(() => {
@@ -84,29 +80,51 @@ export function FeedNotice() {
     })
     return () => cancelAnimationFrame(id)
   }, [active, snapshot.data?.at])
-  if (!snapshot.data && !lost && (!active || !notice?.error)) {
-    return <span>{snapshot.error || '读取交易日行情…'}</span>
-  }
-  if (!active) return null
-  const warning = lost
-    ? '通知中断，正在重连'
-    : notice?.error ||
-      (notice?.stale ? '源行情已过期' : notice?.stError || notice?.indexError || notice?.limitError || notice?.priorError)
+  const s = snapshot.data
+  const notice = active ? latest ?? s?.feed : s?.feed
   return (
-    <span
-      data-quote-frame={snapshot.data?.at}
-      data-quote-version={notice?.version}
-      className={warning ? 'text-warn' : 'text-muted'}
-      title={notice?.minute?.error || '行情版本由服务发布，分钟按实际返回时点更新'}
-    >
-      {notice?.sampleAt ? (lost ? '部分行情 · 通知中断' : notice.sampleReceived ? '部分行情' : '更新失败 · 保留上次样本') : warning ? (notice?.at ? '保留上次结果 ' + (notice.end ?? '') : '市场行情尚不可用') + ' · ' + warning : notice?.at ? '行情 v' + notice.version : '等待首帧'}
-      {!!notice?.level1Gaps && ' · 盘口缺项 ' + notice.level1Gaps + ' 家'}
-      {!!notice?.staleCodes && ' · 滞后或异日 ' + notice.staleCodes + ' 家'}
-      {notice?.minute?.error
-        ? ' · 闭合分钟缺失'
-        : notice?.minute?.covered
-          ? ' · 分钟 ' + notice.minute.time + ' / ' + notice.minute.covered
-          : ''}
-    </span>
+    <div role="status" data-quote-frame={s?.at} data-quote-version={notice?.version}
+      className="num flex flex-wrap items-center gap-x-3 gap-y-1">
+      <MarketAlerts />
+    </div>
+  )
+}
+
+// The workstation and fullscreen chart share the same clock and coverage.
+export function MarketAlerts() {
+  const { snapshot, point, streamStatus, calendarError } = useScene()
+  const s = snapshot.data
+  const notice = streamStatus ?? s?.feed
+  const coverage = s?.market.coverage
+  const dates = [s?.date, notice?.date, notice?.day]
+  const error = snapshot.error || notice?.error || notice?.stockError || notice?.indexError ||
+    notice?.limitError || notice?.minute?.error || notice?.minute?.swError
+  const warnings = [
+    calendarError && '交易日历更新失败',
+    dates.some((d) => d && d !== point.date) && '行情日期不一致',
+    notice?.disconnected && '行情通知中断，正在重连',
+    (notice?.stale || (s?.live && s.current === false && (s.phase === '盘中' || s.phase === '午休'))) && '行情已过期',
+    !!notice?.staleCodes && '部分报价滞后或异日',
+    (s?.sampleOnly || coverage?.truncated || coverage?.state === 'partial' || notice?.sampleAt) && '样本不全',
+    s?.market.error && '当日日线未到',
+    error && ('更新失败 · ' + error),
+  ].filter(Boolean)
+  const phase = s?.replay ? '回放' : s?.stage || s?.phase
+  const covered = coverage?.valid ?? s?.market.traded ?? s?.market.total
+  const expected = coverage?.expected
+  return (
+    <div className="num flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+      <span className="font-medium text-fg">
+        {iso(s?.date || point.date)} {s ? (s.live ? s.end || s.cutoff : s.cutoff) : point.until}
+        {phase && ' · ' + phase}
+        {!s && !snapshot.error && ' 读取交易日行情…'}
+      </span>
+      {covered != null && <span>已覆盖 {covered.toLocaleString('zh-CN')}{expected ? '/' + expected.toLocaleString('zh-CN') : ''}</span>}
+      {!!warnings.length && (
+        <strong role="alert" className="rounded-ctl bg-warn-bg px-2 py-1 text-warn ring-1 ring-warn/20">
+          {warnings.join(' · ')}
+        </strong>
+      )}
+    </div>
   )
 }

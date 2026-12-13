@@ -38,7 +38,7 @@ func readClosed(day, until string) (map[string]obj, obj) {
 	}
 	return out, closed.last
 }
-func refreshMinute(day, prev, until string) {
+func refreshMinute(day, until string) {
 	keys := sessionKeys(1, until)
 	if len(keys) == 0 {
 		return
@@ -71,7 +71,7 @@ func refreshMinute(day, prev, until string) {
 		parallel(func() { point, err = closedBreadth(day, key, direct) }, func() {
 			sw, swErr = memo("sw"+day+key, time.Minute, func() ([]obj, error) { return swNow(day) })
 		})
-		meta := obj{"time": key, "ms": time.Since(st).Milliseconds(), "source": "rt_min"}
+		meta := obj{"time": key, "source": "rt_min"}
 		closed.Lock()
 		if err != nil {
 			meta["error"] = err.Error()
@@ -96,14 +96,6 @@ func refreshMinute(day, prev, until string) {
 		stream.mu.Lock()
 		stream.notify()
 		stream.mu.Unlock()
-	}()
-	// Use the already tested incremental history reader, shared with /pulse.
-	// A provider may not publish today's stk_mins until after the close.
-	go func() {
-		slots := sessionKeys(observationStep, until)
-		if len(slots) > 0 {
-			_, _ = rebuild(day, prev, slots[len(slots)-1], observationStep, true)
-		}
 	}()
 }
 func closedBreadth(day, key string, read func(string, params, string) (table, error)) (obj, error) {

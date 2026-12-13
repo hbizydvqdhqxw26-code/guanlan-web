@@ -228,8 +228,7 @@ func TestReplayKeepsPricesWhenAmountMissing(t *testing.T) {
 		if r["up"] != 1 || r["atUp"] != 1 {
 			t.Fatal(r)
 		}
-		_, ok := r["detail"].(map[string]obj)[code]["amount"]
-		if ok != (i == 0) {
+		if r["members"] != nil || r["detail"] != nil || state[code].missingAmount != (i > 0) || state[code].amount != []float64{50, 0, 0}[i] {
 			t.Fatal("incorrect cumulative amount", r)
 		}
 	}
@@ -239,8 +238,8 @@ func TestIndependentShareFields(t *testing.T) {
 	const day = "20261211"
 	const code = "300750.SZ"
 	f := frame{date: day, rows: []quote{{Code: code, Close: 203.19}}, depth: map[string]l1{code: {Time: "2026-12-11 11:00:00"}}}
-	dup := []any{"000001.SZ", day, 110., 100., 10., 11., 9.}
-	row := []any{code, day, nil, 90., 202.12, nil, nil}
+	dup := []any{"000001.SZ", day, 110., 100.}
+	row := []any{code, day, nil, 90.}
 	data := table{Items: [][]any{dup, row, dup, {"bad"}}}
 	first := readEquity(day, data)
 	if len(first.rows) != 1 {

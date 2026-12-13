@@ -57,14 +57,14 @@ const report = { views: [], errors: [], drill: [] }
     await action()
     await p.waitForFunction(
       ([day, until]) =>
-        document.querySelector('[role=status]')?.innerText.includes('15 分钟重算') &&
+        document.querySelector('[role=status]')?.innerText.includes('已覆盖') &&
         document
           .querySelector('[role=status]')
           .innerText.replaceAll('-', '')
           .includes(day + ' ' + until) &&
         document.querySelectorAll('[data-panel="大盘温度"] canvas').length >= 2 &&
         document.querySelector('[data-rung="2"]') &&
-        document.querySelector('[data-panel*=逐日] table tbody tr'),
+        document.querySelector('[data-panel="超级图表"] canvas'),
       [day, until || '15:00'],
       { timeout: 155000 },
     )
@@ -112,11 +112,11 @@ const report = { views: [], errors: [], drill: [] }
     if (down != null) assert.equal(values[1], down)
     assert.equal(values[2], zt)
     const marketCalls = calls.filter(
-      (c) => !c.startsWith('calendar') && !c.startsWith('desk') && !c.startsWith('watch'),
+      (c) => !c.startsWith('calendar') && !c.startsWith('desk') && !c.startsWith('watch') && !c.startsWith('chart?') && c !== 'indicators',
     )
     assert.deepEqual(marketCalls.map((c) => c.split('?')[0]).sort(), ['cycle', 'observe', 'pulse', 'trend'])
     assert.equal(new Set(calls).size, calls.length)
-    for (const c of calls.filter((c) => !c.startsWith('calendar') && !c.startsWith('watch'))) {
+    for (const c of calls.filter((c) => !c.startsWith('calendar') && !c.startsWith('watch') && c !== 'indicators')) {
       const q = new URLSearchParams(c.split('?')[1])
       assert.equal(q.get('date'), day)
       assert.equal(q.get('until') || '', until)
@@ -159,7 +159,11 @@ const report = { views: [], errors: [], drill: [] }
     assert.match(await dialog.innerText(), /81–160/)
     assert.equal(report.drill.at(-1).requests.length, 1)
     await close()
-    const time = (value) => p.selectOption('[aria-label=观察时点]', value)
+    await p.locator('header').first().getByRole('button', {name:'回放', exact:true}).click()
+    await p.getByRole('status').filter({hasText: '15:00 · 回放'}).first().waitFor()
+    await p.waitForLoadState('networkidle')
+    req.length = 0
+    const time = (value) => require('./replay_controls.cjs').setObservation(p, value)
     const date = (value) => p.selectOption('[aria-label=交易日]', value)
     await view('20261211', '11:00', 1332, 4049, 37, () => time('11:00'), 'morning')
     const body = await p.locator('main').innerText()

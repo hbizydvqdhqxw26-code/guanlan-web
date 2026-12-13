@@ -1,4 +1,4 @@
-import {useScene,useMetrics,usePulse} from '../../core/projection'
+import {useScene,useTrend,useMetrics,usePulse} from '../../core/projection'
 import {medianSlots} from './pulse'
 import {useEffect, useMemo, useRef, useState} from 'react'
 import {useChartThemeVersion, useEChartsHost, type ECharts} from '../../views/EChartsHost'
@@ -438,7 +438,8 @@ function PosBadge({row}: {row?: MetricRow}) {
 }
 
 export function MarketTempView() {
-  const {trend,snapshot} = useScene()
+  const {snapshot} = useScene()
+  const trend = useTrend()
   const metricFeed = useMetrics()
   const pulse = usePulse()
   const positionRows = metricRows(metricFeed.data, 'markettemp')

@@ -7,7 +7,10 @@ import { get, iso } from '../../core/backend'
 import { useStore } from '../../core/store'
 import { useDesk, useStocks, useWatch, tsCode } from '../../core/desk'
 import { useScene } from '../../core/projection'
-import { app } from '../../core/appState'
+import { app, panelLink } from '../../core/appState'
+import type { PanelProps } from '../../core/panels'
+import { execute } from '../../core/commands'
+import { requestCloseMaximized } from '../../core/maximize'
 import { useFeed } from '../../core/feed'
 import { MinuteChart } from '../../views/MinuteChart'
 import { FeedGate, PanelFoot } from '../../canvas/PanelStates'
@@ -86,7 +89,13 @@ function Book({ code }: { code: string }) {
 }
 export default function ChartHost() {
   const sel = useStore(chartSelection, (s) => s)!
-  const { point, snapshot, blind } = useScene()
+  return <ChartView sel={sel} />
+}
+
+type ChartProps = Partial<PanelProps> & { sel: NonNullable<ReturnType<typeof chartSelection.get>> }
+
+export function ChartView({ sel, panel, maximized }: ChartProps) {
+  const { point, blind } = useScene()
   const watch = useWatch(!blind),
     stocks = useStocks(!blind)
   const theme = useStore(app, (s) => s.theme + '-' + s.upDown)
@@ -95,7 +104,7 @@ export default function ChartHost() {
     const q = quotes.get(item.code)
     return { ...item, name: q?.name || item.name, kind: '个股', price: q?.close ?? null, pct: q?.pct ?? null }
   }
-  const detached = (sel.day && sel.day !== point.date) || sel.until !== point.until || blind !== (sel.title === '盲训')
+  const detached = !panel && ((sel.day && sel.day !== point.date) || sel.until !== point.until || blind !== (sel.title === '盲训'))
   const list = useMemo(
     () => (detached ? [from({ code: sel.code, name: sel.code })] : sel.list.map(from)),
     [sel, quotes, detached],
@@ -109,6 +118,10 @@ export default function ChartHost() {
   const starred = useMemo(() => new Set((watch.data?.codes ?? []).map((c) => normalizeCode(c))), [watch.data])
   const select = (item: Target) => {
     if (!item) return
+    if (panel) {
+      void execute('link.setSymbol', { panelId: panel.id, link: panelLink(panel), code: item.code, name: item.name })
+      return
+    }
     chartSelection.set({
       ...sel,
       code: item.code,
@@ -149,8 +162,34 @@ export default function ChartHost() {
     { id: 'intraday', label: '分时', render: () => <Minute {...selected} /> },
     { id: 'book', label: '盘口', render: () => <Book code={sel.code} /> },
   ]
+  const chart = (
+    <SuperchartShowroomView
+      key={blind ? 'blind' : 'market'}
+      embedded
+      liveMarket
+      maximized={maximized}
+      onToggleFullscreen={panel ? () => {
+        if (maximized) requestCloseMaximized()
+        else void execute('panel.maximize', { panelId: panel.id })
+      } : undefined}
+      symbol={symbol}
+      themeKey={theme}
+      universe={list}
+      starredCodes={starred}
+      onToggleStar={(code) =>
+        blind ? showToast('盲训中已隔离自选') : void watch.toggle(code).catch((e) => showToast(String(e)))
+      }
+      onChangeSymbol={select}
+      onOpenStockContext={select}
+      onAddToUniverse={panel ? undefined : select}
+      drawerWidgets={widgets}
+      defaultTopWidgetId="watchlist"
+      defaultBottomWidgetId="overview"
+    />
+  )
+  if (panel) return chart
   return (
-    <section className="fixed inset-x-0 bottom-0 top-12 z-[40] bg-base text-fg flex flex-col" data-superchart="">
+    <section className="absolute inset-0 z-[40] bg-base text-fg flex flex-col" data-superchart="">
       <div className="flex items-center gap-3 border-b border-line px-3 py-1 bg-panel">
         <button className="btn inline-flex items-center gap-1" onClick={() => chartSelection.set(null)}>
           <X size={14} /> 返回工作台
@@ -175,31 +214,9 @@ export default function ChartHost() {
           {selected.name} · {tsCode(sel.code)}
         </b>
         <span className="text-muted">↑ ↓ 切换</span>
-        <span className="ml-auto num">
-          {iso(point.date)} · {point.until || (blind ? '收盘' : snapshot.data?.cutoff)}　
-          {blind ? '历史盲训' : point.until ? '历史回放' : snapshot.data?.stage}
-        </span>
+        {blind && <span className="ml-auto num">{iso(point.date)} · {point.until || '收盘'}　历史盲训</span>}
       </div>
-      <div className="flex-1 min-h-0 bg-panel">
-        <SuperchartShowroomView
-          key={blind ? 'blind' : point.date + point.until}
-          embedded
-          liveMarket
-          symbol={symbol}
-          themeKey={theme}
-          universe={list}
-          starredCodes={starred}
-          onToggleStar={(code) =>
-            blind ? showToast('盲训中已隔离自选') : void watch.toggle(code).catch((e) => showToast(String(e)))
-          }
-          onChangeSymbol={select}
-          onOpenStockContext={select}
-          onAddToUniverse={select}
-          drawerWidgets={widgets}
-          defaultTopWidgetId="watchlist"
-          defaultBottomWidgetId="overview"
-        />
-      </div>
+      <div className="flex-1 min-h-0 bg-panel">{chart}</div>
     </section>
   )
 }

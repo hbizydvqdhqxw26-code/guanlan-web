@@ -132,11 +132,11 @@ func TestCloseConsumptionBySymbol(t *testing.T) {
 				t.Error("snapshot availability", n)
 			}
 			v, e := observe(days, day, nil)
-			if e != nil || v["sampleOnly"] != partial || v["live"] != (n == 0) || n > 0 && v["market"].(obj)["traded"] != n || v["closeStatus"].(obj)["moneyflow"].(obj)["valid"] != 1 || v["emotion"].(obj)["ztCount"] != 0 {
+			if e != nil || v["sampleOnly"] != partial || v["live"] != (n == 0) || n > 0 && v["market"].(obj)["traded"] != n || v["closeStatus"].(obj)["moneyflow"] != nil || v["emotion"].(obj)["ztCount"] != 0 {
 				t.Fatal("market", n, e, v)
 			}
 			funds, e := workQuery(days, day, url.Values{"view": {"flow"}})
-			if e != nil || funds["coverage"] != 1 || funds["rows"].([]obj)[0]["code"] != b || funds["status"].(obj)["expected"] != 2 {
+			if e != nil || funds["status"].(obj)["valid"] != 1 || funds["coverage"] != 1 || funds["rows"].([]obj)[0]["code"] != b || funds["status"].(obj)["expected"] != 2 {
 				t.Error("funds should not wait for daily", n, e, funds)
 			}
 			list, e := workQuery(days, day, url.Values{"view": {"stocks"}})
