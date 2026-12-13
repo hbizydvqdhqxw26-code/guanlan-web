@@ -66,11 +66,13 @@ const evidence = { requests: [], errors: [], measure: [], quotes: [] }
       let count = 0,
         prev = ''
       while (Date.now() < end) {
-        const data = await api('feed?code=300750.SZ')
-        delete data.observed
-        const {feed} = await api('stats')
-        if (feed.version === data.version) Object.assign(data, feed)
-        const key = JSON.stringify([data.started, data.version, data.minute?.time, data.error, data.stale])
+        const quote = await api('feed?code=300750.SZ')
+        delete quote.observed
+        const { feed } = await api('stats')
+        // Partial samples advance independently. Keep the symbol's time and coverage.
+        const same = feed.date === quote.date && feed.version === quote.version && feed.sampleAt === quote.sampleAt
+        const data = same ? { ...feed, ...quote } : quote
+        const key = JSON.stringify([data.date, data.started, data.version, data.sampleAt, data.minute?.time, data.error, data.stale])
         if (key !== prev) {
           if (data.preferLive && !data.error && data.at && !evidence.probe) {
             const desk = await p.request.get(
