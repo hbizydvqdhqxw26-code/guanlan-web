@@ -6,7 +6,9 @@
 
 [看盘指南](#看盘指南) · [AI 查询指南](#ai-查询指南) · [数据口径](#数据口径) · [常见问题](#常见问题) · [维护与验证](#维护与验证)
 
-适用版本为 Windows 64 位 `3ab82f9`。唯一服务地址为 `http://127.0.0.1:17866/`。链接在运行观澜的电脑上生效。
+[正式规范索引](docs/README.md) · [数据字段](docs/市场数据.md) · [HTTP 与 CLI 参考](docs/接口.md) · [组件与图表](docs/业务组件.md) · [构建与验收](docs/运行验收.md)
+
+本机运行 [main 正式版](docs/运行验收.md#版本与范围) `563831d`，工作台、HTTP 和 CLI 共用 `http://127.0.0.1:17866/`。链接在运行观澜的电脑上生效。
 
 ## 先把页面打开
 
@@ -115,6 +117,8 @@ $chart.bars[-1] | Format-List day, close, rawClose, unfinished
 
 ## 数据口径
 
+以下是看盘时常用的读法。字段来源与适用时间查[市场数据](docs/市场数据.md)，分母与复权查[业务计算](docs/业务计算.md)，指标与预热查[技术指标](docs/技术指标.md)。
+
 | 现象 | 怎样解释 |
 |---|---|
 | 已收盘，部分数据仍缺 | 交易时段已经结束。日线、四池、资金可能分批到达或被修订，分别看各自的覆盖与时点 |
@@ -127,7 +131,7 @@ $chart.bars[-1] | Format-List day, close, rawClose, unfinished
 
 `feed` 的 `version` 代表全市场版本。`sampleAt` 是局部样本时点，`stale` 提醒报价可能过期。判断行情新鲜度时，分开看源端时间 `start` / `end`、快照标识 `at` 和 `/api/stats` 下同一快照的服务发布时间 `feed.publishedMs`。查询时间 `requested` 不能代替行情时间。
 
-`chart.bars` 的价格单位是元，成交量为手，成交额为元。`volumeShares` 的单位是股。`change_pct=0.5294` 表示上涨 0.5294%。`screen` 的金额和市值筛选阈值用亿元，返回值用元。
+股票 `chart.bars` 的价格单位是元，成交量为手，成交额为元。`volumeShares` 的单位是股。图表 `bars[].pct=0.5294` 与成分表 `packet.data.rows[].change_pct=0.5294` 都表示上涨 0.5294%。`screen` 的金额和市值筛选阈值用亿元，返回值用元。
 
 - HTTP 和 CLI 的 `desk view=boards` 共用字段。东财和申万的指数涨幅读 `quote.indexChangePct`，盘中成分聚合（`aggregate=true`）读 `quote.memberMedianPct`。两项均用百分点，原来混用的 `quote.changePct` 已拆分。`sectors` 东财排行和板块日 K 的 `pct` 仍是发布的指数涨幅。
 - 个股资金 `net`、成分股 `main_net` 和板块 `mainNet` 都以元返回。个股源以万元发布，板块源直接给元。
@@ -146,7 +150,7 @@ $chart.bars[-1] | Format-List day, close, rawClose, unfinished
 
 ## 维护与验证
 
-本地 `main` 是后续开发基线。运行、脚本与验收共用 17866。早期验收文档中的其他端口只代表当时的隔离环境。
+本地 `main` 是后续开发基线。日常运行使用 17866。另开隔离实例时，按[运行验收](docs/运行验收.md)配套使用相同端口的程序与 CLI。
 
 | 要核对的内容 | 从这里开始 |
 |---|---|
