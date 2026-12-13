@@ -1,7 +1,7 @@
 export interface MinuteSparkWire {
   code: string
   date: string
-  pre_close: number
+  pre_close?: number | null
   points: {time: string; pct?: number|null; price: number | null; volume?: number | null}[] | null
   provider?: string
   stale?: boolean

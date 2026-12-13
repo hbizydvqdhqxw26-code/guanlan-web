@@ -7,7 +7,7 @@ import { stage } from './stage'
 import { useStore } from './store'
 
 import {useVersionedFeed} from './useVersionedFeed'
-export type Envelope = { date: string; cutoff: string; anchor: string; aggregate?: boolean; compareFrom?: string; asOf?: string }
+export type Envelope = { code?: string; at?: string; date: string; cutoff: string; anchor: string; aggregate?: boolean; compareFrom?: string; asOf?: string }
 export type Quote = Stock & {
   prev: number
   ratio?: number
@@ -18,22 +18,29 @@ export type Quote = Stock & {
   pool?: string
 }
 export function useDesk<T>(view: string, params: Record<string, string | undefined> = {}, active = true) {
-  const { point, snapshot, blind } = useScene()
-  const args = { ...point, view, ...params }
+  const { point, snapshot, symbolPoint } = useScene()
+  const individual = view === 'minute' || (view === 'kline' && !params.board)
+  const args = { ...(individual ? symbolPoint : point), view, ...params }
+  if (view === 'chartSearch') args.asof = undefined
   // Published flows are independent of a retained pre-close quote.
   if (view === 'flow' && snapshot.data?.phase === '已收盘') args.asof = undefined
   // Frozen datasets do not change with each quote. Minute series share the cutoff.
-  const keyArgs = args.asof ? {...args,asof:undefined,live:true} : args
-  const key = active && (snapshot.data || (blind && view === 'minute')) ? 'web:desk:' + JSON.stringify(keyArgs) : null
-  const version = !point.asof || view === 'flow' || (view === 'kline' && params.board) ? undefined :
-    ['minute','sparks'].includes(view) || params.group==='sw' ? snapshot.data?.cutoff : point.asof
+  const keyArgs = individual ? { ...args, asof: undefined } : args.asof ? { ...args, asof: undefined, live: true } : args
+  const key = active && (individual || view === 'chartSearch' || snapshot.data)
+    ? 'web:desk:' + JSON.stringify(keyArgs) : null
+  const version = individual ? args.asof :
+    !args.asof || view === 'flow' || (view === 'kline' && params.board) ? undefined :
+    view === 'sparks' || params.group === 'sw' ? snapshot.data?.cutoff : args.asof
   const feed = useVersionedFeed<T & Envelope>(
     key, version,
     async () => {
       const data = await get<T & Envelope>('desk', args)
+      if (individual && (data.code !== params.code || (args.asof && data.at !== args.asof)))
+        throw new Error('行情标的或版本不符')
       return { data, asOf: iso(data.date) + ' ' + (data.asOf || data.cutoff + ':00') }
     },
     120000,
+    individual ? (data) => data.at : undefined,
   )
   return feed
 }

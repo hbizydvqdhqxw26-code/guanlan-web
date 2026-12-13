@@ -1,0 +1,150 @@
+// Chrome acceptance against a read-only local service. No response interception.
+const { chromium } = require(process.env.PW || 'playwright')
+const { setObservation } = require('./replay_controls.cjs')
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const fs = require('node:fs')
+const base = process.env.WEB_LIVE || 'http://127.0.0.1:17866'
+const out = path.resolve(__dirname, '../output/verify/replay')
+fs.mkdirSync(out, {recursive: true})
+
+async function run() {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true })
+  const p = await browser.newPage({locale: 'zh-CN', viewport: {width: 1680, height: 1100}})
+  const evidence = {chrome: browser.version(), errors: [], steps: [], requests: []}
+  const {errors, requests} = evidence
+  p.setDefaultTimeout(55000)
+  p.on('pageerror', e => errors.push(e.message))
+  p.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
+  p.on('response', r => { if (r.status() >= 400) errors.push([r.status(), r.url()]) })
+  p.on('request', r => {
+    const url = new URL(r.url())
+    if (url.pathname.startsWith('/api/')) requests.push(url.pathname.slice(5) + url.search)
+  })
+  const toolbar = p.locator('header').first()
+  const button = name => toolbar.getByRole('button', {name, exact: true})
+  const panel = name => p.locator('[data-panel="' + name + '"]').first()
+  const status = p.locator('[role=status]').first()
+  const slider = p.getByRole('slider', {name: '观察时点'})
+  const snapshot = async name => {
+    await p.waitForTimeout(400)
+    await p.screenshot({path: path.join(out, name + '.png')})
+    const step = [name, p.url(), await status.innerText({timeout:2000}).catch(() => '')]
+    console.log(step.join(' '))
+    evidence.steps.push(step)
+  }
+  const ready = async (day, until) => {
+    await status.getByText(/已覆盖/).waitFor()
+    await p.waitForFunction(([day, until]) => {
+      const caption = document.querySelector('[role=status]')?.innerText.replaceAll('-', '') || ''
+      return caption.includes(day) && (until ? caption.includes(until + ' · 回放') : !caption.includes('回放'))
+    }, [day, until])
+    assert.doesNotMatch(await status.innerText(), /行情版本|分钟重算|日线齐|有效成交|末价与日线|盘口缺项/)
+  }
+  try {
+    const cal = await (await p.request.get(base + '/api/calendar')).json()
+    const day = cal.date
+    const prior = cal.days[1]
+    evidence.clock = {day, phase: cal.phase, cutoff: cal.cutoff, slots: cal.slots}
+    await p.goto(base, {waitUntil: 'domcontentloaded'})
+    await ready(day)
+    assert.equal(await toolbar.getByLabel('交易日', {exact:true}).inputValue(), day)
+    assert.equal(await slider.count(), 0)
+    assert.equal(await toolbar.locator('select').count(), 1)
+    await snapshot('01-default')
+    assert.match(await status.innerText(), /已覆盖/)
+    assert.equal(await p.getByRole('button', {name: '行情状态详情'}).count(), 0)
+    await button('上一交易日').click()
+    await ready(prior)
+    await snapshot('03-previous')
+    await button('下一交易日').click()
+    await ready(day)
+    await toolbar.getByLabel('交易日', {exact:true}).selectOption(prior)
+    await ready(prior)
+    await button('回放').click()
+    await ready(prior, '15:00')
+    await setObservation(p, '')
+    await ready(prior)
+    assert.equal(new URL(p.url()).searchParams.get('date'), prior)
+    await button('最新交易日').click()
+    await ready(day)
+    await toolbar.getByText('个股行情', {exact:true}).first().click()
+    const minute = panel('分时'), k = panel('日 K'), board = panel('板块排行')
+    await p.getByLabel('搜索股票').fill('300750')
+    await p.getByRole('button', {name:/300750.SZ.*宁德时代/}).first().click()
+    await minute.getByText(/最新 15:00/).waitFor()
+    await k.getByText('周', {exact:true}).click()
+    await k.locator('select').first().selectOption('qfq')
+    await k.getByText(/根 ·/).first().waitFor()
+    const minuteBefore = await minute.elementHandle()
+    await button('回放').click()
+    await ready(day, '15:00')
+    const slots = cal.slots.filter(t => t <= cal.cutoff)
+    assert.equal(Number(await slider.getAttribute('max')), slots.length - 1)
+    assert.equal(slots[slots.indexOf('11:30')+1], '13:15')
+    await board.getByText(/15:00:00 成分聚合/).waitFor()
+    await snapshot('04-replay')
+    const start = requests.length
+    const observes = () => requests.slice(start).filter(r => r.startsWith('observe?'))
+    await setObservation(p, '11:00', async () => {
+      await p.waitForTimeout(350)
+      assert.match(await status.innerText(), /15:00/)
+      assert.match(await p.locator('#market-replay').innerText(), /11:00/)
+      assert.equal(new URL(p.url()).searchParams.get('until'), '15:00')
+      evidence.duringDrag = observes()
+      assert.deepEqual(observes(), [])
+      await snapshot('05-drag')
+    })
+    await ready(day, '11:00')
+    await board.getByText(/11:00:00 成分聚合/).waitFor()
+    await minute.getByText(/最新 11:00/).waitFor()
+    assert.match(await minute.innerText(), /宁德时代/)
+    assert.match(await minute.innerText(), /203.19/)
+    assert(await minuteBefore.evaluate(el => el.isConnected))
+    assert.equal(await k.getByText('周', {exact:true}).getAttribute('aria-pressed'), 'true')
+    assert.equal(await k.locator('select').first().inputValue(), 'qfq')
+    assert.equal(observes().length, 1)
+    const linked = requests.slice(start).filter(r => new URLSearchParams(r.split('?')[1]).get('until') === '11:00')
+    evidence.linked = linked
+    assert.deepEqual(linked.filter(r => /^(cycle|pulse|trend)\?/.test(r)), [])
+    for (const q of ['observe?', 'view=minute', 'view=boards', 'chart?', 'view=members']) {
+      assert(linked.some(r => r.includes(q)), q)
+    }
+    assert(linked.some(r => r.startsWith('chart?') && r.includes('period=102') && r.includes('adj=qfq')))
+    await snapshot('06-linked')
+    await minute.getByText(/超级图表/).click()
+    const chart = p.locator('[data-superchart]')
+    await chart.getByText(/203\.19/).first().waitFor()
+    await chart.getByText('分时', {exact:true}).first().click()
+    await chart.getByText(/最新 11:00/).waitFor()
+    await setObservation(p, '10:30')
+    await ready(day, '10:30')
+    await chart.getByText(/最新 10:30/).waitFor()
+    await chart.getByText(/201\.82/).first().waitFor()
+    assert.equal(await chart.locator('[data-chart-code]').getAttribute('data-chart-code'), 'sz300750')
+    await snapshot('07-chart')
+    await setObservation(p, '')
+    await ready(day)
+    await chart.getByText(/最新 15:00/).waitFor()
+    assert.equal(await slider.count(), 0)
+    assert(!new URL(p.url()).searchParams.has('until'))
+    await snapshot('08-closed')
+    await chart.getByText('返回工作台').click()
+    await minute.getByText(/最新 15:00/).waitFor()
+    await p.goto(base + '/?date=' + day + '&until=11:00&chart=300750.SZ')
+    await ready(day, '11:00')
+    await chart.getByText(/203\.19/).first().waitFor()
+    assert.equal(await slider.getAttribute('aria-valuetext'), '11:00')
+    await snapshot('09-url')
+    assert.deepEqual(errors, [])
+    evidence.ok = true
+  } catch (e) {
+    console.error(errors)
+    await snapshot('debug')
+    throw e
+  } finally {
+    fs.writeFileSync(path.join(out, 'chrome.json'), JSON.stringify(evidence, null, 2))
+    await browser.close()
+  }
+}
+run().catch(e => {console.error(e); process.exitCode = 1})

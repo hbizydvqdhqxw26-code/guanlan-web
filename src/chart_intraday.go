@@ -45,10 +45,6 @@ func (c *chartWindow) bindFrame(f *frame) error {
 	return nil
 }
 
-func validCandle(b studies.BarInput) bool {
-	return min(b.RawOpen, b.RawLow, b.RawClose) > 0 && b.RawLow <= min(b.RawOpen, b.RawClose) && b.RawHigh >= max(b.RawOpen, b.RawClose)
-}
-
 func (c chartWindow) developingBar() (studies.BarInput, string, error) {
 	if c.live && !c.index {
 		q := c.tick
@@ -66,8 +62,9 @@ func (c chartWindow) developingBar() (studies.BarInput, string, error) {
 		if len(q.stamp) != 8 || (q.stamp[:5] > c.until && c.until != "15:00") {
 			return b, "", fmt.Errorf("缺少截止时点以内的有效报价")
 		}
-		if !validCandle(b) {
-			return b, "", fmt.Errorf("该帧缺少可验证的日内高开低收")
+		checkPrices(&b)
+		if !finite(b.RawClose) && !finite(b.RawOpen) && !finite(b.RawHigh) && !finite(b.RawLow) && !finite(b.Volume) && !finite(b.Amount) {
+			return b, "", fmt.Errorf("该帧无成交数据")
 		}
 		return b, "rt_k " + q.stamp, nil
 	}
@@ -193,9 +190,7 @@ func (c chartWindow) aggregateMinutes(t table) (studies.BarInput, error) {
 			continue
 		}
 		m := studies.BarInput{RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5])}
-		if !validCandle(m) {
-			return b, fmt.Errorf("%s 分钟价格异常", clock)
-		}
+		checkPrices(&m)
 		if vol <= 0 {
 			vol = math.NaN()
 		}
@@ -257,7 +252,7 @@ func (c chartWindow) unfinished(last string) bool {
 
 func (c chartWindow) metadata(data chartSeries) obj {
 	last := data.bars[len(data.bars)-1].Date
-	out := obj{"date": c.day, "code": c.code, "cutoff": c.until, "adjust": c.adjust, "klt": c.period, "live": c.live, "source": data.source, "partialNote": data.note, "through": last, "first": data.bars[0].Date, "unfinished": c.unfinished(last), "factorDate": data.factorDate}
+	out := obj{"date": c.day, "code": c.code, "cutoff": c.until, "adjust": data.adjust, "requestedAdjust": c.adjust, "klt": c.period, "live": c.live, "source": data.source, "partialNote": data.note, "through": last, "first": data.bars[0].Date, "unfinished": c.unfinished(last), "factorDate": data.factorDate}
 	if c.at != "" {
 		out["at"] = c.at
 	}

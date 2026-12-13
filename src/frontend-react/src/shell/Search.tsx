@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useStocks } from '../core/desk'
+import { useDesk } from '../core/desk'
 import { execute, undo } from '../core/commands'
 import { app } from '../core/appState'
 import { saveNow } from '../core/persist'
@@ -8,9 +8,9 @@ import { normalizeCode } from '../lib/format'
 export function Search() {
   const [q, set] = useState(''),
     ref = useRef<HTMLInputElement>(null)
-  const feed = useStocks(!!q)
+  const feed = useDesk<{ rows: Pick<Stock, 'code' | 'name'>[] }>('chartSearch', { q }, !!q)
   const list = feed.data?.rows.filter((r) => r.name.includes(q) || r.code.includes(q.toUpperCase())).slice(0, 9) ?? []
-  const open = (r: Stock) => {
+  const open = (r: Pick<Stock, 'code' | 'name'>) => {
     void execute('link.setSymbol', { link: '1', code: normalizeCode(r.code), name: r.name })
     set('')
     ref.current?.blur()

@@ -68,8 +68,20 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		}
 		return v, nil
 	}
-	historicalMinute := kind == "minute" && !benchmarkCode(code) && !symbolFeed(dates, day, code, p)
-	if kind == "chartSearch" || historicalMinute {
+	if kind == "minute" {
+		args := url.Values{"period": {"1"}}
+		for _, k := range []string{"asof", "until"} {
+			if p.Has(k) {
+				args.Set(k, p.Get(k))
+			}
+		}
+		c, err := chartPoint(dates, day, code, args)
+		if err != nil {
+			return nil, err
+		}
+		return c.deskMinute()
+	}
+	if kind == "chartSearch" {
 		if p.Has("asof") {
 			return nil, fmt.Errorf("历史观察不能绑定实时版本")
 		}
@@ -78,28 +90,12 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				return nil, fmt.Errorf("无效历史观察时点")
 			}
 			until = p.Get("until")
+		}
+		if p.Has("until") || until < "15:00" {
 			anchor = previousDay(dates, day)
 		}
 		if anchor == "" {
 			return nil, fmt.Errorf("缺少历史证券目录")
-		}
-		if historicalMinute {
-			if !validCode.MatchString(code) {
-				return nil, fmt.Errorf("无效代码")
-			}
-			m, err := minuteObservation(day, code, until, false, p.Has("until"))
-			if err != nil {
-				return nil, err
-			}
-			out := maps.Clone(m)
-			out["anchor"], out["requested"] = anchor, now().Format(time.DateTime)
-			if ref, src := stockReference(day, code); ref > 0 {
-				out["prev"], out["referenceSource"] = ref, src
-				if firstSession(code, day) {
-					out["referenceKind"] = "listingDay"
-				}
-			}
-			return out, nil
 		}
 		q := strings.ToLower(strings.TrimSpace(p.Get("q")))
 		names := priorNames(anchor)
@@ -152,7 +148,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			}
 			anchor = previousDay(dates, day)
 		}
-	} else if kind == "boards" || kind == "flow" || kind == "kline" || kind == "minute" {
+	} else if kind == "boards" || kind == "flow" || kind == "kline" {
 		f = &frame{date: day}
 	} else {
 		var d *dayData
@@ -353,47 +349,6 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				return nil, e
 			}
 			out["series"] = data
-		case "minute":
-			if benchmarkCode(code) {
-				series, e := minuteIndex(code, day, until, !f.replay && f.end != "")
-				if e != nil {
-					return nil, e
-				}
-				rows := []obj{}
-				for _, k := range sessionKeys(1, until) {
-					if point := series[k]; point != nil {
-						rows = append(rows, obj{"time": k, "close": point["close"]})
-					}
-				}
-				out["rows"], out["source"] = rows, "Tushare 指数分钟"
-				if !f.replay && f.end != "" {
-					if prev := findIndex(obj{"indices": f.index}, code)["prev"]; num(prev) > 0 {
-						out["prev"] = prev
-					}
-				} else if refs, err := indexSeries(code, previousDay(dates, day)); err == nil {
-					out["prev"] = refs[len(refs)-1]["close"]
-				}
-				return out, nil
-			}
-			if !validCode.MatchString(code) {
-				return nil, fmt.Errorf("无效代码")
-			}
-			m, e := intraday(day, code, until, !f.replay && f.end != "")
-			if e != nil {
-				return nil, e
-			}
-			out["rows"], out["source"] = m["rows"], m["source"]
-			for _, q := range f.rows {
-				if q.Code == code {
-					if q.Prev > 0 {
-						out["prev"], out["referenceSource"] = q.Prev, q.RefSource
-						if q.FirstDay {
-							out["referenceKind"] = "listingDay"
-						}
-					}
-					break
-				}
-			}
 		case "kline":
 			v, e := boardDaily(board, anchor)
 			if e != nil {
@@ -410,6 +365,57 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		out["feed"] = feedStatus()
 	}
 	return out, e
+}
+
+// The drawer and the desk use the same symbol window, even if the
+// market-wide replay is still building or the live feed is not warm yet.
+func (c chartWindow) deskMinute() (obj, error) {
+	var out obj
+	if c.index {
+		series, err := minuteIndex(c.code, c.day, c.until, c.live)
+		if err != nil {
+			return nil, err
+		}
+		rows := []obj{}
+		for _, k := range sessionKeys(1, c.until) {
+			if point := series[k]; point != nil {
+				rows = append(rows, obj{"time": k, "close": point["close"]})
+			}
+		}
+		out = obj{"date": c.day, "code": c.code, "cutoff": c.until, "rows": rows, "source": "Tushare 指数分钟"}
+		if c.live {
+			if c.tick.Prev > 0 {
+				out["prev"] = c.tick.Prev
+			}
+		} else if c.previous != "" {
+			if refs, err := indexSeries(c.code, c.previous); err == nil {
+				out["prev"] = refs[len(refs)-1]["close"]
+			}
+		}
+	} else {
+		m, err := minuteObservation(c.day, c.code, c.until, c.live, c.anchor != c.day)
+		if err != nil {
+			return nil, err
+		}
+		out = maps.Clone(m)
+		ref, source, first := c.tick.Prev, c.tick.RefSource, c.tick.FirstDay
+		if !c.live {
+			ref, source = stockReference(c.day, c.code)
+			first = firstSession(c.code, c.day)
+		}
+		if ref > 0 {
+			// The minute axis takes a reference, including the issue price on day one.
+			out["prev"], out["referenceSource"] = ref, source
+			if first {
+				out["referenceKind"] = "listingDay"
+			}
+		}
+	}
+	out["anchor"], out["requested"] = c.anchor, now().Format(time.DateTime)
+	if c.at != "" {
+		out["at"], out["asOf"] = c.at, c.until+":00"
+	}
+	return out, nil
 }
 
 func boardQuotes(day, group string) ([]obj, error) {
@@ -496,7 +502,9 @@ func peerMinutes(f *frame, until string, codes []string) (obj, error) {
 	day := f.date
 	quotes := map[string]float64{}
 	for _, q := range f.rows {
-		quotes[q.Code] = q.Prev
+		if q.Prev > 0 && finite(q.Prev) {
+			quotes[q.Code] = q.Prev
+		}
 	}
 	slices.Sort(codes)
 	if len(slices.Compact(slices.Clone(codes))) != len(codes) {
@@ -504,8 +512,8 @@ func peerMinutes(f *frame, until string, codes []string) (obj, error) {
 	}
 	grid := map[string]map[string]obj{}
 	for _, c := range codes {
-		if !validCode.MatchString(c) || quotes[c] <= 0 {
-			return nil, fmt.Errorf("无有效参考价 %s", c)
+		if !validCode.MatchString(c) {
+			return nil, fmt.Errorf("无效代码 %s", c)
 		}
 		grid[c] = map[string]obj{}
 	}
@@ -514,6 +522,17 @@ func peerMinutes(f *frame, until string, codes []string) (obj, error) {
 		return nil, fmt.Errorf("未到首个交易分钟")
 	}
 	errs := map[string]string{}
+	add := func(code, k string, close any) {
+		price := num(close)
+		if !finite(price) || price <= 0 {
+			return
+		}
+		point := obj{"time": k, "price": price}
+		if prev, ok := quotes[code]; ok {
+			point["pct"] = pct(price, prev)
+		}
+		grid[code][k] = point
+	}
 	for batch := range slices.Chunk(codes, batchSize(len(times))) {
 		t, e := ts("stk_mins", params{"ts_code": strings.Join(batch, ","), "freq": "1min", "start_date": iso(day) + " 09:30:00", "end_date": iso(day) + " " + until + ":00"}, "ts_code,trade_time,close", ttl(day))
 		if e != nil {
@@ -531,9 +550,7 @@ func peerMinutes(f *frame, until string, codes []string) (obj, error) {
 			if !slices.Contains(times, k) || grid[code][k] != nil {
 				return nil, fmt.Errorf("同组分钟重复或越界")
 			}
-			if num(r[2]) > 0 {
-				grid[code][k] = obj{"time": k, "price": r[2], "pct": pct(num(r[2]), quotes[code])}
-			}
+			add(code, k, r[2])
 		}
 	}
 	if !f.replay && f.end != "" {
@@ -546,8 +563,8 @@ func peerMinutes(f *frame, until string, codes []string) (obj, error) {
 			if v, e := intraday(day, c, until, !f.replay && f.end != ""); e == nil {
 				for _, r := range v["rows"].([]obj) {
 					k := str(r["time"])
-					if num(r["close"]) > 0 && slices.Contains(times, k) {
-						grid[c][k] = obj{"time": k, "price": r["close"], "pct": pct(num(r["close"]), quotes[c])}
+					if slices.Contains(times, k) {
+						add(c, k, r["close"])
 					}
 				}
 			}
@@ -569,7 +586,11 @@ func peerMinutes(f *frame, until string, codes []string) (obj, error) {
 		if len(points) < len(times) {
 			errs[c] = fmt.Sprintf("%d/%d 分钟", len(points), len(times))
 		}
-		items = append(items, obj{"code": strings.ToLower(c[7:]) + c[:6], "date": iso(day), "pre_close": quotes[c], "points": points, "provider": "Tushare"})
+		item := obj{"code": strings.ToLower(c[7:]) + c[:6], "date": iso(day), "points": points, "provider": "Tushare"}
+		if prev, ok := quotes[c]; ok {
+			item["pre_close"] = prev
+		}
+		items = append(items, item)
 	}
 	return obj{"items": items, "errors": errs, "trade_date": iso(day), "fetched_at": now().Format(time.DateTime)}, nil
 }

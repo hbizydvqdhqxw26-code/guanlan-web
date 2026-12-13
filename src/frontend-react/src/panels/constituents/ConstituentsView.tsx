@@ -18,6 +18,7 @@ import {PanelToolbar} from '../../ui/Toolbar'
 import {ChangeDistribution} from '../../views/ChangeDistribution'
 import {ChartLegend, type LegendItem} from '../../views/ChartLegend'
 import {MiniTrendGrid} from '../../views/MiniTrendGrid'
+import {lastKnown} from '../../views/series'
 import {asOfText, dirClass, fmtMoney, fmtNum, fmtPct, fmtPrice, fmtRate, footProvenance, parseAsOf} from '../../lib/format'
 import {cn} from '../../lib/cn'
 import {AddToWatchMenu, type AddToWatchTarget} from '../ranking/AddToWatchMenu'
@@ -29,7 +30,7 @@ import {
   codeText, defaultSortKey, fixedSector, sortRows,
   useConstituents, useSparks, type ConstituentRow, type SortKey,
 } from './projection'
-import {SPARK_LIMIT, sparkHalf, sparkSeries} from './sparks'
+import {SPARK_LIMIT, sparkHalf, overlaySeries, priceSeries} from './sparks'
 import {EMPTY_TEXT, UNAVAILABLE_TEXT, errorsText, partialText} from './packet'
 import {ConstituentOverlay} from './ConstituentOverlay'
 
@@ -148,14 +149,9 @@ export function ConstituentsView({panel}: PanelProps) {
   const sparkRows = mini ? rows.slice(0, SPARK_LIMIT) : []
   const sparkCodes = useMemo(() => sparkRows.map(r => r.code), [sparkRows.map(r => r.code).join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
   const sparks = useSparks(sparkCodes)
-  const sparkPreCloses = new Map(sparks.data?.items?.map(item => [item.code.toLowerCase(), item.pre_close]))
-  const sparkMembers = sparkRows.map(r => ({
-    code: r.code,
-    changePct: r.changePct,
-    preClose: sparkPreCloses.get(r.code) ?? null,
-  }))
-  const series = sparkSeries(sparks.data, sparkMembers)
-  const half = sparkHalf(series.values(), sparkMembers)
+  const series = overlaySeries(sparks.data, memberDay)
+  const prices = priceSeries(sparks.data, memberDay)
+  const half = sparkHalf(series.values(), sparkRows)
   const [menu, setMenu] = useState<AddToWatchTarget | null>(null)
   const [summaryCollapsed, setSummaryCollapsed] = useState(false)
 
@@ -390,6 +386,7 @@ export function ConstituentsView({panel}: PanelProps) {
                         onPick={code => { const r = rows.find(x => x.code === code); if (r) clickStock(r) }}
                         onOpen={code => { const r = rows.find(x => x.code === code); if (r) openStock(r) }}
                         items={sparkRows.map(r => {
+                          const absolute = prices.get(r.code)
                           const cross = stockMap.get(bareCode6(r.code))
                           const badge = sparkRoleBadge(r, cross)
                           const extraHint = [
@@ -399,9 +396,10 @@ export function ConstituentsView({panel}: PanelProps) {
                           return {
                             key: r.code,
                             title: r.name,
-                            value: fmtPct(r.changePct),
+                            value: absolute ? fmtPrice(lastKnown(absolute)?.y ?? null) + ' 元' : fmtPct(r.changePct),
                             tone: r.changePct == null || r.changePct === 0 ? 'flat' : r.changePct > 0 ? 'up' : 'down',
-                            points: sparks.data ? series.get(r.code) ?? [] : null,
+                            points: sparks.data ? absolute ?? series.get(r.code) ?? [] : null,
+                            absolute: !!absolute,
                             limit: r.limitUp,
                             highlight: activeCode === r.code.toLowerCase(),
                             badge,

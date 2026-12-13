@@ -1,6 +1,6 @@
 import {useId, useState} from 'react'
 import {cn} from '../lib/cn'
-import {areaPath, autoSparkBounds, lastKnown, linePath, SESSION_MINUTES, zeroY, type SeriesPoint} from './series'
+import {areaPath, autoSparkBounds, fitDomain, lastKnown, linePath, SESSION_MINUTES, zeroY, type SeriesPoint} from './series'
 
 // ⑫ 同组分时小图（《看板信息架构》第四节）：默认采用同花顺口径——各股按自身日内振幅自适应纵轴（保住 0% 昨收虚线），
 // 0% 线上涨色、线下跌色并向 0% 基准线渐变淡出，确保 +1%~+3% 的跟风股也能看清波峰波谷，不再被高涨幅股压成水平细线。
@@ -16,6 +16,7 @@ export interface MiniTrendItem {
   tone: 'up' | 'down' | 'flat'
   /** 分时；null = 还没取到（画斜纹），空数组 = 取了但没有成交（同样斜纹） */
   points: readonly SeriesPoint[] | null
+  absolute?: boolean
   /** 涨停：平顶染色 */
   limit?: boolean
   highlight?: boolean
@@ -62,7 +63,8 @@ export function MiniTrendGrid({
       onPointerLeave={() => setHoverKey(null)}
     >
       {items.map((it, idx) => {
-        const bounds = scaleMode === 'auto' && it.points?.length ? autoSparkBounds(it.points) : {lo, hi}
+        const bounds = it.absolute && it.points?.length ? fitDomain(it.points.map(p => p.y), 0.02)
+          : scaleMode === 'auto' && it.points?.length ? autoSparkBounds(it.points) : {lo, hi}
         const z = zeroY(H, bounds.lo, bounds.hi)
         const d = it.points?.length ? linePath(it.points, W, H, bounds.lo, bounds.hi, SESSION_MINUTES) : ''
         const areaD = it.points?.length ? areaPath(it.points, W, H, bounds.lo, bounds.hi, z, SESSION_MINUTES) : ''
@@ -105,7 +107,12 @@ export function MiniTrendGrid({
               <span className="min-w-0 flex-1 truncate font-medium text-fg">{it.title}</span>
               <span className={cn('num flex-none font-semibold', color)}>{it.value}</span>
             </span>
-            {d ? (
+            {d && it.absolute ? (
+              <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="block h-[44px] w-full overflow-visible" aria-label="价格分时">
+                <path d={d} fill="none" stroke="var(--accent)" strokeWidth="1.45" vectorEffect="non-scaling-stroke" />
+                {last && <circle cx={x1} cy={y1} r="1.8" fill="var(--accent)" />}
+              </svg>
+            ) : d ? (
               <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="block h-[44px] w-full overflow-visible" aria-hidden>
                 <defs>
                   <clipPath id={upClip}>

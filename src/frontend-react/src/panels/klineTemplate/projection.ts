@@ -8,19 +8,18 @@ export interface DayKBar extends SourceIndicatorBar {
   close: number
   high: number
   low: number
-  /** 该柱因复权缺口或源价无效留白占位，保留时间轴位置、断开指标窗口，不静默拼接。 */
+  /** 四价不全时蜡烛留白，仍保留时间及有效字段。 */
   priceGap?: boolean
-  /** 同源续页校验保留复权后的源四价精度，展示仍按证券位数取整。 */
   /** 成交量（手）：已按「市场 + 源」换算（WB-049）；源没核实过为 null */
   volume: number | null
   amount: number | null
   /** 涨跌幅（%）；源没给为 null */
   pct: number | null
-  /** 振幅（%）：与 Go `wb_kline.amp`、页面浮层同一算法——(最高-最低)/前收×100；首根按开盘兜底 */
+  /** 振幅（%），缺参考价或极值时为空 */
   amp: number | null
   /** 换手率（%） */
   turnover: number | null
-  /** 开盘涨幅（%）：相对前一根收盘；第一根为 null */
+  /** 开盘相对当根参考价的涨幅（%） */
   openPct: number | null
   /** 均线（收盘均值，按价格位数取整）；不足 N 根为 null */
   ma5: number | null
@@ -30,11 +29,13 @@ export interface DayKBar extends SourceIndicatorBar {
   ma60: number | null
 }
 export type KlineTemplateBar = DayKBar
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useLayoutEffect } from 'react'
 import type { SymbolRef } from '../../core/appState'
 import { get, iso } from '../../core/backend'
 import { tsCode } from '../../core/desk'
-import { useFeed, refreshFeed } from '../../core/feed'
+import { refreshFeed } from '../../core/feed'
+import { useVersionedFeed } from '../../core/useVersionedFeed'
+import { isIndexCode } from '../../lib/minuteSeries'
 import { useScene } from '../../core/projection'
 import type { SourceIndicatorRow } from '../../core/sourceIndicatorTypes'
 import type { EvalCustomIndicatorResultWire } from '../../core/screenerWire'
@@ -47,6 +48,9 @@ export type RequestedAdjust = 'none' | 'qfq' | 'hfq'
 export const displayAdjustLabel = (a: RequestedAdjust) => ({ none: '不复权', qfq: '前复权', hfq: '后复权' })[a]
 export type Lines = Record<string, Record<string, (number | null)[]>>
 interface ChartResult {
+  code: string
+  requestedAdjust: RequestedAdjust
+  factorDate: string
   date: string
   cutoff: string
   live: boolean
@@ -71,10 +75,13 @@ function adapt(data: ChartResult, index: boolean) {
   const lines = data.series
   const std: IndicatorPoint[] = data.bars.map((b, i) => {
     const val = (g: string, k: string) => lines[g]?.[k]?.[i] ?? null
+    // Preserve null on the wire. Local chart calculations must never coerce a
+    // missing price to zero. MA columns use the same parameters as the lines.
     Object.assign(b, {
-      ma5: data.rows[i]?.ma5,
-      ma10: data.rows[i]?.ma10,
-      ma20: data.rows[i]?.ma20,
+      open: b.open ?? NaN, high: b.high ?? NaN, low: b.low ?? NaN, close: b.close ?? NaN,
+      ma5: val('ma', 's1'),
+      ma10: val('ma', 's2'),
+      ma20: val('ma', 's3'),
       ma30: val('ma', 's4'),
       ma60: val('ma', 's5'),
     })
@@ -108,61 +115,58 @@ export function useKlineTemplate(
   custom: string[] = [],
   revision = '',
 ) {
-  const { point, snapshot, blind } = useScene()
-  const code = sym?.code || ''
-  const index = /^(sh000|sz399|bj899)/i.test(code)
-  const key = code + klt + point.date + (point.until || '')
-  const [page, setPage] = useState({ key, count: 420 })
-  const count = page.key === key ? page.count : 420
-  const params = studies ? Object.fromEntries([...studies.overlays, ...studies.panes].map((x) => [x.id, x.params])) : {}
+  const { symbolPoint: point } = useScene()
+  const code = sym?.code ? tsCode(sym.code) : ''
+  const index = isIndexCode(sym?.code ?? '')
+  const adj = isMinutePeriod(klt) || index ? 'none' : adjust
+  const scope = [code, klt, adj, point.date, point.until].join('|')
+  const [page, setPage] = useState({ scope, count: 420 })
+  const count = page.scope === scope ? page.count : 420
+  // Without custom parameters let chartQuery supply its standard study set.
+  const params = studies && Object.fromEntries([...studies.overlays, ...studies.panes].map((x) => [x.id, x.params]))
   const args = {
-    ...point,
-    code: code ? tsCode(code) : '',
-    period: klt,
-    adj: isMinutePeriod(klt) || index ? 'none' : adjust,
-    count: String(count),
-    studies: JSON.stringify(params),
-    custom: custom.join(','),
+    ...point, code, period: klt, adj, count: String(count),
+    studies: JSON.stringify(params), custom: custom.join(','),
   }
-  const feed = useFeed<ReturnType<typeof adapt>>(
-    code && (blind || snapshot.data) ? 'web:chart:' + JSON.stringify(args) + revision : null,
+  const identity = JSON.stringify({ ...args, count: undefined, asof: undefined, revision })
+  const feed = useVersionedFeed<ReturnType<typeof adapt>>(
+    code ? 'web:chart:' + identity + ':' + count : null,
+    point.asof,
     async () => {
       const data = await get<ChartResult>('chart', args)
+      if (data.code !== code || data.klt !== klt || data.requestedAdjust !== adj)
+        throw new Error('图表标的、周期或复权不符')
       if (point.asof && data.at !== point.asof) throw new Error('图表行情版本不符')
       return { data: adapt(data, index), asOf: iso(data.date) + ' ' + data.cutoff + ':00' }
     },
-    () => 0,
     240000,
+    (data) => data.at,
   )
 
-  // Keep the same Lightweight Charts instance during a left-edge extension.
-  // Never carry a retained bar through a code, cutoff, adjustment or study change.
-  const identity = JSON.stringify({ ...args, count: undefined }) + revision
+  // Only keep the visible prefix while the same query grows. Each response
+  // replaces the whole slice, including its actual price basis and studies.
   const retained = useRef<{ identity: string; data: ReturnType<typeof adapt> } | null>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (feed.data) retained.current = { identity, data: feed.data }
+    else if (retained.current?.identity !== identity) retained.current = null
   }, [feed.data, identity])
   const previous = retained.current
-  const data =
-    feed.data ?? (identity === previous?.identity && previous.data.bars.length < count ? previous.data : null)
-  const loadOlder = () => {
-    if (feed.quality === 'error' && feed.key) {
-      refreshFeed(feed.key)
-      return
+  const extending = !feed.data && previous?.identity === identity && previous.data.bars.length < count
+  const data = feed.data ?? (extending ? previous.data : null)
+  const more = !!data?.prefix && (extending || count < 8000)
+  const historyStatus: 'loading' | 'retry' | 'done' | undefined = extending
+    ? feed.quality === 'error' && !feed.refreshing ? 'retry' : 'loading'
+    : more ? undefined : 'done'
+  const loadOlder = !more || historyStatus === 'loading' ? undefined : () => {
+    if (extending) {
+      if (feed.key) refreshFeed(feed.key)
+    } else {
+      setPage({ scope, count: Math.min(count + 600, 8000) })
     }
-    if (feed.data?.prefix) setPage({ key, count: Math.min(count + 600, 8000) })
   }
   return {
-    ...feed,
-    data,
-    loadOlder,
-    historyStatus:
-      feed.quality === 'loading'
-        ? 'loading'
-        : feed.quality === 'error'
-          ? 'retry'
-          : feed.data?.prefix
-            ? undefined
-            : 'done',
+    ...feed, data, scope, index, loadOlder, historyStatus,
+    // Both canvases expose their own inline retry. Keep the chart geometry.
+    ...(extending ? { quality: 'ok' as const, error: null, retry: null } : {}),
   }
 }

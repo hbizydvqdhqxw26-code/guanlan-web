@@ -57,11 +57,24 @@ export function refreshPagedKline<T extends Bar>(loaded: readonly T[], recent: r
   return [...loaded.slice(0, offset), ...recent]
 }
 
+type Stamp = {day: string; time?: string}
+export type SavedKlineRange = Range & {key: string; category: string; index: number; count: number}
+
+export function saveKlineRange(key: string, range: Range, bars: readonly Stamp[]): SavedKlineRange {
+  const index = Math.max(0, Math.min(bars.length - 1, Math.floor(range.from)))
+  return {key, from: range.from, to: range.to, category: barCategory(bars[index]), index, count: bars.length}
+}
+
 export function rangeOnKlineUpdate(
-  previous: (Range & {category: string; index: number}) | null,
+  previous: (Range & {category: string; index: number; count?: number}) | null,
   bars: readonly {day: string; time?: string}[],
 ): Range | null {
   if (!previous) return null
+  if (previous.count != null && previous.to >= previous.count - 1) {
+    // New bars may also evict the oldest bars from a fixed-size response.
+    const shift = bars.length - previous.count
+    return {from: previous.from + shift, to: previous.to + shift}
+  }
   const index = bars.findIndex(bar => barCategory(bar) === previous.category)
   if (index < 0) {
     // The provider may temporarily lose the extended history. Keep this view

@@ -438,14 +438,14 @@ export function SuperchartShowroomView({
     }
     let alive = true
     const id = window.setTimeout(() => {
-      void searchSuperchartSymbols(symbolQuery,searchPoint,blind).then(list => {
+      void searchSuperchartSymbols(symbolQuery,searchPoint).then(list => {
         if (alive) setLiveSearchItems(list)
       }).catch(() => {
         if (alive) setLiveSearchItems([])
       })
     }, 220)
     return () => { alive = false; window.clearTimeout(id) }
-  }, [liveMarket, symbolQuery, blind, searchPoint.date, searchPoint.until, searchPoint.asof])
+  }, [liveMarket, symbolQuery, searchPoint.date, searchPoint.until])
 
   useEffect(() => {
     if (!liveMarket || !compareQuery.trim()) {
@@ -454,14 +454,14 @@ export function SuperchartShowroomView({
     }
     let alive = true
     const id = window.setTimeout(() => {
-      void searchSuperchartSymbols(compareQuery,searchPoint,blind).then(list => {
+      void searchSuperchartSymbols(compareQuery,searchPoint).then(list => {
         if (alive) setCompareSearchItems(list)
       }).catch(() => {
         if (alive) setCompareSearchItems([])
       })
     }, 220)
     return () => { alive = false; window.clearTimeout(id) }
-  }, [liveMarket, compareQuery, blind, searchPoint.date, searchPoint.until, searchPoint.asof])
+  }, [liveMarket, compareQuery, searchPoint.date, searchPoint.until])
 
   // 同步当前标的/复权/周期给宿主用于 AI 快照读取
   useEffect(() => {
@@ -527,7 +527,7 @@ export function SuperchartShowroomView({
   const digits = priceDigits(symbol.code)
   const minuteActive = isMinutePeriod(klt)
   const isSector = symbol.type === 'sector' || /^bk\d+$/i.test(symbol.code)
-  const isIndex = /^(sh000|sz399|bj899)/i.test(symbol.code)
+  const isIndex = feed.index
   const periodSupported = supportsLivePeriod(symbol.code, klt)
   const adjLabel = d
     ? displayAdjustLabel(d.adjust)
@@ -1478,7 +1478,7 @@ export function SuperchartShowroomView({
             <SelectMenu
               ariaLabel="复权口径"
               variant="quiet"
-              value={reqAdjust}
+              value={d?.adjust ?? reqAdjust}
               menuMinWidth={176}
               options={ADJUST_OPTIONS}
               onChange={next => setReqAdjust(next)}
@@ -2080,6 +2080,7 @@ export function SuperchartShowroomView({
                   ) : (
                     <SuperchartCanvas
                       symbolName={titleLabel}
+                      scopeKey={feed.scope}
                       klt={klt}
                       bars={bars}
                       rows={rows}
@@ -2104,8 +2105,8 @@ export function SuperchartShowroomView({
                       replayActive={replay.active && !replay.picking}
                       onVisibleRangeChange={view => setVisibleRange(view)}
                       onManualScale={() => setAutoScale(false)}
-                      onLoadOlder={(feed as {loadOlder?: (cause?: 'gesture' | 'retry' | 'automatic') => void}).loadOlder}
-                      historyStatus={(feed as {historyStatus?: 'loading' | 'done' | 'retry'}).historyStatus}
+                      onLoadOlder={feed.loadOlder}
+                      historyStatus={feed.historyStatus}
                       onBrushSelect={sel => setBrushMenu(sel)}
                       onCoordApiReady={setCoordApi}
                       onToggleOverlayVisible={(id, visible) => {
@@ -2910,7 +2911,7 @@ export function SuperchartShowroomView({
             <div className="num flex flex-none items-center gap-1.5 text-[10.5px] text-faint">
               <span className="hidden xl:inline">
                 {adjLabel} · {periodTitle(klt)} · {bars.length} 根
-              {!!d?.prefix && <button className="text-link mx-1" onClick={feed.loadOlder} title="向左拖动到边界或点击加载前一页">更早</button>}
+              {feed.loadOlder && <button className="text-link mx-1" onClick={feed.loadOlder} title="向左拖动到边界或点击加载前一页">更早</button>}
                 {visiblePeriodDrawings.length > 0 ? ` · ${visiblePeriodDrawings.length} 线` : ''}
                 {d?.source ? ` · ${sourceLabel(d.source)}` : ''}
               </span>

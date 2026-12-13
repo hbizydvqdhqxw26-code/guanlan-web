@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useFeed, wakeActiveFeeds, type FeedResult } from './feed'
 
 // One subscription per view + selection, regardless of the number of frames.
@@ -10,8 +10,11 @@ export function useVersionedFeed<T>(
   version: string | undefined,
   read: () => Promise<FeedResult<T>>,
   timeout: number,
+  versionOf?: (data: T) => string | undefined,
 ) {
-  const latest = useRef(read)
+  // A dormant observer can still retry during the tab-switch grace period.
+  // Keep its reader bound to its own selection, even after a symbol switch.
+  const latest = useMemo(() => ({ current: read }), [key])
   useLayoutEffect(() => {
     latest.current = read
   })
@@ -21,11 +24,14 @@ export function useVersionedFeed<T>(
     () => 0,
     timeout,
   )
-  const previous = useRef({ key, version })
+  const previous = useRef<{ key: string | null; version?: string }>({ key: null })
   useEffect(() => {
     const last = previous.current
     previous.current = { key, version }
-    if (!key || !version || last.key !== key || last.version === version || scheduled.has(key)) return
+    if (!key || (!version && !versionOf) || scheduled.has(key)) return
+    if (last.key === key) {
+      if (last.version === version) return
+    } else if (!version || !versionOf || !result.data || versionOf(result.data) === version) return
     scheduled.add(key)
     queueMicrotask(() => {
       scheduled.delete(key)

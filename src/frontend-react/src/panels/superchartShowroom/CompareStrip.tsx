@@ -53,11 +53,11 @@ function useSingleCompareFeed(
       : raw
     return {
       code: target.code,
-      name: target.name,
+      name: target.name + (feed.data && feed.data.adjust !== feed.data.requestedAdjust ? '（不复权）' : ''),
       colorToken: target.color,
       bars: bars.map(b => ({day: b.day, time: b.time, close: b.close})),
     }
-  }, [target, feed.data?.bars, replayDay])
+  }, [target, feed.data, replayDay])
 }
 
 /** 拉取最多 3 只对比品种的真实行情（自动遵守回放截止日），主图曲线与底部对比条共用。 */

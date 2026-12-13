@@ -1,0 +1,136 @@
+package main
+
+import (
+	"crypto/sha256"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Exercise the embedded production build and the real read-only API, without
+// touching the user's browser profile, service, watchlist or custom formulas.
+func TestChartChrome(t *testing.T) {
+	if os.Getenv("CHART_CHROME") == "" {
+		t.Skip("opt-in Chrome chart operations")
+	}
+	chartHistoryTest(t)
+	for _, mode := range []string{"history", "switch", "reference", "gap", "factor", "unchanged", "versions"} {
+		t.Run(mode, func(t *testing.T) {
+			old := mem
+			mem = map[string]*entry{}
+			defer func() { mem = old }()
+			runChartChrome(t, mode)
+		})
+	}
+}
+
+func runChartChrome(t *testing.T, mode string) {
+	const code, day, prev = "300750.SZ", "20261211", "20261210"
+	// Alter provider inputs in an isolated memory cache, never files on disk.
+	switch mode {
+	case "gap":
+		rows, err := singleMinutes("stk_mins", code, day, "11:00")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows.Items = slices.Clone(rows.Items)
+		for i, r := range rows.Items {
+			if r[1] == iso(day)+" 10:00:00" {
+				rows.Items[i] = slices.Clone(r)
+				rows.Items[i][5] = nil
+			}
+		}
+		p := params{"ts_code": code, "freq": "1min", "start_date": iso(day) + " 09:00:00", "end_date": iso(day) + " 11:00:00"}
+		k := "chart-table:stk_mins" + string(toJSON(p)) + chartMinuteFields
+		delete(mem, k)
+		memo(k, time.Minute, func() (table, error) { return rows, nil })
+		q := params{"ts_code": code, "start_date": shift(prev, -8200), "end_date": prev}
+		raw, err := ts("daily", q, dailyFields, ttl(prev))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw.Items = slices.Clone(raw.Items)
+		for i, r := range raw.Items {
+			if r[1] == "20261202" {
+				raw.Items[i] = slices.Clone(r)
+				raw.Items[i][5] = nil
+			}
+		}
+		memo("chart-table:daily"+string(toJSON(q))+dailyFields, time.Minute, func() (table, error) { return raw, nil })
+	case "reference":
+		memo("bands"+day, time.Minute, func() (table, error) { return table{}, nil })
+	case "factor", "unchanged":
+		p := params{"ts_code": code, "start_date": shift(prev, -8200), "end_date": day}
+		const fields = "ts_code,trade_date,adj_factor"
+		a, err := ts("adj_factor", p, fields, ttl(day))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Items = slices.DeleteFunc(slices.Clone(a.Items), func(r []any) bool { return r[1] == day || mode == "factor" && r[1] == prev })
+		memo("chart-table:adj_factor"+string(toJSON(p))+fields, time.Minute, func() (table, error) { return a, nil })
+	}
+	www, err := fs.Sub(assets, "frontend-react/dist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", http.FileServerFS(www))
+	mux.HandleFunc("/api/", api)
+	if mode == "versions" {
+		// Real SSE, prices and indicators. Advance the clock over closed history.
+		publish := func(hm string) {
+			at := iso(day) + " " + hm + ":00"
+			f := &frame{date: day, start: hm + ":00", end: hm + ":00", at: at, digest: sha256.Sum256([]byte(at))}
+			stream.finish(f, nil, obj{"date": day, "phase": "盘中", "preferLive": true}, time.Second)
+		}
+		publish("10:30")
+		mux.HandleFunc("/api/versions", versions)
+		mux.HandleFunc("/advance", func(w http.ResponseWriter, r *http.Request) {
+			switch k := r.URL.Query().Get("k"); k {
+			case "10:45", "11:00":
+				publish(k)
+			default:
+				w.WriteHeader(400)
+				return
+			}
+			w.WriteHeader(204)
+		})
+		mux.HandleFunc("/api/calendar", func(w http.ResponseWriter, r *http.Request) {
+			v := session([]string{day, prev})
+			v["preferLive"], v["phase"] = true, "盘中"
+			w.Write(toJSON(v))
+		})
+		read := func(w http.ResponseWriter, r *http.Request) {
+			p := r.URL.Query()
+			stamp := p.Get("asof")
+			if stamp == "" {
+				stamp = str(feedStatus()["at"])
+			}
+			p.Del("asof")
+			p.Set("until", stamp[11:16])
+			v, e := query(strings.TrimPrefix(r.URL.Path, "/api/"), p)
+			if e != nil {
+				http.Error(w, e.Error(), 422)
+				return
+			}
+			m := v.(obj)
+			m["at"], m["live"] = stamp, true
+			w.Write(toJSON(m))
+		}
+		mux.HandleFunc("/api/chart", read)
+		mux.HandleFunc("/api/desk", read)
+	}
+	s := httptest.NewServer(mux)
+	defer s.Close()
+	cmd := exec.Command("node", "chart_operations.cjs", s.URL, mode)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if e := cmd.Run(); e != nil {
+		t.Fatal(e)
+	}
+}

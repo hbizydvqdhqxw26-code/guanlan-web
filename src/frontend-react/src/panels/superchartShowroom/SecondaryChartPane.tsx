@@ -98,7 +98,7 @@ export function SecondaryChartPane({
   onHoverDayChange?: (dayKey: string | null) => void
   onClose?: () => void
 }) {
-  const {point:searchPoint,blind}=useScene()
+  const {point:searchPoint}=useScene()
   const [localKlt, setLocalKlt] = useState<Period>(defaultKlt)
   const [studies, setStudies] = useState<ProChartStudyState>(() => applyProPreset('classic'))
   const [searchQ, setSearchQ] = useState('')
@@ -117,7 +117,7 @@ export function SecondaryChartPane({
     }
     let alive = true
     const timer = window.setTimeout(() => {
-      void searchSuperchartSymbols(q,searchPoint,blind)
+      void searchSuperchartSymbols(q,searchPoint)
         .then(hits => { if (alive) setRemoteHits(hits) })
         .catch(() => { if (alive) setRemoteHits([]) })
     }, 180)
@@ -125,7 +125,7 @@ export function SecondaryChartPane({
       alive = false
       window.clearTimeout(timer)
     }
-  }, [liveMarket, searchQ, blind, searchPoint.date, searchPoint.until, searchPoint.asof])
+  }, [liveMarket, searchQ, searchPoint.date, searchPoint.until])
 
   const localHits = useMemo(() => {
     const q = searchQ.trim().toLowerCase()
@@ -226,6 +226,7 @@ export function SecondaryChartPane({
           <span className="num hidden truncate text-[10px] text-faint sm:inline">
             {symbol.code.toUpperCase()} · {periodTitle(activeKlt)}
           </span>
+          {feed.data && feed.data.adjust !== feed.data.requestedAdjust && <span className="text-warn">因子未知 · 不复权</span>}
           {feed.data?.unfinished && <span className="text-muted">末柱未完成</span>}
           {replayDay && (
             <span className="num flex-none rounded bg-row-on px-1 py-px text-[10px] font-medium text-accent">
@@ -290,6 +291,7 @@ export function SecondaryChartPane({
             ) : (
               <SuperchartCanvas
                 symbolName={symbol.name ?? symbol.code}
+                scopeKey={feed.scope}
                 klt={activeKlt}
                 bars={slicedBars}
                 rows={slicedRows} lines={data.series}
@@ -304,8 +306,8 @@ export function SecondaryChartPane({
                 showCountdown={showCountdown}
                 showGrid={showGrid}
                 replayActive={Boolean(replayDay)}
-                onLoadOlder={(feed as {loadOlder?: (cause?: 'gesture' | 'retry' | 'automatic') => void}).loadOlder}
-                historyStatus={(feed as {historyStatus?: 'loading' | 'done' | 'retry'}).historyStatus}
+                onLoadOlder={feed.loadOlder}
+                historyStatus={feed.historyStatus}
                 cursorSyncDay={cursorSyncDay}
                 onHoverDayChange={onHoverDayChange}
                 onToggleOverlayVisible={(id, visible) =>

@@ -9,10 +9,26 @@ import type {
   IPrimitivePaneView,
   ISeriesApi,
   ISeriesPrimitive,
+  LineData,
   Time,
 } from 'lightweight-charts'
 import {withAlpha, type ChartPalette} from '../../lib/chartTheme.ts'
 import type {SourceIndicatorRow} from '../../core/sourceIndicatorTypes.ts'
+
+// Lightweight Charts connects consecutive finite points across whitespace.
+// A point colors the outgoing segment. Hide just the span with missing data.
+export function studyLinePoints(times: readonly Time[], pick: (i: number) => number | null | undefined) {
+  const data: LineData<Time>[] = []
+  let previous = -1
+  for (let i = 0; i < times.length; i++) {
+    const value = pick(i)
+    if (value == null || !Number.isFinite(value)) continue
+    if (previous >= 0 && i > previous + 1) data[data.length - 1]!.color = 'transparent'
+    data.push({time: times[i]!, value})
+    previous = i
+  }
+  return data
+}
 
 export type CssTokenReader = (name: string, fallback: string) => string
 

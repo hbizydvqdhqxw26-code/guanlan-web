@@ -15,22 +15,22 @@ import (
 )
 
 type chartWindow struct {
-	at, next                                 string
+	at, next, previous                       string
 	tick                                     quote
 	code, day, anchor, until, period, adjust string
 	live, index                              bool
 }
 type chartSeries struct {
 	// Read-only full prefix for chart, desk and subsequent scans.
-	input        *studies.Series
-	factorDate   string
-	generation   int64
-	bars         []studies.BarInput
-	rows         []studies.SourceIndicatorRow
-	source, note string
-	rawTimes     map[string]string
-	minuteTime   string
-	minuteClose  float64
+	input              *studies.Series
+	factorDate, adjust string
+	generation         int64
+	bars               []studies.BarInput
+	rows               []studies.SourceIndicatorRow
+	source, note       string
+	rawTimes           map[string]string
+	minuteTime         string
+	minuteClose        float64
 }
 
 func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, error) {
@@ -64,6 +64,7 @@ func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, er
 	if (c.index || c.minute()) && c.adjust != "none" {
 		return c, fmt.Errorf("分钟与指数仅提供原价")
 	}
+	c.previous = previousDay(dates, day)
 	if i := slices.Index(dates, day); i > 0 {
 		c.next = dates[i-1]
 	} else if c.period == "102" || c.period == "103" {
@@ -87,19 +88,24 @@ func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, er
 		}
 		f, e := frameAt(p.Get("asof"))
 		if e != nil {
-			return c, e
-		}
-		if closingObservation(day, p) && !c.index && !slices.ContainsFunc(f.rows, func(q quote) bool { return q.Code == code }) {
-			if last, err := latest(); err == nil && last.date == day {
-				f = last
+			// A cold quote feed cannot invalidate completed sessions. Never
+			// substitute a different frame for an explicitly pinned version.
+			if p.Has("asof") {
+				return c, e
 			}
-		}
-		if err := c.bindFrame(f); err != nil {
-			return c, err
+		} else {
+			if closingObservation(day, p) && !c.index && !slices.ContainsFunc(f.rows, func(q quote) bool { return q.Code == code }) {
+				if last, err := latest(); err == nil && last.date == day {
+					f = last
+				}
+			}
+			if err := c.bindFrame(f); err != nil {
+				return c, err
+			}
 		}
 	}
 	if p.Has("until") || c.live {
-		c.anchor = previousDay(dates, day)
+		c.anchor = c.previous
 		if c.anchor == "" {
 			return c, fmt.Errorf("没有上一交易日")
 		}
@@ -125,6 +131,20 @@ func lineNumber(v float64) any {
 	}
 	return v
 }
+
+// Missing fields remain independent. A contradictory range cannot
+// identify which price is wrong, so quarantine only that candle.
+func checkPrices(b *studies.BarInput) {
+	for _, p := range []*float64{&b.RawOpen, &b.RawHigh, &b.RawLow, &b.RawClose} {
+		if !finite(*p) || *p <= 0 {
+			*p = math.NaN()
+		}
+	}
+	if b.RawLow > b.RawHigh || b.RawOpen < b.RawLow || b.RawOpen > b.RawHigh || b.RawClose < b.RawLow || b.RawClose > b.RawHigh {
+		b.RawOpen, b.RawHigh, b.RawLow, b.RawClose = math.NaN(), math.NaN(), math.NaN(), math.NaN()
+	}
+}
+
 func scaleBar(b *studies.BarInput, ratio float64) {
 	b.Open = b.RawOpen * ratio
 	b.Close = b.RawClose * ratio
@@ -174,13 +194,17 @@ func (c chartWindow) daily() (chartSeries, error) {
 	if e != nil && !(dynamicFeed != "" && strings.Contains(e.Error(), "暂无记录")) {
 		return out, e
 	}
-	if ae != nil && c.adjust != "none" {
-		return out, ae
-	}
 	fac, turn := map[string]float64{}, map[string]float64{}
-	for _, r := range adj.Items {
-		if str(r[0]) == c.code && str(r[1]) <= c.day {
-			fac[str(r[1])] = num(r[2])
+	if ae == nil {
+		for _, r := range adj.Items {
+			if str(r[0]) == c.code && str(r[1]) <= c.day {
+				d := str(r[1])
+				if _, duplicate := fac[d]; duplicate {
+					fac[d] = math.NaN()
+				} else {
+					fac[d] = positiveField(r[2])
+				}
+			}
 		}
 	}
 	for _, r := range basic.Items {
@@ -196,32 +220,11 @@ func (c chartWindow) daily() (chartSeries, error) {
 		}
 	}
 	slices.SortFunc(rows, func(a, b []any) int { return cmp.Compare(str(a[1]), str(b[1])) })
-	last := ""
-	if len(rows) > 0 {
-		last = str(rows[len(rows)-1][1])
-	} else if dynamicFeed == "" {
+	if len(rows) == 0 && dynamicFeed == "" {
 		return out, fmt.Errorf("没有日线")
 	}
-	if c.day != end {
-		if intradayErr != nil {
-			out.note += "未合成当日柱：" + intradayErr.Error() + "。"
-		} else {
-			last = c.day
-		}
-	}
-	base := 1.
-	if c.adjust == "qfq" {
-		out.factorDate = last
-		if fac[c.day] > 0 {
-			out.factorDate = c.day
-		}
-		base = fac[out.factorDate]
-	}
-	if base <= 0 {
-		return out, fmt.Errorf("缺少复权基准因子 %s", last)
-	}
-	if c.adjust != "none" {
-		out.source += " × adj_factor"
+	if intradayErr != nil {
+		out.note += "未合成当日柱：" + intradayErr.Error() + "。"
 	}
 	prev := ""
 	missing := 0
@@ -231,7 +234,7 @@ func (c chartWindow) daily() (chartSeries, error) {
 			return out, fmt.Errorf("日线标的、日期或顺序异常")
 		}
 		prev = d
-		if r[8] == 0.0 && num(r[9]) == 0 {
+		if r[8] == 0.0 && r[9] == 0.0 {
 			continue
 		}
 		b := studies.BarInput{Date: iso(d), RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), PrevClose: missingNumber(r[6]), Volume: positiveField(r[8]), Amount: dailyYuan(positiveField(r[9])), Turnover: math.NaN()}
@@ -242,40 +245,18 @@ func (c chartWindow) daily() (chartSeries, error) {
 				b.PrevClose = math.NaN()
 			}
 		}
-		if !validCandle(b) {
-			return out, fmt.Errorf("%s 无效价格", d)
-		}
+		checkPrices(&b)
 		if t, ok := turn[d]; ok {
 			b.Turnover = t
 		} else {
 			missing++
 		}
-		ratio := 1.
-		if c.adjust != "none" {
-			if fac[d] <= 0 {
-				return out, fmt.Errorf("%s 缺复权因子，不拼接异口径价格", d)
-			}
-			ratio = fac[d] / base
-		}
-		scaleBar(&b, ratio)
-		if c.index {
-			b.AvgPrice = math.NaN()
-		}
 		out.bars = append(out.bars, b)
 	}
 	if dynamicFeed != "" {
-		ratio := 1.
-		if c.adjust != "none" {
-			if fac[c.day] <= 0 {
-				return out, fmt.Errorf("缺少当日复权因子 %s", c.day)
-			}
-			ratio = fac[c.day] / base
-		}
-		scaleBar(&dynamic, ratio)
 		if c.index {
-			dynamic.AvgPrice = math.NaN()
 			if len(out.bars) > 0 {
-				dynamic.PrevClose = out.bars[len(out.bars)-1].Close
+				dynamic.PrevClose = out.bars[len(out.bars)-1].RawClose
 			}
 		}
 		out.bars = append(out.bars, dynamic)
@@ -296,6 +277,7 @@ func (c chartWindow) daily() (chartSeries, error) {
 	if len(out.bars) == 0 {
 		return out, fmt.Errorf("窗口无成交")
 	}
+	c.scaleDaily(&out, fac)
 	// An alternate trading reference is not evidence about a missing factor.
 	if !c.index && c.period == "101" {
 		for i := range out.bars {
@@ -312,7 +294,7 @@ func (c chartWindow) daily() (chartSeries, error) {
 			}
 		}
 	}
-	last = strings.ReplaceAll(out.bars[len(out.bars)-1].Date, "-", "")
+	last := strings.ReplaceAll(out.bars[len(out.bars)-1].Date, "-", "")
 	if last != c.day {
 		out.note += "末笔成交日 " + iso(last) + "，观察日缺行情或停牌。"
 	}
@@ -326,6 +308,52 @@ func (c chartWindow) daily() (chartSeries, error) {
 		out.note += "聚合周期不计算日换手。"
 	}
 	return out, nil
+}
+
+// Resolve the basis for the entire legal prefix before scaling any price.
+// Only the adjacent session's published trading reference can corroborate
+// a missing last factor. A suspension, a listing or a bad factor is not proof.
+func (c chartWindow) scaleDaily(out *chartSeries, fac map[string]float64) {
+	out.adjust = c.adjust
+	key := func(b studies.BarInput) string { return strings.ReplaceAll(b.Date, "-", "") }
+	n := len(out.bars)
+	if out.adjust != "none" {
+		last := out.bars[n-1]
+		if _, reported := fac[c.day]; !reported && n >= 2 && !c.tick.FirstDay && key(last) == c.day && key(out.bars[n-2]) == c.previous &&
+			fac[c.previous] > 0 && !last.UnverifiedPrevClose && last.PrevClose > 0 && last.PrevClose == out.bars[n-2].RawClose {
+			fac[c.day] = fac[c.previous]
+			out.note += "当日交易参考价与上一交易日原收盘价一致，沿用上一日因子。"
+		}
+		for _, b := range out.bars {
+			if !(fac[key(b)] > 0) {
+				out.adjust = "none"
+				out.note = "复权因子未知（" + b.Date + "），全段显示不复权行情。" + out.note
+				break
+			}
+		}
+	}
+	base := 1.
+	if out.adjust == "qfq" {
+		out.factorDate = key(out.bars[n-1])
+		if fac[c.day] > 0 {
+			out.factorDate = c.day
+		}
+		base = fac[out.factorDate]
+	}
+	if out.adjust != "none" {
+		out.source += " × adj_factor"
+	}
+	for i := range out.bars {
+		b := &out.bars[i]
+		ratio := 1.
+		if out.adjust != "none" {
+			ratio = fac[key(*b)] / base
+		}
+		scaleBar(b, ratio)
+		if c.index {
+			b.AvgPrice = math.NaN()
+		}
+	}
 }
 
 func aggregateChart(input []studies.BarInput, period string) []studies.BarInput {
@@ -369,7 +397,7 @@ func (c chartWindow) minutes() (chartSeries, error) {
 	if c.index {
 		feed = "idx_mins"
 	}
-	out := chartSeries{source: "Tushare " + feed}
+	out := chartSeries{source: "Tushare " + feed, adjust: "none"}
 	end, limit := c.day, c.until
 	if c.live {
 		end = c.anchor
@@ -427,16 +455,11 @@ func (c chartWindow) minutes() (chartSeries, error) {
 		if d[:10] == iso(c.day) && num(r[5]) > 0 {
 			out.minuteTime, out.minuteClose = d, num(r[5])
 		}
-		if min(num(r[2]), num(r[3]), num(r[4]), num(r[5])) <= 0 {
-			continue
-		}
 		b := studies.BarInput{Date: d, RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5]), Volume: studies.Hands(positiveField(r[6])), Amount: positiveField(r[7]), PrevClose: prev, Turnover: math.NaN()}
+		checkPrices(&b)
 		if r[6] == 0.0 {
 			b.Volume = 0
 			b.Amount = math.NaN()
-		}
-		if !validCandle(b) {
-			return out, fmt.Errorf("分钟价格越界 %s", d)
 		}
 		if c.index {
 			b.Volume = math.NaN()
@@ -479,15 +502,42 @@ func (c chartWindow) series() (chartSeries, error) {
 			return data, e
 		}
 		basis := "qfq"
-		if c.adjust != "qfq" {
+		if data.adjust != "qfq" {
 			basis = "display-only"
 			data.note += "部分原式限前复权日线。"
 		}
 		if c.index {
 			basis = "index"
 		}
+		gaps := 0
+		for _, b := range data.bars {
+			if !finite(b.Open) || !finite(b.High) || !finite(b.Low) || !finite(b.Close) {
+				gaps++
+			}
+		}
+		if gaps > 0 {
+			data.note += fmt.Sprintf("%d 根价格不全，K 线留白。", gaps)
+		}
 		data.generation = builds.Add(1)
 		data.input = studies.NewSeriesFromBars(c.code, data.bars)
+		// When the close is missing, the ordinary close/rawClose conversion
+		// is unavailable. The remaining fields still share the day's ratio.
+		if data.adjust != "none" && c.period == "101" && gaps > 0 {
+			for i, b := range data.bars {
+				if !finite(b.Close) && b.PrevClose > 0 {
+					switch {
+					case b.RawOpen > 0:
+						data.input.PrevClose[i] = b.PrevClose * (b.Open / b.RawOpen)
+					case b.RawHigh > 0:
+						data.input.PrevClose[i] = b.PrevClose * (b.High / b.RawHigh)
+					case b.RawLow > 0:
+						data.input.PrevClose[i] = b.PrevClose * (b.Low / b.RawLow)
+					default:
+						data.input.PrevClose[i] = math.NaN()
+					}
+				}
+			}
+		}
 		data.rows = studies.ComputeChartSourceIndicators(c.code, data.bars, studies.SourceIndicatorOptions{Period: c.period, PriceBasis: basis})
 		return data, nil
 	})
@@ -507,6 +557,9 @@ func (c chartWindow) describeCandle(b obj, i int, r studies.BarInput, prev float
 
 func (c chartWindow) candleFields(r studies.BarInput, prev float64) obj {
 	b := obj{"open": lineNumber(r.Open), "high": lineNumber(r.High), "low": lineNumber(r.Low), "close": lineNumber(r.Close), "amp": nil, "pct": nil, "openPct": nil}
+	if b["open"] == nil || b["high"] == nil || b["low"] == nil || b["close"] == nil {
+		b["priceGap"] = true
+	}
 	if prev > 0 {
 		if c.period == "101" {
 			b["pct"] = lineNumber(pct(r.Close, prev))

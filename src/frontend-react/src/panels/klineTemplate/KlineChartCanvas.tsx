@@ -32,7 +32,7 @@ import type {SourceIndicatorRow} from '../../core/sourceIndicatorTypes'
 import {
   approachesKlineHistoryEdge,
   atKlineHistoryEdge,
-  rangeOnKlineUpdate,
+  rangeOnKlineUpdate, saveKlineRange, type SavedKlineRange,
   shouldContinueAtKlineHistoryEdge,
   type KlineHistoryRequestCause,
 } from '../dayk/historyPagination'
@@ -58,6 +58,7 @@ import {
   fishTierColor,
   latestValidVolumeTarget,
   volBarColor,
+  studyLinePoints,
 } from './studyPalette'
 
 const EMPTY_ANNOTATIONS: readonly Annotation[] = []
@@ -291,7 +292,7 @@ export function KlineChartCanvas({
 }: KlineChartCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
-  const savedRangeRef = useRef<{key: string; from: number; to: number; category: string; index: number} | null>(null)
+  const savedRangeRef = useRef<SavedKlineRange | null>(null)
   const onVisibleRangeRef = useRef(onVisibleRangeChange)
   const onLoadOlderRef = useRef(onLoadOlder)
   const pendingEdgeLoadRef = useRef<string | null>(null)
@@ -453,6 +454,7 @@ export function KlineChartCanvas({
         timeVisible: isIntraday,
         secondsVisible: false,
         rightOffset: 5,
+        fixLeftEdge: true,
         lockVisibleTimeRangeOnResize: false,
       },
       localization: {
@@ -508,7 +510,8 @@ export function KlineChartCanvas({
     const paintYellow = isSeriesOn(tdOv, 'yellow')
     const paintOrange = isSeriesOn(tdOv, 'orange')
 
-    const candleData: CandlestickData<Time>[] = bars.map((b, i) => {
+    const candleData: (CandlestickData<Time> | WhitespaceData<Time>)[] = bars.map((b, i) => {
+      if (b.priceGap) return {time: barTimes[i]}
       const base: CandlestickData<Time> = {
         time: barTimes[i],
         open: b.open,
@@ -535,11 +538,7 @@ export function KlineChartCanvas({
       lineWidth: 1 | 2 = 1,
       dashed = false,
     ) => {
-      const data: LineData<Time>[] = []
-      for (let i = 0; i < bars.length; i++) {
-        const v = pick(i)
-        if (v != null) data.push({time: barTimes[i], value: v})
-      }
+      const data = studyLinePoints(barTimes, pick)
       if (!data.length) return
       const s = chart.addSeries(
         LineSeries,
@@ -662,18 +661,16 @@ export function KlineChartCanvas({
             const b = bars[i]
             if (b.volume == null) continue
             const prev = i > 0 ? bars[i - 1].close : b.open
-            vData.push({time: barTimes[i], value: b.volume, color: withAlpha(b.close >= prev ? p.up : p.down, 0.72)})
+            vData.push({time: barTimes[i], value: b.volume, color: withAlpha(!Number.isFinite(b.close) || !Number.isFinite(prev) ? p.faint : b.close >= prev ? p.up : p.down, 0.72)})
           }
           volSeries.setData(vData)
         }
         if (showV5) {
-          const v5: LineData<Time>[] = []
-          for (let i = 0; i < bars.length; i++) if (std[i]?.vol_ma5 != null) v5.push({time: barTimes[i], value: std[i].vol_ma5!})
+          const v5 = studyLinePoints(barTimes, i => std[i]?.vol_ma5)
           if (v5.length) chart.addSeries(LineSeries, {color: c.ma5, lineWidth: 1, priceFormat: pf, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false}, paneIdx).setData(v5)
         }
         if (showV10) {
-          const v10: LineData<Time>[] = []
-          for (let i = 0; i < bars.length; i++) if (std[i]?.vol_ma10 != null) v10.push({time: barTimes[i], value: std[i].vol_ma10!})
+          const v10 = studyLinePoints(barTimes, i => std[i]?.vol_ma10)
           if (v10.length) chart.addSeries(LineSeries, {color: c.slowLine, lineWidth: 1, priceFormat: pf, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false}, paneIdx).setData(v10)
         }
         chart.priceScale('right', paneIdx).applyOptions({scaleMargins: {top: 0.30, bottom: 0.03}})
@@ -788,12 +785,11 @@ export function KlineChartCanvas({
           if (!zeroHost) zeroHost = tierHist
         }
         if (showX1) {
-          const x1Data: LineData<Time>[] = []
+          const x1Data = studyLinePoints(barTimes, i => rows[i]?.xys1)
           const goldMarkers: SeriesMarker<Time>[] = []
           for (let i = 0; i < bars.length; i++) {
             const r = rows[i]
             if (r?.xys1 != null) {
-              x1Data.push({time: barTimes[i], value: r.xys1})
               if (r.fishGold) {
                 goldMarkers.push({
                   time: barTimes[i],
@@ -811,8 +807,7 @@ export function KlineChartCanvas({
           if (!zeroHost) zeroHost = s
         }
         if (showX2) {
-          const x2Data: LineData<Time>[] = []
-          for (let i = 0; i < bars.length; i++) if (rows[i]?.xys2 != null) x2Data.push({time: barTimes[i], value: rows[i].xys2!})
+          const x2Data = studyLinePoints(barTimes, i => rows[i]?.xys2)
           const s = chart.addSeries(LineSeries, {color: c.slowLine, lineWidth: 2, priceLineVisible: false, lastValueVisible: false}, paneIdx)
           s.setData(x2Data)
           if (!zeroHost) zeroHost = s
@@ -838,15 +833,13 @@ export function KlineChartCanvas({
           zeroHost = hist
         }
         if (showDif) {
-          const difData: LineData<Time>[] = []
-          for (let i = 0; i < bars.length; i++) if (std[i]?.macd_dif != null) difData.push({time: barTimes[i], value: std[i].macd_dif!})
+          const difData = studyLinePoints(barTimes, i => std[i]?.macd_dif)
           const s = chart.addSeries(LineSeries, {color: c.fastLine, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, priceFormat: pf}, paneIdx)
           s.setData(difData)
           if (!zeroHost) zeroHost = s
         }
         if (showDea) {
-          const deaData: LineData<Time>[] = []
-          for (let i = 0; i < bars.length; i++) if (std[i]?.macd_dea != null) deaData.push({time: barTimes[i], value: std[i].macd_dea!})
+          const deaData = studyLinePoints(barTimes, i => std[i]?.macd_dea)
           const s = chart.addSeries(LineSeries, {color: c.slowLine, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, priceFormat: pf}, paneIdx)
           s.setData(deaData)
           if (!zeroHost) zeroHost = s
@@ -861,22 +854,19 @@ export function KlineChartCanvas({
         const showJ = isSeriesOn(paneInst, 'j')
         let refHost: ReturnType<typeof chart.addSeries> | null = null
         if (showK) {
-          const kData: LineData<Time>[] = []
-          for (let i = 0; i < bars.length; i++) if (std[i]?.kdj_k != null) kData.push({time: barTimes[i], value: std[i].kdj_k!})
+          const kData = studyLinePoints(barTimes, i => std[i]?.kdj_k)
           const s = chart.addSeries(LineSeries, {color: c.fastLine, lineWidth: 1, priceLineVisible: false, lastValueVisible: false}, paneIdx)
           s.setData(kData)
           refHost = s
         }
         if (showD) {
-          const dData: LineData<Time>[] = []
-          for (let i = 0; i < bars.length; i++) if (std[i]?.kdj_d != null) dData.push({time: barTimes[i], value: std[i].kdj_d!})
+          const dData = studyLinePoints(barTimes, i => std[i]?.kdj_d)
           const s = chart.addSeries(LineSeries, {color: c.slowLine, lineWidth: 1, priceLineVisible: false, lastValueVisible: false}, paneIdx)
           s.setData(dData)
           if (!refHost) refHost = s
         }
         if (showJ) {
-          const jData: LineData<Time>[] = []
-          for (let i = 0; i < bars.length; i++) if (std[i]?.kdj_j != null) jData.push({time: barTimes[i], value: std[i].kdj_j!})
+          const jData = studyLinePoints(barTimes, i => std[i]?.kdj_j)
           const s = chart.addSeries(LineSeries, {color: c.ma20, lineWidth: 1, priceLineVisible: false, lastValueVisible: false}, paneIdx)
           s.setData(jData)
           if (!refHost) refHost = s
@@ -911,10 +901,10 @@ export function KlineChartCanvas({
       syncVolEvents()
       const lr = chart.timeScale().getVisibleLogicalRange()
       if (lr && bars.length > 0) {
-        const index = Math.max(0, Math.min(bars.length - 1, Math.floor(lr.from)))
-        const category = barCategory(bars[index])
-        savedRangeRef.current = {key: rangeKey, from: lr.from, to: lr.to, category, index}
-        host.dataset.wbVisibleStart = category
+        const saved = saveKlineRange(rangeKey, lr, bars)
+        savedRangeRef.current = saved
+        host.dataset.wbVisibleStart = saved.category
+        host.dataset.wbVisibleEnd = barCategory(bars[Math.min(bars.length - 1, Math.max(0, Math.floor(lr.to)))])
         const denom = Math.max(1, bars.length - 1)
         const start = Math.max(0, Math.min(100, (lr.from / denom) * 100))
         const end = Math.max(start, Math.min(100, (lr.to / denom) * 100))
@@ -1121,13 +1111,7 @@ export function KlineChartCanvas({
         ? syncIdx
         : bars.length - 1
   const bar = activeIdx >= 0 ? bars[activeIdx] : null
-  const prevBar = activeIdx > 0 ? bars[activeIdx - 1] : null
-  const displayPct =
-    bar?.pct != null
-      ? bar.pct
-      : bar && prevBar && prevBar.close > 0
-        ? ((bar.close - prevBar.close) / prevBar.close) * 100
-        : null
+  const displayPct = bar?.pct ?? null
   const pt = activeIdx >= 0 ? std[activeIdx] : null
   const row = activeIdx >= 0 ? rows[activeIdx] : null
   const lowTurn = medianTurnover != null && medianTurnover < 1.5
@@ -1378,6 +1362,7 @@ export function KlineChartCanvas({
         <div
           ref={hostRef}
           className="h-full w-full"
+          data-wb-scope={scopeKey}
           data-wb-kline-canvas
           data-wb-loaded-bars={bars.length}
           data-wb-oldest-bar={bars[0] && barCategory(bars[0])}
@@ -1385,6 +1370,12 @@ export function KlineChartCanvas({
           aria-label={`${symbolName} ${periodName(klt)} K 线图`}
           role="img"
         />
+        {historyStatus === 'loading' || historyStatus === 'retry' ? (
+          <button type="button" className="absolute bottom-7 left-2 z-20 rounded bg-float px-2 py-1 text-xs text-muted shadow"
+            disabled={historyStatus === 'loading'} onClick={() => onLoadOlder?.('gesture')}>
+            {historyStatus === 'loading' ? '正在加载更早历史…' : '更早历史拉取失败，点击重试'}
+          </button>
+        ) : null}
         {/* 框选高亮区（仅框选模式拖动时显示） */}
         {brushBox && (
           <div

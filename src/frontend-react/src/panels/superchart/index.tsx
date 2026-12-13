@@ -5,52 +5,22 @@ import { SuperchartShowroomView } from '../superchartShowroom/SuperchartShowroom
 import type { WatchItem, RightDrawerWidgetDef } from '../superchartShowroom/RightDrawer'
 import { get, iso } from '../../core/backend'
 import { useStore } from '../../core/store'
-import { useDesk, useStocks, useWatch, tsCode } from '../../core/desk'
+import { useStocks, useWatch, tsCode } from '../../core/desk'
 import { useScene } from '../../core/projection'
 import { app, panelLink } from '../../core/appState'
 import type { PanelProps } from '../../core/panels'
 import { execute } from '../../core/commands'
 import { requestCloseMaximized } from '../../core/maximize'
 import { useFeed } from '../../core/feed'
-import { MinuteChart } from '../../views/MinuteChart'
-import { FeedGate, PanelFoot } from '../../canvas/PanelStates'
+import { DeskMinute } from '../../views/DeskMinute'
+import { FeedGate } from '../../canvas/PanelStates'
 import { normalizeCode, fmtPct, dirClass } from '../../lib/format'
 import { showToast } from '../../core/toast'
 
 function Minute({ code, name }: Target) {
-  const feed = useDesk<{
-    rows: { time: string; close: number; avg?: number; vol?: number }[]
-    prev: number
-    source: string
-  }>('minute', { code: tsCode(code) })
   return (
     <div className="h-full flex flex-col">
-      <FeedGate feed={feed} loading="读取分时…">
-        {(d) =>
-          d.rows?.length && d.prev > 0 ? (
-            <>
-              <MinuteChart
-                fill
-                label={name}
-                seriesKey={code}
-                series={{
-                  date: iso(d.date),
-                  preClose: d.prev,
-                  points: d.rows.map((r) => ({
-                    t: r.time,
-                    price: r.close,
-                    avg: r.avg ?? null,
-                    volume: r.vol ?? null,
-                  })),
-                }}
-              />
-              <PanelFoot left={iso(d.date) + ' ' + d.rows.at(-1)?.time} right={d.source} />
-            </>
-          ) : (
-            <span>观察窗口无可用成交</span>
-          )
-        }
-      </FeedGate>
+      <DeskMinute code={tsCode(code)} name={name} />
     </div>
   )
 }

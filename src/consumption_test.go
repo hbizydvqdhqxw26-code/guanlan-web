@@ -9,6 +9,36 @@ import (
 	studies "guanlanweb/studies"
 )
 
+func TestPeerMinutesKeepIndependentPrices(t *testing.T) {
+	old := dir
+	dir = t.TempDir()
+	defer func() { dir = old }()
+	const day = "20261211"
+	p := params{"ts_code": "000001.SZ,300750.SZ,600000.SH", "freq": "1min", "start_date": "2026-12-11 09:30:00", "end_date": "2026-12-11 09:30:00"}
+	_, err := cached("ts2stk_mins"+string(toJSON(p))+"ts_code,trade_time,close", 0, func() (table, error) {
+		return table{Items: [][]any{
+			{"000001.SZ", p["end_date"], 12.5},
+			{"300750.SZ", p["end_date"], 202.0},
+		}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &frame{date: day, rows: []quote{{Code: "000001.SZ"}, {Code: "300750.SZ", Prev: 200}, {Code: "600000.SH", Prev: 10}}}
+	result, err := peerMinutes(f, "09:30", []string{"300750.SZ", "000001.SZ", "600000.SH"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := result["items"].([]obj)
+	if len(items) != 2 || result["errors"].(map[string]string)["600000.SH"] == "" {
+		t.Fatal(result)
+	}
+	first := items[0]["points"].([]obj)[0]
+	if first["price"] != 12.5 || first["pct"] != nil || items[0]["pre_close"] != nil || items[1]["points"].([]obj)[0]["pct"] != 1.0 {
+		t.Fatal(result)
+	}
+}
+
 func TestFieldIsolation(t *testing.T) {
 	q := quote{Code: "300750.SZ", Open: 203.19, High: 206.50, Low: 201, Close: 203.19, Vol: 1000, Amount: 20319000, Prev: 202.12, stamp: "11:00:02"}
 	c := chartWindow{day: "20261211", code: q.Code, until: "11:00", period: "101", live: true, tick: q}

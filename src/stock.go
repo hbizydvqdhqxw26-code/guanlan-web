@@ -56,6 +56,9 @@ func stock(dates []string, day, code string, p url.Values) (obj, error) {
 		return nil, err
 	}
 	out := c.metadata(data)
+	if data.adjust == "none" && adj != "none" {
+		adj = "raw"
+	}
 	out["bars"], out["period"], out["adj"], out["asof"], out["note"] = bars, period, adj, bars[len(bars)-1]["date"], data.note
 	if p.Get("view") == "" && !c.index && c.anchor == c.day {
 		if q := stockQuote(c.day, code); q != nil {

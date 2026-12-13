@@ -30,7 +30,7 @@ import {createLwcCoordAdapter, type LwcCoordApi} from '../../lib/lwcCoordAdapter
 import type {CustomIndicatorSpecWire, EvalCustomIndicatorResultWire} from '../../core/screenerWire'
 import {useStore} from '../../core/store'
 import {isMinutePeriod, type Period} from '../dayk/period'
-import {approachesKlineHistoryEdge, type KlineHistoryRequestCause} from '../dayk/historyPagination'
+import {approachesKlineHistoryEdge, rangeOnKlineUpdate, saveKlineRange, type SavedKlineRange, type KlineHistoryRequestCause} from '../dayk/historyPagination'
 import type {SourceIndicatorRow} from '../../core/sourceIndicatorTypes'
 import {displayFishStatus, sourceStudyAvailable, type SourcePeriodGuard} from '../klineTemplate/klineEngine'
 import type {KlineTemplateBar} from '../klineTemplate/projection'
@@ -44,6 +44,7 @@ import {
   fishTierColor,
   latestValidVolumeTarget,
   volBarColor,
+  studyLinePoints,
 } from '../klineTemplate/studyPalette'
 import {mainPaneScaleMargins} from './drawingGeometry'
 import {IndicatorGlossaryTip} from './IndicatorGlossaryTip'
@@ -85,6 +86,7 @@ export interface InChartCompareSeries {
 export interface SuperchartCanvasProps {
   lines: import('../klineTemplate/projection').Lines
   symbolName: string
+  scopeKey: string
   klt: Period
   bars: readonly KlineTemplateBar[]
   rows: readonly SourceIndicatorRow[]
@@ -223,6 +225,7 @@ function isOn(inst: {visible: boolean; series: Record<string, boolean>} | undefi
 
 export function SuperchartCanvas({
   symbolName,
+  scopeKey,
   klt,
   bars,
   rows,
@@ -279,7 +282,7 @@ export function SuperchartCanvas({
   const hostRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
   const mainSeriesRef = useRef<ISeriesApi<'Candlestick' | 'Area'> | null>(null)
-  const savedRangeRef = useRef<{key: string; firstKey: string; from: number; to: number; count: number} | null>(null)
+  const savedRangeRef = useRef<SavedKlineRange | null>(null)
   const appliedZoomNonceRef = useRef<number | null>(null)
   const onVisibleRangeRef = useRef(onVisibleRangeChange)
   const onHoverDayRef = useRef(onHoverDayChange)
@@ -439,6 +442,7 @@ export function SuperchartCanvas({
         timeVisible: isIntraday,
         secondsVisible: false,
         rightOffset: 5,
+        fixLeftEdge: true,
         barSpacing: 7.5,
         lockVisibleTimeRangeOnResize: false,
       },
@@ -488,8 +492,9 @@ export function SuperchartCanvas({
       )
       area.setData(
         bars.map((b, i) =>
-          !b.priceGap && Number.isFinite(b.close)
-            ? {time: barTimes[i]!, value: b.close}
+          Number.isFinite(b.close)
+            ? {time: barTimes[i]!, value: b.close, ...(i + 1 < bars.length && !Number.isFinite(bars[i + 1]?.close)
+                ? {lineColor: 'transparent', topColor: 'transparent', bottomColor: 'transparent'} : {})}
             : {time: barTimes[i]!},
         ),
       )
@@ -686,11 +691,7 @@ export function SuperchartCanvas({
       color: string,
       opts?: {lineWidth?: 1 | 2; lineStyle?: LineStyle; priceScaleId?: string},
     ) => {
-      const data: LineData<Time>[] = []
-      for (let i = 0; i < bars.length; i++) {
-        const v = vals[i]
-        if (v != null && Number.isFinite(v)) data.push({time: barTimes[i]!, value: v})
-      }
+      const data = studyLinePoints(barTimes, i => vals[i])
       if (data.length === 0) return null
       const s = chart.addSeries(
         LineSeries,
@@ -804,7 +805,7 @@ export function SuperchartCanvas({
                   time: barTimes[i]!,
                   value: b.volume,
                   color: withAlpha(
-                    !Number.isFinite(b.close) || !Number.isFinite(b.open) || b.close >= b.open ? candleUp : candleDown,
+                    !Number.isFinite(b.close) || !Number.isFinite(b.open) ? p.faint : b.close >= b.open ? candleUp : candleDown,
                     p.dark ? 0.42 : 0.34,
                   ),
                 },
@@ -1150,30 +1151,10 @@ export function SuperchartCanvas({
       panes[i]!.setStretchFactor(factors[i]!)
     }
 
-    const rangeKey = `${symbolName}:${klt}`
-    const firstKey = bars[0] ? barStampKey(bars[0]) : ''
     const prevSaved = savedRangeRef.current
-    if (prevSaved && prevSaved.key === rangeKey) {
-      // 1) 左拖懒加载翻出更早历史页：找出旧首根在新数组中的偏移并整体平移，零跳动
-      const prependShift =
-        prevSaved.firstKey && prevSaved.firstKey !== firstKey
-          ? bars.findIndex(b => barStampKey(b) === prevSaved.firstKey)
-          : 0
-      if (prependShift > 0) {
-        const from = prevSaved.from + prependShift
-        const to = prevSaved.to + prependShift
-        chart.timeScale().setVisibleLogicalRange({from: Math.max(0, from), to: Math.max(from + 5, to)})
-      } else {
-        // 2) 回放模式推进新 K 线时，若先前视野贴近右侧末根，自动随新柱平滑右移
-        const delta = bars.length - prevSaved.count
-        const wasAtTail = prevSaved.to >= prevSaved.count - 3
-        const from = delta > 0 && wasAtTail ? prevSaved.from + delta : Math.min(prevSaved.from, Math.max(0, bars.length - 10))
-        const to = delta > 0 && wasAtTail ? prevSaved.to + delta : Math.min(prevSaved.to, bars.length + 5)
-        chart.timeScale().setVisibleLogicalRange({from: Math.max(0, from), to: Math.max(from + 5, to)})
-      }
-    } else {
-      chart.timeScale().setVisibleLogicalRange({from: Math.max(0, bars.length - 82), to: bars.length + 5})
-    }
+    chart.timeScale().setVisibleLogicalRange(rangeOnKlineUpdate(prevSaved?.key === scopeKey ? prevSaved : null, bars) ?? {
+      from: Math.max(0, bars.length - 82), to: bars.length + 5,
+    })
 
     chartRef.current = chart
 
@@ -1189,7 +1170,10 @@ export function SuperchartCanvas({
           onLoadOlderRef.current?.('gesture')
         }
         lastLogicalFrom = lr.from
-        savedRangeRef.current = {key: rangeKey, firstKey, from: lr.from, to: lr.to, count: bars.length}
+        const saved = saveKlineRange(scopeKey, lr, bars)
+        savedRangeRef.current = saved
+        host.dataset.wbVisibleStart = saved.category
+        host.dataset.wbVisibleEnd = barStampKey(bars[Math.min(bars.length - 1, Math.max(0, Math.floor(lr.to)))])
         const denom = Math.max(1, bars.length - 1)
         const start = Math.max(0, Math.min(100, (lr.from / denom) * 100))
         const end = Math.max(start, Math.min(100, (lr.to / denom) * 100))
@@ -1280,7 +1264,7 @@ export function SuperchartCanvas({
     timeToIdx,
     digits,
     klt,
-    symbolName,
+    scopeKey,
     studies,
     computedOverlays,
     computedPanes,
@@ -1432,6 +1416,10 @@ export function SuperchartCanvas({
       {/* 主图 + 可拖拽多副图宿主（OHLCV 与指标图例透明叠加在主图左上角，释放上下通透空间） */}
       <div
         ref={hostRef}
+        data-wb-scope={scopeKey}
+        data-wb-kline-canvas
+        data-wb-loaded-bars={bars.length}
+        data-wb-history={historyStatus}
         className="relative min-h-0 flex-1 overflow-hidden"
         onPointerDown={onHostPointerDown}
         onPointerMove={onHostPointerMove}

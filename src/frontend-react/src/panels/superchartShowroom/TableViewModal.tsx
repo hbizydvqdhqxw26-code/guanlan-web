@@ -70,10 +70,10 @@ export function TableViewModal({
     for (const {bar, ind} of rows) {
       const cells = [
         bar.time ? `${bar.day} ${bar.time}` : bar.day,
-        bar.open.toFixed(digits),
-        bar.high.toFixed(digits),
-        bar.low.toFixed(digits),
-        bar.close.toFixed(digits),
+        Number.isFinite(bar.open) ? bar.open.toFixed(digits) : '',
+        Number.isFinite(bar.high) ? bar.high.toFixed(digits) : '',
+        Number.isFinite(bar.low) ? bar.low.toFixed(digits) : '',
+        Number.isFinite(bar.close) ? bar.close.toFixed(digits) : '',
         bar.pct == null ? '' : bar.pct.toFixed(2),
         bar.volume == null ? '' : String(Math.round(bar.volume)),
         bar.amount == null ? '' : String(Math.round(bar.amount)),
