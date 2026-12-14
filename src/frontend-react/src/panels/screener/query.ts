@@ -1,12 +1,11 @@
+import type { QuoteTimes } from '../../lib/contract.ts'
 import { get, type Point } from '../../core/backend.ts'
 import type { Field } from './model.ts'
 
-export type Security = {
+export type Security = QuoteTimes & {
   code: string
   name: string | null
   priceSource?: string | null
-  tradeTime?: string | null
-  sourceTime?: string | null
   updated?: boolean
 } & Partial<Record<Field, number | boolean | string | null>>
 
@@ -22,6 +21,7 @@ export interface Result {
   count: number
   listHash?: string
   unknown: number
+  miss?: number
   excluded: string[]
   limit: number
   offset: number

@@ -1,6 +1,6 @@
 import type {BKConstituentPacketRow, BKConstituentsPacket, BKConstituentsStatus} from '../../core/backend.ts'
 import {normalizeCode, num, shortError} from '../../lib/format.ts'
-import {normalizeAsOf} from '../../lib/contract.ts'
+import {lastQuoteTime, normalizeAsOf} from '../../lib/contract.ts'
 
 // 成分股数据包 → 面板行 + 分页状态（纯函数，R-WB-204：口径只在这里落地一次）。
 // 状态一律取 Go 包的 status（C10：分页抓取自己报状态，消费者不得从行数推断）；
@@ -10,6 +10,8 @@ export type {BKConstituentsStatus}
 
 export interface ConstituentRow {
   band?:number
+  updated?:boolean
+  lastTime?:string
   /** 带 sh/sz/bj 前缀（Go 给 6 位纯数字，这里按全站 normalizeCode 归一） */
   code: string
   name: string
@@ -61,7 +63,9 @@ export function statusOf(v: unknown): BKConstituentsStatus {
 const rowFrom = (r: BKConstituentPacketRow): ConstituentRow => ({
   code: normalizeCode(String(r.code ?? '')),
   name: String(r.name ?? ''),
-  price: num(r.price),band:r.band,
+  price: num(r.price), band: r.updated === false ? undefined : r.band,
+  updated: r.updated,
+  lastTime: lastQuoteTime(r),
   changePct: num(r.change_pct),
   change: num(r.change),
   volume: num(r.volume),
@@ -157,6 +161,7 @@ const valueOf = (r: ConstituentRow, key: SortKey): number | null => {
 /** 旧版 sorted 的同一条规则：降序、未知排最后、真实 0 照常参与。 */
 export function sortRows(rows: ConstituentRow[], key: SortKey): ConstituentRow[] {
   return [...rows].sort((a, b) => {
+    if (a.updated === false || b.updated === false) return Number(a.updated === false) - Number(b.updated === false)
     const x = valueOf(a, key)
     const y = valueOf(b, key)
     if (x == null && y == null) return 0

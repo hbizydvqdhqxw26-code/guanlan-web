@@ -545,8 +545,45 @@ func observedDaily(day string) (table, coverage, error) {
 	return dailyUniverse(day).observeDaily()
 }
 
+// The typed store may also contain isolated symbols. Only a validated
+// market import is a candidate for the dated market sample. Coverage is
+// still checked against the listing universe by observeDaily.
+func (b *historyBook) marketDay(day string) (table, error) {
+	id := dateID(day)
+	codes := map[string]bool{}
+	for _, part := range b.files {
+		for code, blocks := range part.ByCode {
+			if len(blocks) > 0 && blocks[0].First <= id && blocks[len(blocks)-1].Last >= id {
+				codes[code] = true
+			}
+		}
+	}
+	out := table{Fields: strings.Split(dailyFields, ",")}
+	for _, code := range slices.Sorted(maps.Keys(codes)) {
+		pts, e := b.points(code, id, id)
+		if e != nil {
+			return table{}, e
+		}
+		if len(pts) == 0 || pts[0].Flags&hasTrade == 0 {
+			continue
+		}
+		v := pts[0].V
+		out.Items = append(out.Items, []any{code, day, lineNumber(v[histOpen]), lineNumber(v[histHigh]), lineNumber(v[histLow]), lineNumber(v[histClose]), lineNumber(v[histPrev]), nil, lineNumber(v[histVolume]), lineNumber(v[histAmount] / 1000)})
+	}
+	return out, nil
+}
+
 func rawMarketDay(day string) (table, error) {
-	return memo("raw"+day, postTTL(day, 2*time.Minute), func() (table, error) { return ts("daily", params{"trade_date": day}, dailyFields, ttl(day)) })
+	return memo("raw"+day, postTTL(day, 2*time.Minute), func() (table, error) {
+		if day < today() {
+			if b, err := openHistory(); err == nil && b != nil && b.index.Market[dateID(day)]&historyMask("daily") != 0 {
+				if t, err := b.marketDay(day); err == nil && len(t.Items) > 0 {
+					return t, nil
+				}
+			}
+		}
+		return ts("daily", params{"trade_date": day}, dailyFields, ttl(day))
+	})
 }
 
 func (u *universe) observeDaily() (table, coverage, error) {

@@ -37,7 +37,18 @@ func (s historySource) path() string {
 }
 func (s historySource) load() (table, error) {
 	var t table
-	if s.Fields == "" || historyFields[s.API] != s.Fields {
+	columns := strings.Split(s.Fields, ",")
+	projected := s.API == "daily" && s.Fields != dailyFields
+	if projected {
+		if len(columns) < 3 || columns[0] != "ts_code" || columns[1] != "trade_date" {
+			return t, fmt.Errorf("历史日线缺少身份列")
+		}
+		for _, col := range columns[2:] {
+			if !slices.Contains(strings.Split(dailyFields, ",")[2:], col) {
+				return t, fmt.Errorf("历史日线未知列 %s", col)
+			}
+		}
+	} else if s.Fields == "" || historyFields[s.API] != s.Fields {
 		return t, fmt.Errorf("历史字段不匹配")
 	}
 	raw, e := os.ReadFile(s.path())
@@ -85,6 +96,17 @@ func (s historySource) load() (table, error) {
 			return t, fmt.Errorf("越界 %s", day)
 		}
 	}
+	if projected {
+		full := strings.Split(dailyFields, ",")
+		for i, row := range t.Items {
+			aligned := make([]any, len(full))
+			for j, col := range columns {
+				aligned[slices.Index(full, col)] = row[j]
+			}
+			t.Items[i] = aligned
+		}
+		t.Fields = full
+	}
 	return t, nil
 }
 
@@ -101,13 +123,15 @@ func pointFromRow(api string, r []any) dailyPoint {
 			p.V[histVolume], p.V[histAmount] = 0, 0
 			return p
 		}
-		p.Flags |= hasTrade
 		for i := histOpen; i <= histPrev; i++ {
 			set(i, i+2)
 		}
 		set(histVolume, 8)
 		set(histAmount, 9)
 		p.V[histAmount] = dailyYuan(p.V[histAmount])
+		if p.V[histClose] > 0 || p.V[histVolume] > 0 || p.V[histAmount] > 0 {
+			p.Flags |= hasTrade
+		}
 	case "adj_factor":
 		set(histFactor, 2)
 	case "daily_basic":
@@ -143,27 +167,37 @@ func identifier(alias map[string]string, code string) string {
 	return code
 }
 
-func historySources(b *historyBook) (map[string]string, error) {
-	seen := map[string]string{}
-	if b != nil {
-		for _, f := range b.files {
-			raw, e := os.ReadFile(filepath.Join(b.root, f.File+".json"))
-			if e != nil {
-				return nil, e
-			}
-			var list []historySource
-			if e = json.Unmarshal(raw, &list); e != nil {
-				return nil, e
-			}
-			for _, s := range list {
-				seen[s.path()] = s.SHA256
-			}
+func (b *historyBook) sources() ([]historySource, error) {
+	var result []historySource
+	for _, f := range b.files {
+		raw, err := os.ReadFile(filepath.Join(b.root, f.File+".json"))
+		if err != nil {
+			return nil, err
 		}
+		var list []historySource
+		if err = json.Unmarshal(raw, &list); err != nil {
+			return nil, err
+		}
+		result = append(result, list...)
 	}
-	return seen, nil
+	return result, nil
 }
 
-// Only the command line writes. Publish the provenance, blocks and finally
+// Keep the binary layout. Limit pairs already live in verified raw sources;
+// reads by symbol should not cause a second whole-market request per day.
+func (b *historyBook) limitRanges() map[string][]historySource {
+	ranges := map[string][]historySource{}
+	sources, _ := b.sources()
+	for _, s := range sources {
+		if code := s.Params["ts_code"]; s.API == "stk_limit" && code != "" {
+			code = identifier(b.index.Aliases, code)
+			ranges[code] = append(ranges[code], s)
+		}
+	}
+	return ranges
+}
+
+// CLI imports and targeted gap repairs publish the provenance, blocks and finally
 // the index, under a single writer lock. Readers never see a partial batch.
 func prepareHistory(input []historySource) (obj, error) {
 	root := filepath.Join(dir, historyFolder)
@@ -179,9 +213,15 @@ func prepareHistory(input []historySource) (obj, error) {
 	if e != nil {
 		return nil, e
 	}
-	seen, e := historySources(b)
-	if e != nil {
-		return nil, e
+	seen := map[string]string{}
+	if b != nil {
+		manifest, err := b.sources()
+		if err != nil {
+			return nil, err
+		}
+		for _, source := range manifest {
+			seen[source.path()] = source.SHA256
+		}
 	}
 	var idx historyIndex
 	if b != nil {
@@ -275,7 +315,7 @@ func prepareHistory(input []historySource) (obj, error) {
 			if !ok {
 				continue
 			}
-			if s.Params["ts_code"] == "" {
+			if s.Params["ts_code"] == "" && s.Fields == historyFields[s.API] {
 				idx.Market[d] |= historyMask(s.API)
 			}
 			for _, r := range t.Items {
@@ -370,6 +410,20 @@ func prepareHistory(input []historySource) (obj, error) {
 	if e = writeAtomicFile(filepath.Join(root, "index.json"), toJSON(idx)); e != nil {
 		return nil, e
 	}
+	// Retire dated projections only after the index was published. Queries
+	// which already hold an older book finish against that version.
+	mu.Lock()
+	for _, day := range days {
+		if idx.Market[day]&historyMask("daily") != 0 {
+			invalidateDay(dateKey(day), []string{"raw", "day", "summary", "desk|", "snapshot", "cycle", "scan:"})
+		}
+	}
+	for key := range mem {
+		if strings.HasPrefix(key, "recent") || strings.HasPrefix(key, "volume-5:") {
+			delete(mem, key)
+		}
+	}
+	mu.Unlock()
 	result["codes"], result["days"], result["rows"], result["conflicts"] = len(rows), len(idx.Calendar), seg.Rows, seg.Conflicts
 	return result, nil
 }

@@ -430,17 +430,24 @@ func (s tableRequest) history(dates []string, point *deskObservation, rows []*se
 		out["historyError"] = loadErr.Error()
 		return
 	}
+	book = book.withSessions(dates, w.day)
 	prepared := book.covered(w.anchor) && dateID(w.previous) <= book.last() && (s.plan.full || s.plan.bars > 1)
 	computed := false
 	evaluate := func() (scanResult, error) {
 		computed = true
 		if prepared {
+			var warning error
+			book, warning = s.plan.complete(book, w, rows)
+			book = book.withSessions(dates, w.day)
 			q, e := newScanInputs(book, w, s.plan)
 			result, warn := q.run(s, rows)
 			if warn != nil {
 				return result, warn
 			}
-			return result, e
+			if e != nil {
+				return result, e
+			}
+			return result, warning
 		}
 		incomplete := map[string]bool{}
 		fallback := s.plan

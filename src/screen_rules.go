@@ -167,6 +167,7 @@ func (f tableFilter) matches(r *securityRow) studies.EvalOutcome {
 }
 
 type scanPlan struct {
+	columns                               uint32
 	bars, eventBars                       int
 	full, prices, events, metrics, streak bool
 	finiteBars, finiteEvents              int
@@ -189,7 +190,7 @@ func (s *tableRequest) prepare() error {
 		if !s.needs(f.ID) {
 			continue
 		}
-		full, prices, events, err := f.program.DailyInputs(snapshotField)
+		full, prices, events, err := f.program.DailyInputs(snapshotField, p.column)
 		p.eventBars = max(p.eventBars, events)
 		if !full {
 			p.finiteBars = max(p.finiteBars, f.program.RequiredBars())
@@ -224,6 +225,7 @@ func (s *tableRequest) prepare() error {
 	for _, id := range scanFields {
 		if n := studies.DailyWindow(id); n > 0 && s.needs(id) {
 			p.metrics = true
+			p.column(id)
 			if strings.HasPrefix(id, "zt_count_") {
 				p.eventBars = max(p.eventBars, n)
 				p.finiteEvents = max(p.finiteEvents, n)

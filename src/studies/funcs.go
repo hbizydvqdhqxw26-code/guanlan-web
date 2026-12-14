@@ -823,7 +823,9 @@ func evalCall(c callNode, s *Series) []float64 {
 	case "sma", "ma":
 		x := evalNode(c.args[0], s)
 		k := int(math.Round(c.args[1].(numNode).val))
-		return s.onTradingBars(x, func(x []float64) []float64 { return fnSMA(x, k) })
+		return s.onTradingBars(x, func(x []float64) []float64 {
+			return sharedLine("ma", [3]int{k}, 0, func() lineSet { return lineSet{fnSMA(x, k)} }, x)
+		})
 	case "wma":
 		return fnWMA(evalNode(c.args[0], s), int(math.Round(c.args[1].(numNode).val)))
 	case "dma", "toprange", "barscount":
@@ -987,15 +989,16 @@ func evalCall(c callNode, s *Series) []float64 {
 			m2 = int(math.Round(c.args[2].(numNode).val))
 		}
 		return s.onTradingHLC(func(h, l, cl []float64) []float64 {
-			k, d, j := calcKDJ(h, l, cl, kn, m1, m2)
-			switch c.name {
-			case "kdj_k":
-				return k
-			case "kdj_d":
-				return d
-			default:
-				return j
+			idx := 0
+			if c.name == "kdj_d" {
+				idx = 1
+			} else if c.name == "kdj_j" {
+				idx = 2
 			}
+			return sharedLine("kdj", [3]int{kn, m1, m2}, idx, func() lineSet {
+				k, d, j := calcKDJ(h, l, cl, kn, m1, m2)
+				return lineSet{k, d, j}
+			}, h, l, cl)
 		})
 	case "boll_mid":
 		bn := 20
@@ -1616,22 +1619,10 @@ func EvalExpr(src string, s *Series) ([]float64, error) {
 }
 
 func (s *Series) macdLine(fast, slow, signal, index int) []float64 {
-	key := [3]int{fast, slow, signal}
-	s.macdMu.Lock()
-	defer s.macdMu.Unlock()
-	if lines, ok := s.macdCache[key]; ok {
-		return lines[index]
-	}
-	if slices.Contains(s.Suspended, true) || slices.Contains(s.MarketGap, true) {
-		return s.onTradingBars(s.Close, func(x []float64) []float64 {
+	return s.onTradingBars(s.Close, func(x []float64) []float64 {
+		return sharedLine("macd", [3]int{fast, slow, signal}, index, func() lineSet {
 			a, b, c := calcMACD(x, fast, slow, signal)
-			return [3][]float64{a, b, c}[index]
-		})
-	}
-	if s.macdCache == nil {
-		s.macdCache = map[[3]int][3][]float64{}
-	}
-	a, b, c := calcMACD(s.Close, fast, slow, signal)
-	s.macdCache[key] = [3][]float64{a, b, c}
-	return s.macdCache[key][index]
+			return lineSet{a, b, c}
+		}, x)
+	})
 }

@@ -15,6 +15,7 @@ import (
 )
 
 type chartWindow struct {
+	sessions                                 []string
 	at, next, previous                       string
 	tick                                     quote
 	code, day, anchor, until, period, adjust string
@@ -37,7 +38,7 @@ func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, er
 	if day == "" {
 		day = dates[0]
 	}
-	c := chartWindow{day: day, code: code, anchor: day, until: cutoff(day, now()), period: p.Get("period"), adjust: p.Get("adj"), index: benchmarkCode(code) || code == "000300.SH"}
+	c := chartWindow{sessions: dates, day: day, code: code, anchor: day, until: cutoff(day, now()), period: p.Get("period"), adjust: p.Get("adj"), index: benchmarkCode(code) || code == "000300.SH"}
 	if !slices.Contains(dates, day) || !validCode.MatchString(code) {
 		return c, fmt.Errorf("请指定有效交易日及证券代码")
 	}
@@ -200,6 +201,9 @@ func (c chartWindow) daily() (chartSeries, error) {
 	book, err := openHistory()
 	if err != nil {
 		return out, err
+	}
+	if !c.index {
+		book = book.withSessions(c.sessions, end)
 	}
 	indexed := !c.index && book.covered(end) && dateID(c.previous) <= book.last()
 	parallel(func() {

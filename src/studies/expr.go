@@ -40,8 +40,6 @@ type Series struct {
 	avgPrice          []float64 // 可选：图表提供的同复权口径成交均价（非空时覆盖推导，缺失处为 NaN）
 	avgPriceEstimated []bool
 	sourceMu          sync.Mutex
-	macdMu            sync.Mutex
-	macdCache         map[[3]int][3][]float64
 	yellow            []bool
 	sourceCache       map[string][]float64
 	custom            atomic.Pointer[customSeriesCache]

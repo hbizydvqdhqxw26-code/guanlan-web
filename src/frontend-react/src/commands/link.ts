@@ -5,7 +5,7 @@ import {persistStageTemplateIfContext} from '../core/contextTemplates'
 import {findPanel, isStagePanel, stage, updatePanel, updateStageLinks} from '../core/stage'
 import {cleanSymbolName, knownSymbolName, rememberSymbolName} from '../core/symbolName'
 import {normalizeCode} from '../lib/format'
-import {groupAfterSymbol, symbolChangeIsNoop} from './linkRules'
+import {bindRank, groupAfterSymbol, symbolChangeIsNoop} from './linkRules'
 
 // 联动组（同花顺式）：同一组里的容器看同一只票/同一个板块；「无」= 该容器自己固定。
 // 组和标的按布局保存，换布局就换一组标的；展台内容器走展台自己的独立联动组，绝不串扰主画布。
@@ -26,6 +26,8 @@ defineCommand({
   title: '让联动组（1–4）跟到某只证券；link 为 none 时改该容器自己的固定标的（须给 panelId）',
   params: z.object({
     link: linkId,
+    rank: z.string().optional(),
+    head: z.string().optional(),
     code: z.string().min(1),
     name: z.string().optional(),
     type: z.enum(['stock', 'sector']).optional(),
@@ -60,12 +62,13 @@ defineCommand({
     // 板块总是保留（见 linkRules），标的/板块/选中三者都没变才算没变
     return !symbolChangeIsNoop(r.prevLinks?.[link], {code: c, name: resolvedName, type}, r.prevSelection)
   },
-  run({link, code, name, type, panelId}) {
+  run({link, code, name, type, panelId, rank, head}) {
     const norm = normalizeCode(code)
     const explicit = cleanSymbolName(name, norm)
     if (explicit) rememberSymbolName(norm, explicit)
     const resolvedName = explicit ?? knownSymbolName(norm)
     const sym: SymbolRef = {code: norm, name: resolvedName, type: type ?? 'stock'}
+    bindRank(sym, rank, head)
     // 展台容器走展台自己的独立联动组：不写 app.layouts、不改全局 selection
     if (panelId && isStagePanel(panelId)) {
       const st = stage.get()

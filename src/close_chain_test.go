@@ -26,13 +26,16 @@ var closeTimes = []string{"14:59", "15:00", "15:02", "15:10", "15:15", "15:20", 
 // Only the upstream transport and Shanghai clock are controlled.
 type closingSource struct {
 	identityTables
-	step, hot atomic.Int32
-	shuffled  bool
-	outage    atomic.Bool
+	step, hot        atomic.Int32
+	shuffled         bool
+	outage, lateTick atomic.Bool
 }
 
 func (s *closingSource) clock() time.Time {
 	t, _ := time.ParseInLocation("20060102 15:04", handoffDay+" "+closeTimes[s.step.Load()], sh)
+	if s.step.Load() == 0 && s.lateTick.Load() {
+		return t.Add(39 * time.Second)
+	}
 	return t.Add(20 * time.Second)
 }
 func (s *closingSource) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -65,6 +68,9 @@ func (s *closingSource) RoundTrip(req *http.Request) (*http.Response, error) {
 	case "rt_k":
 		s.hot.Add(1)
 		tm, px := "14:59:00", 202.
+		if k < 2 && s.lateTick.Load() {
+			tm = "14:59:35"
+		}
 		if k >= 2 {
 			tm, px = "15:00:00", 203.
 		}
@@ -125,6 +131,9 @@ func (s *closingSource) RoundTrip(req *http.Request) (*http.Response, error) {
 			rows = [][]any{{day, stockB, "宁德时代", 2., 4321., 3., 1.}}
 		}
 	case "rt_min_daily":
+		if code == stockA && k == 0 {
+			rows = [][]any{{code, "1MIN", iso(day) + " 14:59:00", 10.7, 10.7, 10.7, 10.7, 100., 1070.}}
+		}
 		if code == stockB && k == 0 {
 			for _, clock := range sessionKeys(1, "14:58") {
 				rows = append(rows, []any{code, "1MIN", iso(day) + " " + clock + ":00", 202., 202., 202., 202., 0., 0.})
@@ -188,6 +197,11 @@ func TestCloseChain(t *testing.T) {
 			mux.HandleFunc("GET /api/", api)
 			mux.HandleFunc("GET /api/versions", versions)
 			mux.Handle("GET /", http.FileServerFS(www))
+			mux.HandleFunc("POST /tick", func(w http.ResponseWriter, r *http.Request) {
+				src.lateTick.Store(true)
+				stream.step()
+				w.Write(toJSON(feedStatus()))
+			})
 			mux.HandleFunc("POST /advance", func(w http.ResponseWriter, r *http.Request) {
 				k, e := strconv.Atoi(r.URL.Query().Get("step"))
 				if e != nil || k != int(src.step.Load())+1 || k >= len(closeTimes) {

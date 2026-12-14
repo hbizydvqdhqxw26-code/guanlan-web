@@ -281,7 +281,7 @@ func exchangeCode(v string) string {
 	return ""
 }
 
-func tableScope(u *universe, anchor string, p url.Values) ([]string, []string, error) {
+func tableScope(u *universe, point *deskObservation, p url.Values) ([]string, []string, error) {
 	exchange := exchangeCode(p.Get("exchange"))
 	if p.Has("exchange") && exchange == "" {
 		return nil, nil, fmt.Errorf("无效的交易所")
@@ -297,7 +297,7 @@ func tableScope(u *universe, anchor string, p url.Values) ([]string, []string, e
 	var members map[string]bool
 	if board := strings.TrimSpace(p.Get("board")); board != "" {
 		var err error
-		members, err = boardMembers(anchor, strings.ToUpper(board))
+		members, err = point.memberSet(strings.ToUpper(board))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -392,18 +392,12 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	if err != nil {
 		return nil, err
 	}
-	u := point.identity
-	if u == nil || u.listed == nil {
-		u, err = identities(day)
-		if err != nil {
-			return nil, err
-		}
-		if !point.live() {
-			bands, _ := priceBands(day)
-			u = u.withBands(bands)
-		}
+	facts, err := point.section()
+	if err != nil {
+		return nil, err
 	}
-	scope, excluded, err := tableScope(u, point.anchor, p)
+	u := facts.u
+	scope, excluded, err := tableScope(u, point, p)
 	if err != nil {
 		return nil, err
 	}
@@ -419,27 +413,14 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 		}
 	}
 	search := strings.ToUpper(strings.TrimSpace(p.Get("q")))
-	facts := point.tableFacts(u, scope, spec, search != "", out)
-	if spec.needs("volume_ratio_rt") && len(scope) > 0 && len(point.rows) > 0 {
-		facts.pace = point.volumePace(dates)
-	}
+	candidates := facts.selectRows(dates, scope, spec, search, out)
+	total := len(candidates)
 	type hit struct {
 		row *securityRow
 		key any
 	}
 	hits := make([]hit, 0, len(scope))
 	unknown := 0
-	candidates := make([]*securityRow, 0, len(scope))
-	for _, code := range scope {
-		row := facts.row(code)
-		if search != "" && !strings.Contains(strings.ToUpper(row.Name+" "+code+" "+row.Spell), search) {
-			continue
-		}
-		candidates = append(candidates, row)
-	}
-	if spec.plan.bars > 0 || slices.ContainsFunc(scanFields, spec.needs) {
-		facts.attachMarket(dates, spec, candidates, out)
-	}
 	if spec.plan.bars > 0 {
 		// A definitive miss cannot become a hit by adding a missing historical fact.
 		candidates = slices.DeleteFunc(candidates, func(r *securityRow) bool { return spec.matches(r) == studies.EvalMiss })
@@ -466,32 +447,9 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	page := hits[start:min(len(hits), start+spec.limit)]
 	rows := make([]obj, 0, len(page))
 	for _, h := range page {
-		r := make(obj, len(spec.fields))
-		for _, field := range spec.fields {
-			r[field] = h.row.value(field)
-		}
-		// Filtering and ordering above only saw the current sample. Overlay
-		// the dated observation for display after selection and pagination.
-		if last, ok := point.carried[h.row.Code]; ok && last.Close > 0 && h.row.suspended != true {
-			for _, field := range spec.fields {
-				switch field {
-				case "price":
-					r[field] = last.Close
-				case "change_pct":
-					if !last.NoPct {
-						r[field] = last.Pct
-					}
-				}
-			}
-			last.describeClose(point.date, r)
-		} else if h.row.observedAt != "" {
-			h.row.describeClose(point.date, r)
-		}
-		if out["supplemented"] == true {
-			r["priceSource"], r["tradeTime"] = h.row.value("priceSource"), h.row.value("tradeTime")
-		}
-		rows = append(rows, r)
+		rows = append(rows, facts.cells(h.row, spec.fields))
 	}
+	out["miss"] = total - len(hits) - unknown
 	out["rows"], out["count"], out["unknown"] = rows, len(hits), unknown
 	return out, nil
 }

@@ -346,3 +346,14 @@ export const UNITS_BASE: Readonly<Record<string, Unit>> = {
   net_inflow: '元',
   volume_ratio: '倍',
 }
+
+// 仅为沿用价选择显示时点，保留来源、成交、区间覆盖和观察时刻各自的含义。
+export interface QuoteTimes {
+  sourceTime?: string | null
+  tradeTime?: string | null
+  barThrough?: string | null
+  observedAt?: string | null
+}
+
+export const lastQuoteTime = (r: QuoteTimes) =>
+  r.sourceTime || r.tradeTime || r.barThrough || r.observedAt || undefined

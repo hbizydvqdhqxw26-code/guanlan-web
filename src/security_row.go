@@ -1,6 +1,16 @@
 package main
 
-import studies "guanlanweb/studies"
+import (
+	"fmt"
+	studies "guanlanweb/studies"
+	"maps"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+var sectionBuilds atomic.Int64
 
 func (p *deskObservation) live() bool { return p.anchor != p.date && !p.replay }
 
@@ -9,7 +19,9 @@ func (p *deskObservation) live() bool { return p.anchor != p.date && !p.replay }
 type tableFacts struct {
 	*deskObservation
 	u            *universe
-	byCode       map[string]*quote
+	byCode       map[string]*securityRow
+	last         map[string]quote
+	supplemented int
 	historical   bool
 	names        map[string]string
 	withoutTrade map[string][]any
@@ -21,40 +33,81 @@ type tableFacts struct {
 	pace         volumePace
 }
 
-func (p *deskObservation) tableFacts(u *universe, scope []string, spec tableRequest, search bool, out obj) tableFacts {
-	t := tableFacts{deskObservation: p, u: u, byCode: make(map[string]*quote, len(p.rows)),
-		st: p.st, stUnknown: p.stPartial || p.st == nil, shares: p.shares, limits: p.limits}
-	t.historical = p.replay || p.date != today()
-	supplements := 0
-	for i := range p.rows {
-		q := &p.rows[i]
-		t.byCode[q.Code] = q
-		if p.anchor == p.date && q.stamp != "" {
-			supplements++
+// Select the observation before looking up this immutable cross-section.
+// Subsets, ranking keys and requested columns do not create another version.
+func (p *deskObservation) section() (tableFacts, error) {
+	key := fmt.Sprintf("desk|section|%s|%s|%s|%s|%s|%p", dir, p.date, p.anchor, p.until, p.at, p.identity)
+	return memo(key, postTTL(p.date, 30*time.Second), func() (tableFacts, error) {
+		u := p.identity
+		if u == nil || u.listed == nil {
+			var err error
+			u, err = identities(p.date)
+			if err != nil && len(p.rows) == 0 {
+				return tableFacts{}, err
+			}
+			if u == nil || u.listed == nil {
+				u = &universe{day: p.date, listed: map[string]bool{}, suspensionUnknown: true, directoryIncomplete: true}
+				for _, q := range p.rows {
+					u.listed[q.Code] = true
+				}
+				for code := range p.carried {
+					u.listed[code] = true
+				}
+			}
+			if !p.live() {
+				bands, _ := priceBands(p.date)
+				u = u.withBands(bands)
+			}
 		}
-	}
+		t := tableFacts{deskObservation: p, u: u, byCode: make(map[string]*securityRow, len(u.listed)),
+			last: maps.Clone(p.carried), st: p.st, stUnknown: p.stPartial || p.st == nil, shares: p.shares, limits: p.limits, historical: p.replay || p.date != today()}
+		if cv, ok := p.stats["coverage"].(coverage); ok {
+			t.refs = cv.untradedRefs
+		} else if p.live() {
+			t.refs = p.coverage.untradedRefs
+		} else if !p.replay && p.stats["error"] != nil {
+			_, cv, _ := u.observeDaily()
+			t.refs = cv.untradedRefs
+		}
+		for i := range p.rows {
+			q := &p.rows[i]
+			if p.anchor == p.date && q.stamp != "" {
+				t.supplemented++
+			}
+			if q.retained {
+				if t.last == nil {
+					t.last = map[string]quote{}
+				}
+				t.last[q.Code] = *q
+				continue
+			}
+			t.byCode[q.Code] = &securityRow{quote: *q}
+		}
+		for c := range u.listed {
+			t.byCode[c] = t.base(c)
+		}
+		sectionBuilds.Add(1)
+		return t, nil
+	})
+}
+
+// Optional evidence is resolved for the requested scope only. Query-specific
+// values and formulas always go on private copies.
+func (t tableFacts) selectRows(dates, scope []string, spec tableRequest, search string, out obj) []*securityRow {
+	p, u := t.deskObservation, t.u
+	supplements := t.supplemented
 	if supplements > 0 {
 		out["supplemented"], out["sampleOnly"] = true, true
 		out["mixed"] = supplements < len(p.rows)
 	}
-	if cv, ok := p.stats["coverage"].(coverage); ok {
-		t.refs = cv.untradedRefs
-	} else if p.live() {
-		t.refs = p.coverage.untradedRefs
-		if p.coverage.Listed > 0 {
-			out["coverage"], out["sampleOnly"] = p.coverage, p.coverage.err() != nil
-		}
-	} else if !p.replay && p.stats["error"] != nil {
-		// dayFor rejects a whole day with no usable trades. Its cached raw
-		// rows may still have independently valid trading references.
-		_, cv, _ := u.observeDaily()
-		out["coverage"], t.refs = cv, cv.untradedRefs
+	if p.live() && p.coverage.Listed > 0 {
+		out["coverage"], out["sampleOnly"] = p.coverage, p.coverage.err() != nil
 	}
 	if t.limits == nil && (spec.needs("limit_up") || spec.needs("limit_down") || spec.needs("limit_up_dist_pct") || spec.anyOf("is_zt", "is_dt", "opened", "touched") || spec.plan.events) {
 		t.limits = dailyLimits(p.date, u.bands)
 	}
 	if !p.live() && len(scope) > 0 {
-		if t.historical && (spec.needs("name") || search) {
+		if t.historical && (spec.needs("name") || search != "") {
 			t.names = priorNames(p.anchor)
 		}
 		if spec.needs("is_st") {
@@ -67,7 +120,7 @@ func (p *deskObservation) tableFacts(u *universe, scope []string, spec tableRequ
 		missingTrade := false
 		for _, code := range scope {
 			q := t.byCode[code]
-			if q == nil {
+			if q == nil || q.Close <= 0 {
 				missingTrade = true
 			} else if wantFloat && q.Cap == nil || wantTotal && q.TotalCap == nil || wantTurn && q.Turn == nil && q.Shares > 0 {
 				needCapital = true
@@ -78,7 +131,7 @@ func (p *deskObservation) tableFacts(u *universe, scope []string, spec tableRequ
 			if err == nil {
 				t.withoutTrade = map[string][]any{}
 				for _, row := range basic.Items {
-					if c := str(row[0]); t.byCode[c] == nil && row[1] == p.date {
+					if c := str(row[0]); (t.byCode[c] == nil || t.byCode[c].Close <= 0) && row[1] == p.date {
 						t.withoutTrade[c] = row
 					}
 				}
@@ -95,7 +148,20 @@ func (p *deskObservation) tableFacts(u *universe, scope []string, spec tableRequ
 	if spec.needs("is_st") {
 		out["stUnknown"] = t.stUnknown
 	}
-	return t
+	if spec.needs("volume_ratio_rt") && len(scope) > 0 && len(p.rows) > 0 {
+		t.pace = p.volumePace(dates, scope)
+	}
+	rows := make([]*securityRow, 0, len(scope))
+	for _, code := range scope {
+		r := t.row(code)
+		if search == "" || strings.Contains(strings.ToUpper(r.Name+" "+code+" "+r.Spell), search) {
+			rows = append(rows, r)
+		}
+	}
+	if spec.plan.bars > 0 || slices.ContainsFunc(scanFields, spec.needs) {
+		t.attachMarket(dates, spec, rows, out)
+	}
+	return rows
 }
 
 type securityRow struct {
@@ -104,6 +170,7 @@ type securityRow struct {
 	st, suspended        any
 	equity
 	up, down float64
+	deltas   obj
 	ratioRT  any
 	extra    obj
 }
@@ -115,49 +182,74 @@ func membership(set map[string]bool, c string, incomplete bool) any {
 	return set[c]
 }
 
-func (t *tableFacts) row(c string) *securityRow {
-	r := &securityRow{date: t.date, listed: t.u.listDates[c], equity: t.shares[c],
-		st: membership(t.st, c, t.stUnknown), suspended: membership(t.u.suspended, c, t.u.suspensionUnknown)}
+func (t *tableFacts) base(c string) *securityRow {
+	r := t.byCode[c]
+	quoted := r != nil && !t.u.suspended[c]
+	if !quoted {
+		r = &securityRow{}
+	}
+	r.date, r.listed, r.equity = t.date, t.u.listDates[c], t.shares[c]
+	r.st, r.suspended = membership(t.st, c, t.stUnknown), membership(t.u.suspended, c, t.u.suspensionUnknown)
 	r.up, r.down = t.limits[c][0], t.limits[c][1]
-	if q := t.byCode[c]; q != nil && r.suspended != true {
-		r.quote = *q
-		r.ratioRT = t.pace.ratio(*q)
+	if quoted {
+		if r.Close > 0 && !r.retained && t.sample != nil {
+			r.deltas = obj{}
+			t.changes(c, r.deltas)
+		}
 		switch {
 		case t.replay:
 			r.source = "stk_mins"
-		case t.live() || q.stamp != "":
+		case t.live() || r.stamp != "":
 			r.source = "rt_k"
 		default:
 			r.source = "daily"
 		}
 	} else {
 		r.Code = c
-		if old, ok := t.carried[c]; ok && r.suspended != true {
+		if old, ok := t.last[c]; ok && r.suspended != true {
 			r.retained = true
+			if !t.historical {
+				r.Name = old.Name
+			}
 			r.seenHigh = old.seenHigh
 		}
 		r.basis(t.u, t.refs[c], t.live())
-		if row := t.withoutTrade[c]; row != nil {
-			var basic quote
-			basic.applyBasic(row)
-			r.PE, r.PB, r.Ratio = basic.PE, basic.PB, basic.Ratio
+	}
+	if !t.historical {
+		if s, ok := t.u.names[c]; ok {
+			if r.Name == "" {
+				r.Name = s.Name
+			}
+			if r.Industry == "" || r.Industry == "未分类" {
+				r.Industry = s.Industry
+			}
+			if r.Spell == "" {
+				r.Spell = s.Spell
+			}
 		}
+	}
+	return r
+}
+
+func (t *tableFacts) row(c string) *securityRow {
+	base := t.byCode[c]
+	if base == nil {
+		base = t.base(c)
+	}
+	copy := *base
+	r := &copy
+	r.st = membership(t.st, c, t.stUnknown)
+	r.up, r.down = t.limits[c][0], t.limits[c][1]
+	r.equity = t.shares[c]
+	r.ratioRT = t.pace.ratio(r.quote)
+	if row := t.withoutTrade[c]; row != nil {
+		r.applyBasic(row)
 	}
 	if t.historical {
 		if !t.replay || r.Name == "" {
 			r.Name = t.names[c]
 		}
 		r.Industry, r.Spell = "", ""
-	} else if s, ok := t.u.names[c]; ok {
-		if r.Name == "" {
-			r.Name = s.Name
-		}
-		if r.Industry == "" || r.Industry == "未分类" {
-			r.Industry = s.Industry
-		}
-		if r.Spell == "" {
-			r.Spell = s.Spell
-		}
 	}
 	// Preserve daily_basic values and already published realtime calculations.
 	// Replay applies its dated capital to this private copy.
@@ -293,4 +385,88 @@ func (r *securityRow) value(field string) any {
 		}
 	}
 	return nil
+}
+
+// The last observed price belongs to presentation only. It is never a sort
+// key, a formula input, or a vote in the current sample.
+func (t tableFacts) display(r *securityRow) quote {
+	if q, ok := t.last[r.Code]; ok && q.Close > 0 && r.suspended != true && r.Close <= 0 {
+		return q
+	}
+	return r.quote
+}
+func (t tableFacts) cells(r *securityRow, fields []string) obj {
+	x := make(obj, len(fields))
+	q := t.display(r)
+	for _, id := range fields {
+		x[id] = r.value(id)
+		if q.retained {
+			switch id {
+			case "price":
+				x[id] = positiveCell(q.Close)
+			case "change_pct":
+				if !q.NoPct {
+					x[id] = q.Pct
+				}
+			}
+		}
+	}
+	if q.observedAt != "" || q.retained || t.supplemented > 0 {
+		t.describePrice(q, x)
+		if q.retained {
+			x["updated"] = false
+		}
+	}
+	return x
+}
+
+func (p *deskObservation) memberSet(board string) (map[string]bool, error) {
+	if p.anchor != p.date {
+		if sets, err := memberSets(p.anchor); err == nil && len(sets[board]) > 0 {
+			return sets[board], nil
+		}
+	}
+	return boardMembers(p.anchor, board)
+}
+
+// Keep the two public wire formats. The filter and both projections consume
+// the same typed fields; a carried price never supplies a current delta.
+func (t tableFacts) deskRow(r *securityRow, member bool) obj {
+	x := t.cells(r, []string{"code", "name", "price", "change_pct", "amount", "float_mv", "volume_ratio"})
+	q := t.display(r)
+	if x["priceSource"] == nil {
+		t.describePrice(q, x)
+	}
+	if r.Close <= 0 || q.retained {
+		x["updated"] = false
+	}
+	if x["name"] == nil {
+		x["name"] = r.Code
+	}
+	maps.Copy(x, r.deltas)
+	if member {
+		x["turnover_rate"], x["pe"], x["pb"], x["total_mv"] = r.value("turnover"), r.value("pe_ttm"), r.value("pb"), r.value("total_mv")
+		x["change"], x["volume"] = r.value("change_amount"), r.value("volume")
+		if r.Shares > 0 {
+			x["volumeShares"] = r.Shares
+		}
+		x["main_net"], x["main_net_pct"] = r.value("main_net"), r.value("main_net_pct")
+		x["limit_up"] = r.value("is_zt")
+		if official := r.value("in_zt"); official != nil {
+			x["limit_up"] = official
+		}
+	} else {
+		x["close"], x["pct"], x["ratio"] = x["price"], x["change_pct"], x["volume_ratio"]
+		delete(x, "price")
+		delete(x, "change_pct")
+		delete(x, "volume_ratio")
+		x["turn"], x["volume_ratio_rt"], x["pool"] = r.value("turnover"), r.value("volume_ratio_rt"), r.Pool
+		x["industry"], x["spell"] = r.value("industry"), r.Spell
+		x["fromHigh"], x["peak"] = r.value("from_high_pct"), r.value("peak_pct")
+		if q.Prev > 0 && !q.NoPct {
+			x["prev"] = q.Prev
+		}
+	}
+	q.describeReference(x)
+	return x
 }

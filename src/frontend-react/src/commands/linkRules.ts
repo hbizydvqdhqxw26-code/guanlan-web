@@ -53,3 +53,16 @@ export function symbolChangeIsNoop(
   const sameSelection = selection?.code === sym.code && (selection?.name ?? undefined) === (sym.name ?? undefined)
   return sameSymbol && sameSector && sameSelection
 }
+
+// A rank click refers to the version rendered in that table. Scope it to
+// this selection only, never persist it with the layout or pin future ticks.
+const selections = new WeakMap<LinkSymbolRef, {rank: string; head: string}>()
+
+export function bindRank(sym: LinkSymbolRef, rank?: string, head?: string) {
+  if (rank && head && rank !== head) selections.set(sym, {rank, head})
+}
+
+export function rankVersion(sym: LinkSymbolRef | null, head?: string) {
+  const selected = sym && selections.get(sym)
+  return selected && selected.head === head ? selected.rank : undefined
+}

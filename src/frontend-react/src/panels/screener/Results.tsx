@@ -1,3 +1,4 @@
+import { lastQuoteTime } from '../../lib/contract'
 import { Funnel } from 'lucide-react'
 import { useState, type MouseEvent } from 'react'
 import { ChevronLeft, ChevronRight, ArrowDown, ArrowUp } from 'lucide-react'
@@ -209,8 +210,8 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
                         }
                       >
                         {row.updated === false && (
-                          <span className="num flex-none text-[11px] text-faint" title={'本轮未更新 · 源时间 ' + (row.sourceTime ?? '—')}>
-                            旧 {row.sourceTime?.slice(11, 16)}
+                          <span className="num flex-none text-[11px] text-faint" title={'本轮未更新 · 上次 ' + (lastQuoteTime(row) ?? '—')}>
+                            旧 {lastQuoteTime(row)?.slice(11, 16)}
                           </span>
                         )}
                         <span className="truncate font-medium">{row.name || '—'}</span>
@@ -263,6 +264,7 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
             <span>
               命中 <b className="text-accent">{count}</b>
             </span>
+            {data.miss != null && <span>不满足 <b>{data.miss}</b></span>}
             <span title="缺少计算条件所需的读数">
               未知 <b>{unknown}</b>
             </span>

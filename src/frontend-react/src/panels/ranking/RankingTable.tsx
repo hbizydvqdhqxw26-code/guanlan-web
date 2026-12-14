@@ -1,3 +1,4 @@
+import { lastQuoteTime, type QuoteTimes } from '../../lib/contract'
 import {useMemo, type MouseEvent, type ReactNode, type Ref} from 'react'
 import {ArrowDown} from 'lucide-react'
 import {cn} from '../../lib/cn'
@@ -6,9 +7,8 @@ import {planColumns, type TableColSpec} from '../../lib/tableCols'
 import {ScrollArea} from '../../ui/ScrollArea'
 import type {RankField} from './projection'
 
-export interface RankingTableRow {
+export interface RankingTableRow extends QuoteTimes {
   updated?: boolean
-  sourceTime?: string
   code: string
   name: string
   price: number | null
@@ -228,8 +228,8 @@ export function RankingTable<Row extends RankingTableRow>({
                             {decoration?.beforeName}
                           </div>
                           {row.updated === false && (
-                            <span className="num flex-none text-[11px] text-faint" title={'本轮未更新 · 源时间 ' + (row.sourceTime ?? '—')}>
-                              旧 {row.sourceTime?.slice(11, 16)}
+                            <span className="num flex-none text-[11px] text-faint" title={'本轮未更新 · 上次 ' + (lastQuoteTime(row) ?? '—')}>
+                              {row.price == null ? '缺报' : '旧 ' + (lastQuoteTime(row)?.slice(11, 16) ?? '')}
                             </span>
                           )}
                           {onSelect ? (

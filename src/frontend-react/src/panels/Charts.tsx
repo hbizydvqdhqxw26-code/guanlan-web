@@ -1,3 +1,4 @@
+import { rankVersion } from '../commands/linkRules'
 import { useScene } from '../core/projection'
 import { openChart } from './superchart/open'
 import type { SymbolRef } from '../core/appState'
@@ -60,7 +61,7 @@ export function MinuteView({ panel }: PanelProps) {
   const sym = useSymbol(panel),
     board = sym?.type === 'sector'
   const code = sym && !board ? tsCode(sym.code) : ''
-  const { point } = useScene()
+  const { point, symbolPoint } = useScene()
   return (
     <div className="flex h-full min-h-0 flex-col">
       {board ? (
@@ -68,7 +69,7 @@ export function MinuteView({ panel }: PanelProps) {
       ) : !code ? (
         <PanelEmpty>选择联动标的</PanelEmpty>
       ) : (
-        <DeskMinute code={code} name={sym?.name} action={sym && <ExpandChart symbol={sym} day={point.date} />} />
+        <DeskMinute code={code} name={sym?.name} rank={rankVersion(sym, symbolPoint.asof)} action={sym && <ExpandChart symbol={sym} day={point.date} />} />
       )}
     </div>
   )

@@ -7,8 +7,8 @@ import { MinuteChart } from './MinuteChart'
 type Tick = { time: string; close: number | null; avg?: number | null; vol?: number | null }
 
 /** 工作台和超级图表共享同一条分时。参考价只供百分比轴和昨收线使用。 */
-export function DeskMinute({ code, name, action }: { code: string; name?: string; action?: ReactNode }) {
-  const feed = useDesk<{ rows: Tick[]; prev?: number | null; source: string }>('minute', { code })
+export function DeskMinute({ code, name, action, rank }: { code: string; rank?: string; name?: string; action?: ReactNode }) {
+  const feed = useDesk<{ rows: Tick[]; prev?: number | null; source: string }>('minute', rank ? { code, asof: rank } : { code })
   return (
     <FeedGate feed={feed} loading="读取分时…">
       {(d) => {

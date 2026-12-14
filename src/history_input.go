@@ -141,7 +141,7 @@ func newScanInputs(b *historyBook, w chartWindow, plan scanPlan) (*scanInputs, e
 		return q, nil
 	}
 	// Only the pre-open factor may be consulted for a developing day.
-	if w.anchor == w.day && dateID(w.day) <= b.last() {
+	if dateID(w.day) <= b.last() {
 		return q, nil
 	}
 	t, e := marketFactors(w.day)
@@ -151,28 +151,61 @@ func newScanInputs(b *historyBook, w chartWindow, plan scanPlan) (*scanInputs, e
 	}
 	return q, e
 }
+func (b *historyBook) codeBands(code string) map[string][]any {
+	if b.limits == nil {
+		return nil
+	}
+	sources := b.limits()[code]
+	if len(sources) == 0 {
+		return nil
+	}
+	rows, _ := memo("history-limits:"+b.key()+code, time.Hour, func() (map[string][]any, error) {
+		byDay := map[string][]any{}
+		for _, src := range sources {
+			t, e := src.load()
+			if e != nil {
+				continue
+			}
+			for _, row := range t.Items {
+				d := str(row[1])
+				if old, ok := byDay[d]; !ok || src.Revision {
+					byDay[d] = row
+				} else if old == nil || old[3] != row[3] || old[4] != row[4] {
+					byDay[d] = nil
+				}
+			}
+		}
+		return byDay, nil
+	})
+	return rows
+}
 func (q *scanInputs) bind(code string, s *studies.Series, n int) error {
+	ranges := q.book.codeBands(code)
 	var warning error
 	for i := max(0, s.Len()-n); i < s.Len()-1; i++ {
 		day := strings.ReplaceAll(s.Dates[i], "-", "")
-		value, ok := q.bands.Load(day)
-		if !ok {
-			idx, e := memo("history-bands:"+day, postTTL(day, time.Hour), func() (map[string][]any, error) {
-				t, e := priceBands(day)
-				m := map[string][]any{}
-				for _, r := range t.Items {
-					m[identifier(q.book.index.Aliases, str(r[0]))] = r
+		pair := ranges[day]
+		if pair == nil {
+			value, ok := q.bands.Load(day)
+			if !ok {
+				idx, e := memo("history-bands:"+day+q.book.key(), postTTL(day, time.Hour), func() (map[string][]any, error) {
+					t, e := priceBands(day)
+					m := map[string][]any{}
+					for _, r := range t.Items {
+						m[identifier(q.book.index.Aliases, str(r[0]))] = r
+					}
+					return m, e
+				})
+				if e != nil {
+					warning = e
 				}
-				return m, e
-			})
-			if e != nil {
-				warning = e
+				q.bands.Store(day, idx)
+				value = idx
 			}
-			q.bands.Store(day, idx)
-			value = idx
+			pair = value.(map[string][]any)[code]
 		}
 		s.IsZT[i], s.IsDT[i] = math.NaN(), math.NaN()
-		if pair := value.(map[string][]any)[code]; pair != nil {
+		if pair != nil {
 			high, close := s.RawPrices(i)
 			v := scanBar{high: high, close: close}
 			v.bindLimit(pair)
@@ -339,6 +372,42 @@ func (q *scanInputs) run(s tableRequest, rows []*securityRow) (scanResult, error
 
 func (b *historyBook) last() uint32 { return b.index.Calendar[len(b.index.Calendar)-1] }
 
+// A symbol import can omit an entire session. Project the already
+// available exchange calendar onto this observation, keeping the published
+// book immutable. A missing tail must not restart the entire history fetch.
+func (b *historyBook) withSessions(dates []string, through string) *historyBook {
+	if b == nil || len(dates) == 0 {
+		return b
+	}
+	cutoff := min(through, shift(today(), -1))
+	first := b.index.Calendar[0]
+	var missing []uint32
+	for _, day := range dates {
+		if day > cutoff {
+			continue
+		}
+		id := dateID(day)
+		if id < first {
+			continue
+		}
+		if _, ok := b.dates[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return b
+	}
+	view := *b
+	view.index.Calendar = slices.Concat(b.index.Calendar, missing)
+	slices.Sort(view.index.Calendar)
+	view.index.Calendar = slices.Compact(view.index.Calendar)
+	view.isoDates = maps.Clone(b.isoDates)
+	for _, id := range missing {
+		view.isoDates[id] = iso(dateKey(id))
+	}
+	return &view
+}
+
 // Both consumers use exactly the same calendar gaps, confirmed halts and
 // unadjusted inputs. Only a forming candle is specific to the observation.
 func (c chartWindow) indexedBars(out *chartSeries, b *historyBook) (map[string]float64, int, error) {
@@ -356,6 +425,30 @@ func (c chartWindow) indexedBars(out *chartSeries, b *historyBook) (map[string]f
 	pts, e := b.prefix(code, from, dateID(c.anchor), 0)
 	if e != nil {
 		return nil, 0, e
+	}
+	mask := uint32(priceColumns | 1<<histVolume | 1<<histAmount | 1<<histPrev)
+	if c.period == "101" {
+		mask |= 1 << histTurn
+	}
+	if c.adjust != "none" {
+		mask |= 1 << histFactor
+	}
+	gaps := historyGaps{}
+	for _, pt := range pts {
+		gaps.check(code, pt, mask)
+	}
+	if len(gaps) > 0 {
+		fresh, err := gaps.fill(b)
+		if err != nil {
+			out.note += "历史部分字段待补。"
+		}
+		if fresh != b {
+			b = fresh.withSessions(c.sessions, c.anchor)
+			pts, e = b.prefix(code, from, dateID(c.anchor), 0)
+			if e != nil {
+				return nil, 0, e
+			}
+		}
 	}
 	fac := map[string]float64{}
 	out.note += fmt.Sprintf("日线起点 %s，递推不随显示范围移动。", iso(dateKey(from)))
@@ -385,28 +478,19 @@ func (c chartWindow) indexedBars(out *chartSeries, b *historyBook) (map[string]f
 		}
 	}
 	if c.adjust != "none" && (c.anchor != c.day || dateID(c.day) > b.last()) {
-		adj, _ := marketFactors(c.day)
-		for _, r := range adj.Items {
-			if identifier(b.index.Aliases, str(r[0])) == code {
-				fac[c.day] = positiveField(r[2])
-				break
-			}
+		existing, err := b.points(code, dateID(c.day), dateID(c.day))
+		if err != nil {
+			return nil, 0, err
 		}
-	}
-	// Turnover is a separate chart input. Never download the daily price
-	// prefix again to obtain it, or load closing data for a forming bar.
-	if missing > 0 && missing == len(out.bars) && c.anchor >= dateKey(from) {
-		basic, _ := chartTable("daily_basic", params{"ts_code": c.code, "start_date": dateKey(from), "end_date": c.anchor}, turnoverColumns, c.anchor)
-		turn := map[string]float64{}
-		for _, r := range basic.Items {
-			if len(r) == 3 && r[0] == c.code && str(r[1]) <= c.anchor {
-				turn[str(r[1])] = missingNumber(r[2])
-			}
-		}
-		for i := range out.bars {
-			if v, ok := turn[strings.ReplaceAll(out.bars[i].Date, "-", "")]; ok && finite(v) {
-				out.bars[i].Turnover = v
-				missing--
+		if len(existing) > 0 && existing[0].V[histFactor] > 0 {
+			fac[c.day] = existing[0].V[histFactor]
+		} else {
+			adj, _ := marketFactors(c.day)
+			for _, r := range adj.Items {
+				if identifier(b.index.Aliases, str(r[0])) == code {
+					fac[c.day] = positiveField(r[2])
+					break
+				}
 			}
 		}
 	}

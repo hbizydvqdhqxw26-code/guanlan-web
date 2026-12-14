@@ -19,6 +19,9 @@ type historyBatch struct {
 }
 
 func (h *historyBatch) fetch(api, code string, days []string) error {
+	return h.fetchFields(api, code, days, historyFields[api])
+}
+func (h *historyBatch) fetchFields(api, code string, days []string, fields string) error {
 	if len(days) == 0 {
 		return nil
 	}
@@ -28,7 +31,7 @@ func (h *historyBatch) fetch(api, code string, days []string) error {
 	} else if api != "suspend_d" || len(days) == 1 {
 		p = params{"trade_date": days[0]}
 	}
-	s := historySource{API: api, Params: p, Fields: historyFields[api], Origin: "history-data"}
+	s := historySource{API: api, Params: p, Fields: fields, Origin: "history-data"}
 	if _, err := os.Stat(s.path()); os.IsNotExist(err) && h.query == nil {
 		// Keep headroom below the 500 requests/minute limit. Never retry a
 		// rate-limit error as if it were pagination.
@@ -49,10 +52,10 @@ func (h *historyBatch) fetch(api, code string, days []string) error {
 			return fmt.Errorf("%s %s 单日截断", api, days[0])
 		}
 		mid := len(days) / 2
-		if e = h.fetch(api, code, days[:mid]); e != nil {
+		if e = h.fetchFields(api, code, days[:mid], fields); e != nil {
 			return e
 		}
-		return h.fetch(api, code, days[mid:])
+		return h.fetchFields(api, code, days[mid:], fields)
 	}
 	if e != nil {
 		return e

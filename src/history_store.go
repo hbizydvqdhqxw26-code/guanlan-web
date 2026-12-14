@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -144,7 +145,51 @@ type historyFile struct {
 	file  *os.File
 	small []byte
 }
+
+// Decoded blocks belong to one immutable book. Calendar, effective-bar and
+// chart windows slice the same verified data, including explicit revisions.
+type historyBlocks struct {
+	pages sync.Map
+	bytes atomic.Int64
+}
+
+var historyBlockReads atomic.Int64
+
+func (b *historyBook) block(f historyFile, q seriesBlock) ([]dailyPoint, error) {
+	id := struct {
+		file   string
+		offset int64
+	}{f.File, q.Offset}
+	if page, ok := b.blocks.pages.Load(id); ok {
+		return page.(func() ([]dailyPoint, error))()
+	}
+	read := sync.OnceValues(func() ([]dailyPoint, error) {
+		buf, e := f.read(q)
+		if e != nil {
+			return nil, e
+		}
+		historyBlockReads.Add(1)
+		points := make([]dailyPoint, q.Count)
+		for i := range points {
+			points[i] = decodePoint(buf[i*recordBytes:])
+		}
+		if b.blocks.bytes.Add(int64(len(buf))) > 64<<20 {
+			b.blocks.pages.Clear()
+			b.blocks.bytes.Store(0)
+		}
+		return points, nil
+	})
+	v, _ := b.blocks.pages.LoadOrStore(id, read)
+	rows, err := v.(func() ([]dailyPoint, error))()
+	if err != nil {
+		b.blocks.pages.Delete(id)
+	}
+	return rows, err
+}
+
 type historyBook struct {
+	limits      func() map[string][]historySource
+	blocks      *historyBlocks
 	index       historyIndex
 	root        string
 	generation  string
@@ -196,7 +241,7 @@ func openHistory() (*historyBook, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &historyBook{root: filepath.Dir(path), dates: map[uint32]string{}, generation: fmt.Sprintf("%x", sha256.Sum256(raw))}
+	b := &historyBook{blocks: new(historyBlocks), root: filepath.Dir(path), dates: map[uint32]string{}, generation: fmt.Sprintf("%x", sha256.Sum256(raw))}
 	if err = json.Unmarshal(raw, &b.index); err != nil {
 		return nil, err
 	}
@@ -231,6 +276,7 @@ func openHistory() (*historyBook, error) {
 		}
 		b.files = append(b.files, f)
 	}
+	b.limits = sync.OnceValue(b.limitRanges)
 	openBooks.path, openBooks.stamp, openBooks.size, openBooks.book = path, stat.ModTime(), stat.Size(), b
 	return b, nil
 }
@@ -284,16 +330,14 @@ func (b *historyBook) points(code string, lo, hi uint32) ([]dailyPoint, error) {
 			if q.First > hi || q.Last < lo {
 				continue
 			}
-			buf, e := part.read(q)
+			rows, e := b.block(part, q)
 			if e != nil {
 				return nil, e
 			}
-			for len(buf) > 0 {
-				d := binary.LittleEndian.Uint32(buf)
-				if d >= lo && d <= hi {
-					out = append(out, decodePoint(buf))
+			for _, pt := range rows {
+				if pt.Day >= lo && pt.Day <= hi {
+					out = append(out, pt)
 				}
-				buf = buf[recordBytes:]
 			}
 		}
 		if start > 0 && len(out) > start && out[start].Day <= out[start-1].Day {

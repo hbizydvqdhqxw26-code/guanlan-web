@@ -395,7 +395,7 @@ export function ConstituentsView({panel}: PanelProps) {
                           ].filter(Boolean).join(' · ')
                           return {
                             key: r.code,
-                            title: r.name,
+                            title: r.updated === false && r.price != null ? r.name + ' · 上次 ' + (r.lastTime?.slice(11,19) || '') : r.name,
                             value: absolute ? fmtPrice(lastKnown(absolute)?.y ?? null) + ' 元' : fmtPct(r.changePct),
                             tone: r.changePct == null || r.changePct === 0 ? 'flat' : r.changePct > 0 ? 'up' : 'down',
                             points: sparks.data ? absolute ?? series.get(r.code) ?? [] : null,
@@ -474,7 +474,10 @@ export function ConstituentsView({panel}: PanelProps) {
                                     >
                                       {r.name}
                                     </button>
-                                    {view.mainW >= 198 && (
+                                    {r.updated === false && r.price != null && (
+                                        <span className="num flex-none text-[11px] text-muted" title={r.lastTime}>上次 {r.lastTime?.slice(11,19)}</span>
+                                      )}
+                                      {view.mainW >= 198 && (
                                       <span className="num flex-none text-[11px] text-faint">{codeText(r.code)}</span>
                                     )}
                                     {cross?.pool?.shortLabel}

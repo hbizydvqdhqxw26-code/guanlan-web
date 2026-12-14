@@ -853,10 +853,11 @@ func TestSourceDemandParity(t *testing.T) {
 				}
 			}
 		}
-		for i := range 3 {
-			s.macdLine(12, 26, 9, i)
-		}
-		if !halt && len(s.macdCache) != 1 {
+		s.macdLine(12, 26, 9, 0)
+		before := LineBuilds()
+		s.macdLine(12, 26, 9, 1)
+		s.macdLine(12, 26, 9, 2)
+		if LineBuilds() != before {
 			t.Fatal("duplicate MACD")
 		}
 	}

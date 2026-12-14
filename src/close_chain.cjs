@@ -34,6 +34,13 @@ const shuffled=order==='true'
   }
   const obs=await request('observe',{panels:'1'})
   const tab=await request('desk',{view:'stocks'})
+  const pinned=tab.asof?{asof:tab.asof}:{}
+  const members=await request('desk',{view:'members',board:'BK1033.DC',...pinned})
+  const watch=await request('screen',{view:'table',fields:'code,price,change_pct,amount',codes:'300750.SZ',...pinned})
+  const ranked=tab.rows.find(r=>r.code==='300750.SZ')
+  for(const row of [members.packet.data.rows[0],watch.rows[0]]){
+   assert.deepEqual([row.code,row.price,row.change_pct,row.amount],[ranked.code,ranked.close,ranked.pct,ranked.amount],time)
+  }
   const minute=await request('desk',{view:'minute',code:'300750.SZ'})
   const ix=obs.indices[0],sent=obs.emotion
   const price=c=>tab.rows.find(r=>r.code===c).close
@@ -88,6 +95,45 @@ const shuffled=order==='true'
     if(missing.length)console.log(time,name,missing,text.replace(/\s+/g,' ').slice(0,300))
    }
    throw e
+  }
+  if(k===0 && !shuffled){
+   // Freeze only the HTTP ranking response. The linked charts have already
+   // received the next SSE version when the visible old row is clicked.
+   let release
+   const gate=new Promise(resolve=>{release=resolve})
+   const blocked=page.waitForRequest(r=>{
+    const u=new URL(r.url())
+    return u.searchParams.get('view')==='stocks'&&u.searchParams.has('asof')&&u.searchParams.get('asof')!==tab.asof
+   })
+   const hold=async route=>{
+    const q=new URL(route.request().url()).searchParams
+    if(q.get('view')==='stocks'&&q.get('asof')!==tab.asof)await gate
+    await route.continue()
+   }
+   await page.route('**/api/desk?*',hold)
+   try{
+    const next=await (await page.request.post(base+'/tick')).json()
+    assert(tab.asof && next.at && next.at!==tab.asof,JSON.stringify([tab.asof,next.at]))
+    console.log('ranking vs next',tab.asof,next.at)
+    await blocked
+    const pin=async (name,code,stamp)=>{
+     const received=page.waitForResponse(r=>{
+      const u=new URL(r.url())
+      return u.searchParams.get('view')==='minute'&&u.searchParams.get('code')===code
+     })
+     await panel('行情排行').locator('tbody tr').filter({hasText:name}).first().click()
+     const r=await received
+     assert.equal(new URL(r.url()).searchParams.get('asof'),stamp)
+     const minute=await r.json()
+     assert.equal(minute.at,stamp,JSON.stringify(minute).slice(0,400))
+    }
+    await pin('平安银行','000001.SZ',tab.asof)
+    console.log('pinned ranking click while SSE advances',tab.asof,next.at)
+   }finally{
+    release()
+    await page.unrouteAll({behavior:'wait'})
+   }
+   await panel('行情排行').locator('tbody tr').filter({hasText:'宁德时代'}).first().click()
   }
   assert.equal(await page.evaluate(()=>performance.timeOrigin),original)
   console.log(time,'CLI HTTP Chrome',a,b,index,line,avg,sent.premiumBase)

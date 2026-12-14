@@ -6,7 +6,7 @@ import "fmt"
 // but recursive studies must start at the same prefix as the chart.
 // Track event windows independently: MACD on one side of an AND does not
 // turn a ten-bar count on the other side into decades of limit queries.
-func (p *Program) DailyInputs(snapshot func(string) bool) (full, prices bool, events int, err error) {
+func (p *Program) DailyInputs(snapshot func(string) bool, columns ...func(string)) (full, prices bool, events int, err error) {
 	const prefix = 6000 // exceeds every daily chart prefix
 	type slot struct {
 		c  *CompiledCustomIndicator
@@ -48,6 +48,9 @@ func (p *Program) DailyInputs(snapshot func(string) bool) (full, prices bool, ev
 				}
 				return
 			}
+			for _, add := range columns {
+				add(v.name)
+			}
 			// A 250-bar weighted volume window is finite even though it
 			// shares the warm-up estimate used by several stateful studies.
 			switch v.name {
@@ -85,10 +88,19 @@ func (p *Program) DailyInputs(snapshot func(string) bool) (full, prices bool, ev
 				}
 			case "boll_mid", "boll_up", "boll_dn":
 				prices = true
+				for _, add := range columns {
+					add("close")
+				}
 			case "macd_dif", "macd_dea", "macd_hist", "kdj_k", "kdj_d", "kdj_j", "rsi":
 				prices, full = true, true
+				for _, add := range columns {
+					add(v.name)
+				}
 			default:
 				if spec, ok := chartStudies[v.name]; ok {
+					for _, add := range columns {
+						add(v.name + "()")
+					}
 					full = full || spec.recursive
 					prices = true
 				} else {

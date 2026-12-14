@@ -1,3 +1,4 @@
+import type { QuoteTimes } from '../lib/contract'
 import type { PacketStatus } from './panels'
 export interface MarketTrendPoint {
   pct?: number
@@ -327,7 +328,8 @@ export function backend() {
 }
 
 export type BKConstituentsStatus = 'ok' | 'empty' | 'partial' | 'unavailable'
-export interface BKConstituentPacketRow {
+export interface BKConstituentPacketRow extends QuoteTimes {
+  updated?: boolean
   band?: number
   code: string
   name: string

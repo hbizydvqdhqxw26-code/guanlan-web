@@ -1,7 +1,10 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	studies "guanlanweb/studies"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -47,12 +50,24 @@ func volumeDates(dates []string, day string) []string {
 	return window
 }
 
-func (p *deskObservation) volumePace(dates []string) volumePace {
+func (p *deskObservation) volumePace(dates, scope []string) volumePace {
 	window := volumeDates(dates, p.date)
 	if len(window) != 5 {
 		return volumePace{}
 	}
-	mean, _ := memo("volume-5:"+strings.Join(window, ","), 12*time.Hour, func() (map[string]float64, error) {
+	book, err := openHistory()
+	if err != nil {
+		return volumePace{}
+	}
+	key := "volume-5:" + strings.Join(window, ",")
+	if book != nil {
+		scope = slices.Sorted(slices.Values(scope))
+		key += fmt.Sprintf(":%s:%x", book.key(), sha256.Sum256([]byte(strings.Join(scope, ","))))
+	}
+	mean, _ := memo(key, 12*time.Hour, func() (map[string]float64, error) {
+		if book != nil && book.covered(window[0]) && dateID(window[4]) <= book.last() {
+			return p.indexedVolume(book, window, scope)
+		}
 		var days [5]table
 		var needAliases bool
 		for j, d := range window {
@@ -124,4 +139,66 @@ func meanLots(days [5]table, dates []string, mapping table) map[string]float64 {
 		}
 	}
 	return sums
+}
+
+// Exactly five exchange sessions, not the last five non-suspended bars.
+func (p *deskObservation) indexedVolume(book *historyBook, window, scope []string) (map[string]float64, error) {
+	gaps := historyGaps{}
+	wanted := map[uint32]bool{}
+	for _, day := range window {
+		wanted[dateID(day)] = true
+	}
+	first, last := dateID(window[4]), dateID(window[0])
+	sums := map[string]float64{}
+	read := func(code string, repair bool) error {
+		id := identifier(book.index.Aliases, code)
+		pts, err := book.points(id, first, last)
+		if err != nil {
+			return err
+		}
+		missing := maps.Clone(wanted)
+		total := 0.
+		for _, pt := range pts {
+			if !wanted[pt.Day] {
+				continue
+			}
+			if pt.suspended() {
+				return nil
+			}
+			if n := pt.V[histVolume]; n > 0 {
+				total += n
+				delete(missing, pt.Day)
+			} else if pt.Flags&(1<<histVolume) != 0 || n == 0 {
+				return nil
+			}
+		}
+		if len(missing) == 0 {
+			sums[code] = total / (5 * 240)
+		} else if repair {
+			for day := range missing {
+				gaps.check(id, emptyPoint(day), 1<<histVolume)
+			}
+		}
+		return nil
+	}
+	for _, code := range scope {
+		if p.identity != nil && dateID(p.identity.listDates[code]) > first {
+			continue
+		}
+		if err := read(code, true); err != nil {
+			return sums, err
+		}
+	}
+	fresh, err := gaps.fill(book)
+	if fresh != book {
+		book = fresh
+		for _, code := range scope {
+			if sums[code] == 0 && (p.identity == nil || dateID(p.identity.listDates[code]) <= first) {
+				if e := read(code, false); e != nil {
+					return sums, e
+				}
+			}
+		}
+	}
+	return sums, err
 }

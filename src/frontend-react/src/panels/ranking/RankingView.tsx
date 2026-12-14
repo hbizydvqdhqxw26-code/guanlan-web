@@ -27,7 +27,7 @@ export function RankingView({ panel }: PanelProps) {
     flow = panel.type === 'fundflow',
     fall = panel.type === 'anomaly'
   const symbol = useSymbol(panel),
-    { pick, snapshot } = useScene()
+    { pick, snapshot, symbolPoint } = useScene()
   const { w } = usePanelContainerSize()
   const [initial] = useState(() => ranking ? positions.get(panel) : undefined)
   const [q, search] = useState(initial?.keyword ?? String(panel.params?.keyword ?? '')),
@@ -63,7 +63,7 @@ export function RankingView({ panel }: PanelProps) {
     const filtered = (data?.rows ?? []).filter(
       (r) =>
         (!fall || (r.fromHigh != null && r.fromHigh <= -5)) &&
-        (r.name.toUpperCase().includes(keyword) || r.code.includes(keyword)),
+        ((r.name ?? '').toUpperCase().includes(keyword) || r.code.includes(keyword)),
     )
     return rankRows(filtered, { field, ascending }, fall)
   }, [data, fall, q, field, ascending])
@@ -118,7 +118,7 @@ export function RankingView({ panel }: PanelProps) {
     move(0)
   }
   function select(r: Pick<Row, 'code' | 'name'>) {
-    void execute('link.setSymbol', { link: panelLink(panel), panelId: panel.id, code: r.code, name: r.name })
+    void execute('link.setSymbol', { link: panelLink(panel), panelId: panel.id, code: r.code, name: r.name, rank: flow ? undefined : quotes.data?.asof, head: symbolPoint.asof })
   }
   function step(delta: -1 | 1) {
     const code = symbol && tsCode(symbol.code)

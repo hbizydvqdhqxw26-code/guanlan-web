@@ -7,7 +7,7 @@ import { stage } from './stage'
 import { useStore } from './store'
 
 import {useVersionedFeed} from './useVersionedFeed'
-export type Envelope = { code?: string; at?: string; date: string; cutoff: string; anchor: string; aggregate?: boolean; compareFrom?: string; asOf?: string }
+export type Envelope = { asof?: string; code?: string; at?: string; date: string; cutoff: string; anchor: string; aggregate?: boolean; compareFrom?: string; asOf?: string }
 export type Quote = Stock & {
   updated?: boolean
   sourceTime?: string
@@ -30,7 +30,7 @@ export function useDesk<T>(view: string, params: Record<string, string | undefin
   // Published flows are independent of a retained pre-close quote.
   if (view === 'flow' && snapshot.data?.phase === '已收盘') args.asof = undefined
   // Frozen datasets do not change with each quote. Minute series share the cutoff.
-  const keyArgs = individual ? { ...args, asof: undefined } : args.asof ? { ...args, asof: undefined, live: true } : args
+  const keyArgs = individual ? { ...args, asof: params.asof } : args.asof ? { ...args, asof: undefined, live: true } : args
   const key = active && (individual || view === 'chartSearch' || snapshot.data)
     ? 'web:desk:' + JSON.stringify(keyArgs) : null
   const version = individual ? args.asof :

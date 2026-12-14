@@ -141,8 +141,7 @@ func (t *tableFacts) attachMarket(dates []string, s tableRequest, rows []*securi
 		x := obj{}
 		r.extra = x
 		if changes {
-			v := obj{}
-			t.changes(c, v)
+			v := r.deltas
 			x["delta_pct"], x["delta_amount"], x["relative"], x["delta_relative"] = v["deltaPct"], v["deltaAmount"], v["relative"], v["deltaRelative"]
 		}
 		if prices {

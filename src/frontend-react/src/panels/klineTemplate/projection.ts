@@ -1,3 +1,4 @@
+import { rankVersion } from '../../commands/linkRules'
 import type { SourceIndicatorBar } from '../../core/sourceIndicatorTypes'
 export interface DayKBar extends SourceIndicatorBar {
   day: string
@@ -115,7 +116,9 @@ export function useKlineTemplate(
   custom: string[] = [],
   revision = '',
 ) {
-  const { symbolPoint: point } = useScene()
+  const { symbolPoint } = useScene()
+  const rank = rankVersion(sym, symbolPoint.asof)
+  const point = rank ? { ...symbolPoint, asof: rank } : symbolPoint
   const code = sym?.code ? tsCode(sym.code) : ''
   const index = isIndexCode(sym?.code ?? '')
   const adj = isMinutePeriod(klt) || index ? 'none' : adjust
@@ -128,7 +131,7 @@ export function useKlineTemplate(
     ...point, code, period: klt, adj, count: String(count),
     studies: JSON.stringify(params), custom: custom.join(','),
   }
-  const identity = JSON.stringify({ ...args, count: undefined, asof: undefined, revision })
+  const identity = JSON.stringify({ ...args, count: undefined, asof: rank, revision })
   const feed = useVersionedFeed<ReturnType<typeof adapt>>(
     code ? 'web:chart:' + identity + ':' + count : null,
     point.asof,

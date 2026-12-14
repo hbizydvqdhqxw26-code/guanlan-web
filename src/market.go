@@ -407,49 +407,25 @@ func checkedFloat(v string) (float64, error) {
 	}
 	return n, nil
 }
-func byField(x quote, k string) float64 {
-	switch k {
+
+// Legacy screen parameters keep their public units. Values and missing
+// ordering are identical to the security table.
+var legacyFields = map[string]string{"pct": "change_pct", "close": "price", "amount": "amount", "turn": "turnover", "cap": "float_mv", "ratio": "volume_ratio", "pe": "pe_ttm", "amplitude": "amplitude"}
+
+func (x quote) screenValue(key string) any {
+	switch key {
 	case "vol5":
-		if x.Vol5 != nil {
-			return *x.Vol5
-		}
+		return optionalCell(x.Vol5)
 	case "ret5":
-		if x.Ret5 != nil {
-			return *x.Ret5
-		}
-	case "pct":
-		if x.NoPct {
-			return math.NaN()
-		}
-		return x.Pct
-	case "close":
-		return x.Close
-	case "amount":
-		if x.Amount > 0 {
-			return x.Amount / 1e8
-		}
+		return optionalCell(x.Ret5)
 	case "level":
 		return float64(x.Level)
-	case "turn":
-		if x.Turn != nil {
-			return *x.Turn
-		}
-	case "cap":
-		if x.Cap != nil {
-			return *x.Cap / 1e8
-		}
-	case "ratio":
-		if x.Ratio != nil {
-			return *x.Ratio
-		}
-	case "pe":
-		if x.PE != nil {
-			return *x.PE
-		}
-	case "amplitude":
-		return studies.Amplitude(x.High, x.Low, x.Prev)
 	}
-	return math.NaN()
+	value := (&securityRow{quote: x}).value(legacyFields[key])
+	if value != nil && (key == "cap" || key == "amount") {
+		return value.(float64) / 1e8
+	}
+	return value
 }
 func screen(day string, p url.Values) (obj, error) {
 	builds.Add(1)
@@ -464,7 +440,7 @@ func screen(day string, p url.Values) (obj, error) {
 		key = "amount"
 	}
 	rules := map[string]float64{}
-	keys := []string{"vol5", "ret5", "pct", "amount", "close", "turn", "ratio", "level", "cap", "pe", "amplitude"}
+	keys := append(slices.Collect(maps.Keys(legacyFields)), "vol5", "ret5", "level")
 	if !slices.Contains(keys, key) {
 		return nil, fmt.Errorf("不支持的排序字段")
 	}
@@ -558,7 +534,7 @@ func screen(day string, p url.Values) (obj, error) {
 		}
 		ok := true
 		for k, n := range rules {
-			val := byField(x, k[3:])
+			val := scalar(x.screenValue(k[3:]))
 			if math.IsNaN(val) || k[:3] == "min" && val < n || k[:3] == "max" && val > n {
 				ok = false
 				break
@@ -569,17 +545,7 @@ func screen(day string, p url.Values) (obj, error) {
 		}
 	}
 	slices.SortFunc(list, func(a, b quote) int {
-		x, y := byField(a, key), byField(b, key)
-		if math.IsNaN(x) != math.IsNaN(y) {
-			if math.IsNaN(x) {
-				return 1
-			}
-			return -1
-		}
-		c := cmp.Compare(y, x)
-		if p.Get("order") == "asc" {
-			c = -c
-		}
+		c := compareTableValue(a.screenValue(key), b.screenValue(key), p.Get("order") == "asc")
 		return cmp.Or(c, cmp.Compare(a.Code, b.Code))
 	})
 	offset, _ := strconv.Atoi(p.Get("offset"))

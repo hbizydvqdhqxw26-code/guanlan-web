@@ -116,13 +116,14 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, formal := point.frame, point.formal
+	f := point.frame
 	anchor, until = point.anchor, point.until
 	board := strings.ToUpper(p.Get("board"))
 	// Include the actual market instant, never the time a component mounted.
 	key := fmt.Sprint("desk|", day, "|", anchor, "|", until, "|", f.at, "|", p.Encode())
 	if kind == "stocks" {
-		key += "|" + strings.Join(volumeDates(dates, day), ",")
+		book, _ := openHistory()
+		key += "|" + strings.Join(volumeDates(dates, day), ",") + "|" + book.key()
 	}
 	out, e := memo(key, postTTL(day, 5*time.Minute), func() (obj, error) {
 		out := obj{"date": day, "cutoff": until, "anchor": anchor, "requested": now().Format(time.DateTime)}
@@ -141,52 +142,35 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			}
 		}
 		switch kind {
-		case "search":
-			q := strings.ToLower(strings.TrimSpace(p.Get("q")))
-			matches := []obj{}
-			for _, r := range f.displayRows() {
-				if q != "" && strings.Contains(strings.ToLower(r.Code+r.Name+r.Spell), q) {
-					matches = append(matches, obj{"code": r.Code, "name": r.Name})
-					if len(matches) >= 30 {
-						break
+		case "search", "stocks":
+			t, e := point.section()
+			if e != nil {
+				return nil, e
+			}
+			if point.live() {
+				out["asof"] = point.at
+			}
+			search := strings.ToUpper(strings.TrimSpace(p.Get("q")))
+			spec := tableRequest{fields: []string{"name", "industry", "float_mv", "turnover", "volume_ratio", "volume_ratio_rt"}}
+			if kind == "search" {
+				spec.fields = []string{"name"}
+			}
+			choices := t.selectRows(dates, slices.Collect(maps.Keys(t.u.listed)), spec, search, out)
+			rows := make([]obj, 0, len(choices))
+			if kind == "search" {
+				for _, r := range choices {
+					if search != "" && len(rows) < 30 {
+						rows = append(rows, obj{"code": r.Code, "name": r.Name})
 					}
 				}
-			}
-			out["rows"] = matches
-		case "stocks":
-			pace := point.volumePace(dates)
-			var capital equityData
-			if f.replay {
-				var err error
-				capital, err = premarket(day)
-				if err != nil {
-					out["shareError"] = err.Error()
+			} else {
+				slices.SortFunc(choices, func(a, b *securityRow) int {
+					return cmp.Or(compareTableValue(a.value("amount"), b.value("amount"), false), cmp.Compare(a.Code, b.Code))
+				})
+				for _, r := range choices {
+					rows = append(rows, t.deskRow(r, false))
 				}
 			}
-			rows := make([]obj, 0, len(f.rows))
-			for _, q := range f.displayRows() {
-				if f.replay {
-					q.applyFloating(capital.rows[q.Code].floating)
-				}
-				r := obj{"code": q.Code, "name": q.Name, "pct": q.Pct, "close": q.Close, "prev": q.Prev, "amount": q.Amount, "turn": q.Turn, "ratio": q.Ratio, "volume_ratio_rt": pace.ratio(q), "float_mv": q.Cap, "pool": q.Pool}
-				if q.Industry != "" && q.Industry != "未分类" {
-					r["industry"] = q.Industry
-				}
-				point.describePrice(q, r)
-				q.describeReference(r)
-				f.changes(q.Code, r)
-				if !q.retained && q.High > 0 && q.Close > 0 {
-					r["fromHigh"] = q.fromHighPct()
-				}
-				if !q.retained && q.Prev > 0 && q.High > 0 {
-					r["peak"] = q.peakPct()
-				}
-				if q.Spell != "" {
-					r["spell"] = q.Spell
-				}
-				rows = append(rows, r)
-			}
-			slices.SortFunc(rows, func(a, b obj) int { return cmp.Compare(num(b["amount"]), num(a["amount"])) })
 			out["rows"] = rows
 		case "boards":
 			if p.Get("group") == "sw" {
@@ -223,58 +207,29 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			}
 			out["rows"], out["coverage"], out["status"] = v["rows"], v["coverage"], v["status"]
 		case "members":
-			var set map[string]bool
-			var e error
-			if anchor != day {
-				sets, err := memberSets(anchor)
-				if err == nil {
-					set = sets[board]
-				}
-			}
-			if len(set) == 0 {
-				set, e = boardMembers(anchor, board)
-			}
+			set, e := point.memberSet(board)
 			if e != nil {
 				return nil, e
 			}
-			rows := []obj{}
-			var funds map[string]obj
-			if anchor == day {
-				funds, _ = stockFunds(day)
+			t, e := point.section()
+			if e != nil {
+				return nil, e
 			}
-			seen := map[string]bool{}
-			for _, q := range f.displayRows() {
-				if !set[q.Code] {
-					continue
-				}
-				seen[q.Code] = true
-				row := obj{"code": q.Code, "name": q.Name, "price": q.Close, "change_pct": q.Pct, "amount": q.Amount, "turnover_rate": q.Turn, "volume_ratio": q.Ratio, "total_mv": q.TotalCap, "float_mv": q.Cap, "pe": q.PE, "pb": q.PB}
-				official := !f.replay && q.stamp == "" && (q.Pool == "zt" || formal.Rows["zt"] != nil && formal.PoolError == "")
-				if official || f.banded[q.Code] {
-					row["limit_up"] = q.Pool == "zt"
-				}
-				q.describeReference(row)
-				point.describePrice(q, row)
-				f.changes(q.Code, row)
-				if money := funds[q.Code]; money != nil {
-					row["main_net"], row["main_net_pct"] = money["net"], money["netRatio"]
-				}
-				if q.Prev > 0 {
-					row["change"] = q.changeAmount()
-				}
-				if q.Vol > 0 {
-					row["volume"] = q.Vol
-					row["volumeShares"] = q.Shares
+			fields := []string{"name", "turnover", "volume_ratio", "total_mv", "float_mv", "pe_ttm", "pb", "is_zt", "in_zt", "main_net", "main_net_pct"}
+			choices := t.selectRows(dates, slices.Sorted(maps.Keys(set)), tableRequest{fields: fields}, "", out)
+			rows := make([]obj, 0, len(choices))
+			missing := []string{}
+			for _, r := range choices {
+				row := t.deskRow(r, true)
+				if r.Close <= 0 || r.retained || anchor == day && r.stamp != "" {
+					missing = append(missing, r.Code)
+					row["updated"] = false
 				}
 				rows = append(rows, row)
 			}
-			missing := []string{}
-			for c := range set {
-				if !seen[c] {
-					missing = append(missing, c)
-				}
+			if point.live() {
+				out["asof"] = point.at
 			}
-			slices.Sort(missing)
 			status := "ok"
 			if len(missing) > 0 || f.stats["sampleOnly"] == true {
 				status = "partial"
@@ -282,10 +237,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				status = "empty"
 			}
 			out["missing"] = missing
-			aligned := slices.DeleteFunc(slices.Clone(rows), func(r obj) bool {
-				return r["updated"] == false || anchor == day && r["priceSource"] == "rt_k"
-			})
-			out["distribution"] = memberDistribution(aligned)
+			out["distribution"] = memberDistribution(rows)
 			layer, stamp := "frozen", until+":00"
 			if f.sample != nil {
 				stamp = f.end
@@ -293,7 +245,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 					layer = "live"
 				}
 			}
-			out["packet"] = obj{"provider": "Tushare dc_member · " + iso(anchor) + " 成分", "layer": layer, "as_of": iso(day) + " " + stamp, "fetched_at": out["requested"], "status": status, "data": obj{"source_total": len(set), "fetched": len(rows), "rows": rows}}
+			out["packet"] = obj{"provider": "Tushare dc_member · " + iso(anchor) + " 成分", "layer": layer, "as_of": iso(day) + " " + stamp, "fetched_at": out["requested"], "status": status, "data": obj{"source_total": len(set), "fetched": len(rows) - len(missing), "rows": rows}}
 			if anchor == day {
 				for _, g := range []string{"industry", "concept", "primary", "detail"} {
 					b, e := boardList(day, g)
@@ -337,7 +289,6 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 
 type deskObservation struct {
 	*frame
-	formal        poolSet
 	anchor, until string
 }
 
@@ -366,7 +317,6 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 	}
 	var f *frame
 	var d *dayData
-	var formal poolSet
 	var err error
 	if p.Has("until") {
 		if stamp != "" || !validEnd(p.Get("until"), replayCeiling(day)) {
@@ -395,14 +345,13 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 		d, err = dayFor(day)
 	}
 	if err != nil {
-		if kind != "table" || stamp != "" {
+		if (kind != "table" && kind != "stocks" && kind != "members" && kind != "search") || stamp != "" {
 			return nil, err
 		}
 		// A missing price set does not revoke dated listing identities.
 		f = &frame{date: day, replay: p.Has("until"), stats: obj{"sampleOnly": true, "error": err.Error()}}
 	} else if d != nil {
 		f = &frame{identity: d.identity, date: day, rows: d.Rows, stats: d.Summary, at: d.observedAt}
-		formal = d.Pools
 	}
 	if stamp != "" && f.at != stamp {
 		return nil, fmt.Errorf("观察日与快照版本不匹配")
@@ -410,7 +359,7 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 	if anchor == "" {
 		return nil, fmt.Errorf("缺少已完成交易日")
 	}
-	return &deskObservation{f, formal, anchor, until}, nil
+	return &deskObservation{f, anchor, until}, nil
 }
 
 // The drawer and the desk use the same symbol window, even if the
@@ -630,7 +579,7 @@ func memberDistribution(rows []obj) obj {
 	bins := [7]int{}
 	values := []float64{}
 	for _, r := range rows {
-		if r["change_pct"] == nil {
+		if r["updated"] == false || r["change_pct"] == nil {
 			continue
 		}
 		v := num(r["change_pct"])
