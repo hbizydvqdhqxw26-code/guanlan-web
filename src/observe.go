@@ -150,6 +150,7 @@ func deriveFeedback(s obj, p poolSet) {
 }
 
 type frame struct {
+	observed             []obj
 	identity             *universe
 	limits               map[string][2]float64
 	coverage             coverage
@@ -407,6 +408,9 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		if e != nil {
 			return nil, e
 		}
+		if len(a.Last) == 0 {
+			return nil, fmt.Errorf("%s %w · stk_mins 截止点为空", until, errNoReplay)
+		}
 		t, _ := priceBands(day)
 		u, e := identities(day)
 		if e != nil {
@@ -452,28 +456,40 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		f.stats["source"] = "Tushare stk_mins × stk_limit · 含 ST，简称取上日 bak_basic"
 		delete(f.stats, "above")
 		f.sent["source"] = "分钟末价格 × 当日限价 · 含 ST · 连板基数取昨日正式池（不含 ST）"
-		f.index = marketIndices(prev)
-		var jobs []func()
-		for _, x := range f.index {
-			jobs = append(jobs, func() {
-				ref := num(x["close"])
-				delete(x, "close")
-				delete(x, "pct")
-				rows, err := minuteIndex(str(x["code"]), day, until, false)
-				close := num(rows[until]["close"])
-				if err == nil && ref > 0 && close > 0 {
-					x["close"] = close
-					x["pct"] = pct(close, ref)
-					x["time"] = until
-				}
-			})
-		}
-		parallel(jobs...)
+		f.index = replayIndices(day, prev, until)
 		return f, nil
 	})
 }
 
+// A missing market-wide minute file cannot invalidate index bars.
+func replayIndices(day, prev, until string) []obj {
+	rows := marketIndices(prev)
+	var jobs []func()
+	for _, x := range rows {
+		jobs = append(jobs, func() {
+			ref := num(x["close"])
+			delete(x, "close")
+			delete(x, "pct")
+			rows, err := minuteIndex(str(x["code"]), day, until, false)
+			close := num(rows[until]["close"])
+			if err == nil && close > 0 {
+				x["close"], x["time"] = close, until
+				if ref > 0 {
+					x["pct"] = pct(close, ref)
+				}
+			} else if err != nil {
+				x["error"] = err.Error()
+			}
+		})
+	}
+	parallel(jobs...)
+	return rows
+}
+
 func observe(dates []string, day string, p url.Values) (obj, error) {
+	return observeAt(dates, day, p, false)
+}
+func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj, error) {
 	var f *frame
 	var e error
 	explicit := p.Get("mode") == "live"
@@ -515,13 +531,19 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 		if prev == "" {
 			return nil, fmt.Errorf("缺上个交易日")
 		}
+		indexSource = "Tushare idx_mins"
+		if daySequence(day, until) {
+			indexSource = "Tushare rt_idx_min_daily 或 idx_mins"
+		}
+		if indicesOnly {
+			return obj{"date": day, "previous": prev, "cutoff": until, "phase": phase, "stage": stage, "live": false, "replay": true, "indices": replayIndices(day, prev, until), "indexSource": indexSource}, nil
+		}
 		f, e = replayFrame(day, prev, until)
 		if e != nil {
 			return nil, e
 		}
-		indexSource = "Tushare idx_mins"
 	case live:
-		f, e = frameAt(p.Get("asof"))
+		f, e = stream.read(p.Get("asof"))
 		if e != nil {
 			return nil, e
 		}
@@ -656,7 +678,8 @@ func observe(dates []string, day string, p url.Values) (obj, error) {
 		}
 		result["start"], result["end"], result["at"], result["limitCoverage"] = f.start, f.end, f.at, f.limitCoverage
 		result["feed"] = feedStatus()
-		result["current"] = day == today() && sourceClock(day, iso(day)+" "+f.start, phase, now()) && (result["feed"].(obj)["sampleAt"] == f.at && result["feed"].(obj)["sampleReceived"] == true || result["feed"].(obj)["stale"] != true && result["feed"].(obj)["at"] == f.at)
+		result["observed"] = f.observed
+		result["current"] = day == today() && sourceClock(day, iso(day)+" "+f.end, phase, now()) && (result["feed"].(obj)["sampleAt"] == f.at && result["feed"].(obj)["sampleReceived"] == true || result["feed"].(obj)["stale"] != true && result["feed"].(obj)["at"] == f.at)
 	}
 	return result, nil
 }

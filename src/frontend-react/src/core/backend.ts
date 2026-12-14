@@ -147,6 +147,7 @@ export interface Mood {
 }
 type CloseStatus = { daily: { state: string; valid: number; expected: number } }
 export interface Snapshot {
+  observed?: Slot[]
   feed?: import('./FeedNotice').Notice
   closeStatus?: CloseStatus
   date: string
@@ -225,6 +226,10 @@ export interface Cycle {
   metrics: PrevMetricsWire
 }
 interface Slot {
+  expected?: number
+  sampleOnly?: boolean
+  stIncomplete?: boolean
+  amount?: number
   time: string
   up: number
   down: number
@@ -272,7 +277,7 @@ export async function get<T>(route: string, args: Record<string, string | undefi
   for (const [k, v] of Object.entries(args)) if (v) q.set(k, v)
   const res = await fetch('/api/' + route + '?' + q)
   const data = await res.json()
-  if (!res.ok) throw new Error(data.error || res.statusText)
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { retryable: data.retryable })
   if (args.date && data.date !== args.date) throw new Error('返回日与观察日不符')
   if (args.until && data.cutoff !== args.until) throw new Error('回放时点不符')
   return data as T

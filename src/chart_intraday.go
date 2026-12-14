@@ -74,10 +74,17 @@ func (c chartWindow) developingBar() (studies.BarInput, string, error) {
 	}
 	var t table
 	var err error
-	if c.live {
-		t, err = currentBars("rt_idx_min", c.code, c.day, c.until, "1")
-		feed = "rt_idx_min_daily"
-	} else {
+	if c.live || daySequence(c.day, c.until) {
+		api := "rt_min"
+		if c.index {
+			api = "rt_idx_min"
+		}
+		t, err = currentBars(api, c.code, c.day, c.until, "1", c.live)
+		if err == nil {
+			feed = api + "_daily"
+		}
+	}
+	if len(t.Items) == 0 {
 		t, err = singleMinutes(feed, c.code, c.day, c.until)
 	}
 	if err != nil {

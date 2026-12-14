@@ -10,9 +10,9 @@ import {useVersionedFeed} from './useVersionedFeed'
 import type { Notice } from './FeedNotice'
 export type Pick = (title: string, rows: Stock[] | string, base?: Stock[], date?: string) => void
 function useResearchPoint(name: string) {
-  const { snapshot, point } = useScene()
+  const { snapshot, point, blind } = useScene()
   const { date, until, asof } = point
-  const key = snapshot.data ? 'web:' + name + ':' + JSON.stringify({ date, until, live: !!asof }) : null
+  const key = snapshot.data || (name === 'trend' && until && !blind) ? 'web:' + name + ':' + JSON.stringify({ date, until, live: !!asof }) : null
   return { key, point, minute: asof ? snapshot.data?.cutoff : undefined }
 }
 
@@ -61,23 +61,32 @@ export function useMarket(point: Point, blind: boolean, current: boolean) {
 export function usePulse(): FeedState<IntradayPulseWire> {
   const { snapshot } = useScene()
   const { key, point, minute } = useResearchPoint('pulse')
+  const live = snapshot.data?.live
   const process = useVersionedFeed<Process>(
-    key, minute,
+    live ? null : key, minute,
     async () => ({ data: await backend().pulse(point) }),
     180000,
   )
-  const p = process.data
-  if (!p) return { ...process, data: null }
-  const today = p.rows
+  // Live panels already share /observe. Only historical views request
+  // reconstructed interval bars. Never splice a tick into a closed bar.
+  const source = live ? snapshot : process
+  const p = source.data
+  if (!p) return { ...source, data: null }
+  const rows = 'rows' in p ? p.rows : p.observed ?? []
+  const today = rows
     .filter((x) => x.up != null)
     .map((r) => ({
       time: r.time,
+      total: r.total,
+      expected: r.expected,
+      sampleOnly: r.sampleOnly,
+      stIncomplete: r.stIncomplete,
       up: r.up,
       flat: r.flat,
       down: r.down,
       median: r.median,
-      amount_total: r.today,
-      sh_index_pct: r.indexPct,
+      amount_total: live ? r.amount ?? null : r.today,
+      sh_index_pct: r.indexPct ?? null,
       zt: r.atUp ?? null,
       zb: r.offHigh ?? null,
       dt: r.atDown ?? null,
@@ -86,8 +95,9 @@ export function usePulse(): FeedState<IntradayPulseWire> {
       y_rate: r.promotion ?? null,
     }))
   return {
-    ...process,
+    ...source,
     data: {
+      observed: live,
       trade_date: iso(p.date),
       prev_date: iso(p.previous),
       phase: snapshot.data?.phase ?? '',

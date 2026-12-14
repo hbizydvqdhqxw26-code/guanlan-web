@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -74,7 +75,7 @@ func query(route string, p url.Values) (any, error) {
 	if route == "stats" {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
-		return obj{"feed": stream.stats(), "httpReads": webReads.snapshot(), "datasets": datasetReads.snapshot(), "tushare": apiAttempts.snapshot(), "rawCache": rawHits.snapshot(), "pid": os.Getpid(), "heapMiB": round(float64(m.HeapAlloc)/1048576, 2), "external": netCalls.Load(), "diskHits": reads.Load(), "memoryHits": hits.Load(), "joined": joins.Load(), "computations": builds.Load(), "help": help}, nil
+		return obj{"feed": stream.stats(), "httpReads": webReads.snapshot(), "datasets": datasetReads.snapshot(), "tushare": apiAttempts.snapshot(), "tushareTiming": providerTimes(), "rawCache": rawHits.snapshot(), "pid": os.Getpid(), "heapMiB": round(float64(m.HeapAlloc)/1048576, 2), "external": netCalls.Load(), "diskHits": reads.Load(), "memoryHits": hits.Load(), "joined": joins.Load(), "computations": builds.Load(), "help": help}, nil
 	}
 	code := full(strings.ToUpper(p.Get("code")))
 	if code != "" && !validCode.MatchString(code) {
@@ -138,7 +139,7 @@ func query(route string, p url.Values) (any, error) {
 			day = ""
 		}
 		if day == today() || p.Has("until") || p.Has("mode") {
-			v, e := observe(dates, day, p)
+			v, e := observeAt(dates, day, p, route == "indices")
 			if e != nil {
 				return nil, e
 			}
@@ -162,7 +163,7 @@ func query(route string, p url.Values) (any, error) {
 	if route == "pulse" || route == "cycle" || route == "trend" {
 		detail := p.Get("panels") == "1"
 		p.Del("panels")
-		v, e := observe(dates, day, p)
+		v, e := observeAt(dates, day, p, route == "trend")
 		if e != nil {
 			return nil, e
 		}
@@ -278,14 +279,10 @@ func query(route string, p url.Values) (any, error) {
 	case "stock":
 		return stock(dates, day, code, p)
 	case "minute":
-		until := cutoff(day, now())
-		if p.Has("until") {
-			if !validEnd(p.Get("until"), until) {
-				return nil, fmt.Errorf("回放时点无效")
-			}
-			until = p.Get("until")
-		}
-		return minuteObservation(day, code, until, symbolFeed(dates, day, code, p), p.Has("until"))
+		// The CLI, HTTP and drawer use the same one-symbol window. An exact
+		// minute does not have to coincide with a market replay slot.
+		p.Set("view", "minute")
+		return workQuery(dates, day, p)
 	case "history":
 		return memo("history"+day+p.Encode(), 2*time.Minute, func() (obj, error) {
 			return history(dates[i:min(len(dates), i+limitDays(p.Get("days")))], code, p.Get("sector"))
@@ -320,7 +317,11 @@ func api(w http.ResponseWriter, r *http.Request) {
 	v, e := query(path, p)
 	if e != nil {
 		w.WriteHeader(422)
-		v = obj{"error": e.Error()}
+		body := obj{"error": e.Error()}
+		if errors.Is(e, errNoReplay) {
+			body["retryable"] = false
+		}
+		v = body
 	}
 	w.Write(toJSON(v))
 }

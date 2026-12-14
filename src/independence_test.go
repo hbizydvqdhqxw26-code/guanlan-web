@@ -81,19 +81,16 @@ func TestIndependentIndicesAndClosedMinutes(t *testing.T) {
 	if valid, err = checkIndex(data, day, "盘中", at); err == nil || len(valid.Items) > 0 {
 		t.Fatal(valid, err)
 	}
-	identitySample(t, day)
-	point, err := closedBreadth(day, "11:00", func(_ string, p params, fields string) (table, error) {
-		if p["ts_code"] != "000001.SZ,300750.SZ" {
-			t.Fatal(p)
-		}
-		return table{Fields: strings.Split(fields, ","), Items: [][]any{
-			{"000001.SZ", "1MIN", "2026-12-11 11:01:00", 10.},
-			{"300750.SZ", "1MIN", at.Format(time.DateTime), 240.},
-		}}, nil
-	})
-	if err != nil || point["up"] != 1 || point["atUp"] != 1 || point["received"] != 1 || point["expected"] != 2 || point["sampleOnly"] != true {
-		t.Fatal(point, err)
+	// Minute boundaries remain strict for a selected security. Market
+	// observations no longer require all securities to have a closed bar.
+	t1, e := clipDayBars(table{Items: [][]any{
+		{"300750.SZ", "1MIN", "2026-12-11 11:01:00", 241., 241., 241., 241., 1000., 241000.},
+		{"300750.SZ", "1MIN", at.Format(time.DateTime), 240., 240., 240., 240., 1000., 240000.},
+	}}, "300750.SZ", day, "11:00", "1", nil)
+	if e != nil || len(t1.Items) != 1 || t1.Items[0][5] != 240. {
+		t.Fatal(t1, e)
 	}
+
 }
 
 func TestPoolFieldsAndFeedback(t *testing.T) {

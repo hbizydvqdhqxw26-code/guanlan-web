@@ -77,6 +77,14 @@ func TestP0CoverageGate(t *testing.T) {
 			v.Items = append(v.Items, x)
 		}
 		cv := u.check(v, phase, ts)
+		if fault == "stale" {
+			// Same-day accumulated prices remain valid. A stale market clock
+			// must still be reported, independently of which symbols traded.
+			if cv.Valid != len(rt.Items) || cv.BadTime != 0 || sourceClock(day, str(v.Items[1][2]), phase, ts) {
+				t.Fatal("price coverage or source freshness", cv)
+			}
+			continue
+		}
 		if fault == "invalid-prev" {
 			if cv.Valid != 5583 || cv.Comparable != 1 || cv.State == "complete" {
 				t.Fatal("bar or percentage coverage", cv)

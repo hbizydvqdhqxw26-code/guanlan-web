@@ -17,7 +17,6 @@ export type Notice = {
   stockError?: string
   indexError?: string
   limitError?: string
-  minute?: { time: string; covered?: number; error?: string; swError?: string }
 }
 
 // One connection per visible current workspace. A reconnect always receives the latest version.
@@ -30,8 +29,7 @@ export function FeedNotice() {
   useEffect(() => {
     if (!active) return
     let link: EventSource | undefined,
-      last = '',
-      closed = ''
+      last = ''
     const connect = () => {
       link?.close()
       if (document.hidden) return
@@ -47,7 +45,7 @@ export function FeedNotice() {
           window.dispatchEvent(new Event('market-calendar'))
           return
         }
-        const at = n.sampleAt ?? n.at
+        const at = n.at
         if (at && at !== last && at !== rendered.current) {
           performance.clearMarks('quote-received')
           performance.mark('quote-received', { detail: { at } })
@@ -55,11 +53,6 @@ export function FeedNotice() {
           if (last || !feedStats().some((x) => x.key.startsWith('web:observe:') && x.inflight))
             wakeActiveFeeds((k) => k.startsWith('web:observe:'))
         }
-        const minute = n.minute?.time && n.minute.time + String(n.minute.covered ?? '')
-        if (minute && closed !== minute && rendered.current && last) {
-          wakeActiveFeeds((k) => k.startsWith('web:pulse:') || k.includes('"group":"sw"'))
-        }
-        if (minute) closed = minute
         last = at || ''
       }
     }
@@ -98,16 +91,16 @@ export function MarketAlerts() {
   const coverage = s?.market.coverage
   const dates = [s?.date, notice?.date, notice?.day]
   const error = snapshot.error || notice?.error || notice?.stockError || notice?.indexError ||
-    notice?.limitError || notice?.minute?.error || notice?.minute?.swError
+    notice?.limitError
   const warnings = [
     calendarError && '交易日历更新失败',
     dates.some((d) => d && d !== point.date) && '行情日期不一致',
     notice?.disconnected && '行情通知中断，正在重连',
-    (notice?.stale || (s?.live && s.current === false && (s.phase === '盘中' || s.phase === '午休'))) && '行情已过期',
-    !!notice?.staleCodes && '部分报价滞后或异日',
+    (notice?.stale ?? (s?.live && s.current === false && (s.phase === '盘中' || s.phase === '午休'))) && '行情已过期',
+    !!notice?.staleCodes && '部分源时间异常',
     (s?.sampleOnly || coverage?.truncated || coverage?.state === 'partial' || notice?.sampleAt) && '样本不全',
     s?.market.error && '当日日线未到',
-    error && ('更新失败 · ' + error),
+    error && ((snapshot.error || notice?.error ? '更新失败 · ' : '部分数据 · ') + error),
   ].filter(Boolean)
   const phase = s?.replay ? '回放' : s?.stage || s?.phase
   const covered = coverage?.valid ?? s?.market.traded ?? s?.market.total

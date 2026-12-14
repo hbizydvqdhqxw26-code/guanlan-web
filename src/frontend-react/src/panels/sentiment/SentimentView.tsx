@@ -238,7 +238,7 @@ function Body({s,metrics}:{s:Snapshot;metrics:MetricRow[]}){
                 </div>
                 <section className="flex flex-1 flex-col gap-1.5 border-t border-row-line pt-2.5">
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-[11px] font-medium text-muted">盘中脉冲 · 15 分钟 · 含 ST</span>
+                    <span className="text-[11px] font-medium text-muted">{pulse.data?.observed ? (pulse.data.today?.at(-1)?.stIncomplete ? '截面推算 · ST 排除不全' : '截面推算 · 不含 ST') : '盘中脉冲 · 15 分钟 · 含 ST'}</span>
                     <QuietTabSwitch
                       label="短线情绪盘中曲线"
                       value={pulseMode}
@@ -254,7 +254,7 @@ function Body({s,metrics}:{s:Snapshot;metrics:MetricRow[]}){
                       chartH={pulseChartH}
                       rows={[{
                         key: 'zb',
-                        label: '分钟末 / 触后回落',
+                        label: pulse.data?.observed ? '在板 / 触后回落' : '分钟末 / 触后回落',
                         points: [],
                         format: v => `${Math.round(v)}家`,
                         domain: 'fit',

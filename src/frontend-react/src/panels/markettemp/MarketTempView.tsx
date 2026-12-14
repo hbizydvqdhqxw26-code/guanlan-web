@@ -63,6 +63,7 @@ function mainTip(
   median: readonly (number | null)[] | null,
   events: AnchorEvent[],
   p: ChartPalette,
+  sample?: string,
 ): string {
   const v = price[i]
   const pct = main.points.find(x=>x.t===SLOTS[i])?.pct??null
@@ -74,7 +75,7 @@ function mainTip(
   ]
   const med = median?.[i]
   if (med != null) {
-    rows.push(['涨跌中位数', fmtPct(med), med >= 0 ? p.up : p.down])
+    rows.push([sample ?? '涨跌中位数', fmtPct(med), med >= 0 ? p.up : p.down])
   }
   if (main.code === 'sh000001' && events.length) {
     rows.push([
@@ -156,6 +157,7 @@ function renderMainWithAnchors(
   showTime: boolean,
   p: ChartPalette,
   median: readonly (number | null)[] | null,
+  samples: Map<string, string> | null,
 ) {
   const {price, amount} = mainSlots(main.points, SLOTS)
   if (!price.some(v => v != null)) {
@@ -206,7 +208,7 @@ function renderMainWithAnchors(
       formatter: (ps: unknown) => {
         const idx = (ps as {dataIndex?: number}[] | undefined)?.[0]?.dataIndex
         if (idx == null || !SLOTS[idx]) return ''
-        return mainTip(idx, main, price, amount, median, byTime[SLOTS[idx]] ?? [], p)
+        return mainTip(idx, main, price, amount, median, byTime[SLOTS[idx]] ?? [], p, samples?.get(SLOTS[idx]))
       },
     },
     axisPointer: {
@@ -296,8 +298,10 @@ function renderMainWithAnchors(
             name: '涨跌中位数',
             type: 'line',
             data: medianPrice,
-            showSymbol: false,
-            connectNulls: true,
+            showSymbol: !!samples,
+            showAllSymbol: !!samples,
+            symbolSize: 3,
+            connectNulls: !samples,
             z: 2,
             silent: true,
             lineStyle: {width: 1.25, color: p.avg},
@@ -463,6 +467,7 @@ export function MarketTempView() {
     showAnchors: boolean
     showTime: boolean
     median: (number | null)[] | null
+    samples: Map<string, string> | null
   } | null>(null)
 
   const {ref: mainEl, chart: mainChart} = useEChartsHost({
@@ -490,7 +495,7 @@ export function MarketTempView() {
       mainResizeTimer.current = setTimeout(() => {
         mainResizeTimer.current = null
         const a = renderArgs.current
-        if (a && !c.isDisposed()) renderMainWithAnchors(c, a.main, a.anchors, a.showAnchors, a.showTime, chartPalette(), a.median)
+        if (a && !c.isDisposed()) renderMainWithAnchors(c, a.main, a.anchors, a.showAnchors, a.showTime, chartPalette(), a.median, a.samples)
       }, 160)
     },
   })
@@ -512,11 +517,14 @@ export function MarketTempView() {
 
   const median = useMemo(
     () => (pulse.data && main?.date && pulse.data.trade_date === main.date
-      ? medianSlots(pulse.data.today, t => slotIndexIn(SLOTS, t), SLOTS.length)
+      ? medianSlots(pulse.data.today, t => slotIndexIn(SLOTS, t.slice(0, 5)), SLOTS.length)
       : null),
     [pulse.data, main?.date],
   )
 
+  const samples = useMemo(() => pulse.data?.observed
+    ? new Map((pulse.data.today ?? []).map(r => [r.time.slice(0, 5), '截面中位 ' + r.time + ' · ' + r.total + '/' + r.expected]))
+    : null, [pulse.data])
   const compact = size.w > 0 && size.w < 380
   const indexCols = size.w >= 320 ? 3 : 2
   const tightBar = size.w > 0 && size.w < 560
@@ -538,9 +546,9 @@ export function MarketTempView() {
       renderArgs.current = null
       return
     }
-    renderArgs.current = {main, anchors, showAnchors, showTime: showTimeOnMain, median}
-    renderMainWithAnchors(mainChart, main, anchors, showAnchors, showTimeOnMain, chartPalette(), median)
-  }, [mainChart, data, main, anchors, showAnchors, median, showTimeOnMain, docTick])
+    renderArgs.current = {main, anchors, showAnchors, showTime: showTimeOnMain, median, samples}
+    renderMainWithAnchors(mainChart, main, anchors, showAnchors, showTimeOnMain, chartPalette(), median, samples)
+  }, [mainChart, data, main, anchors, showAnchors, median, samples, showTimeOnMain, docTick])
 
   useEffect(() => {
     if (!amtChart || !data || !showAmount) return
@@ -572,6 +580,7 @@ export function MarketTempView() {
   const state = amountState(data.amount)
   const amountUnavailable = data.amount.todayIncomplete
   const lastMed = latestFinite(median)
+  const lastSample = pulse.data?.today?.at(-1)
   const scissor = snapshot.data?.indices.find(x=>x.code.slice(0,6)===main.code.slice(2))?.gap
   const tone = state.tag === '放量' ? 'text-up bg-up-bg' : state.tag === '缩量' ? 'text-down bg-down-bg' : 'text-muted bg-tile'
   const indexAt = indexAsOf(main)
@@ -642,7 +651,7 @@ export function MarketTempView() {
           {lastMed != null && main.preClose != null && (
             <span className="flex items-center gap-1.5">
               <i className="inline-block h-[2px] w-2.5 bg-chart-avg" />
-              <span>分钟中位 {pulse.data?.today?.at(-1)?.time}</span>
+              <span>{samples ? '截面中位' : '分钟中位'} {lastSample?.time}{lastSample?.sampleOnly && lastSample.expected ? ' · ' + lastSample.total + '/' + lastSample.expected : ''}</span>
               <b className={cn('num font-semibold', dirClass(lastMed))}>{fmtPct(lastMed)}</b>
             </span>
           )}

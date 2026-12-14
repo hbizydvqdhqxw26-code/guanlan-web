@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -63,6 +65,25 @@ var netCalls atomic.Int64
 var client = &http.Client{Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 var slots = make(chan struct{}, 5)
 
+// Leave room for both synchronous legs of a market observation.
+// Admission is before slots: a backlog must not itself hold network capacity.
+var otherTransfers = make(chan struct{}, cap(slots)-2)
+
+type requestTime struct {
+	Calls, QueueUs, NetworkUs, DecodeUs int64
+}
+
+var requestTimings = struct {
+	sync.Mutex
+	sums map[string]requestTime
+}{sums: map[string]requestTime{}}
+
+func providerTimes() map[string]requestTime {
+	requestTimings.Lock()
+	defer requestTimings.Unlock()
+	return maps.Clone(requestTimings.sums)
+}
+
 func request(name string, p params, fields string) (table, error) {
 	var out struct {
 		Code int
@@ -73,20 +94,50 @@ func request(name string, p params, fields string) (table, error) {
 	if key == "" {
 		return table{}, fmt.Errorf("本机未设置 TUSHARE_TOKEN")
 	}
+	payload := toJSON(obj{"api_name": name, "params": p, "fields": fields, "token": key})
+	queued := time.Now()
+	stream.mu.RLock()
+	reserve := name != "rt_k" && name != "rt_idx_k" && stream.state["phase"] == "盘中"
+	stream.mu.RUnlock()
+	if reserve {
+		otherTransfers <- struct{}{}
+	}
 	slots <- struct{}{}
-	defer func() { <-slots }()
+	sent := time.Now()
 	netCalls.Add(1)
 	apiAttempts.add(name)
-	r, e := client.Post("https://api.tushare.pro", "application/json", bytes.NewReader(toJSON(obj{"api_name": name, "params": p, "fields": fields, "token": key})))
+	r, e := client.Post("https://api.tushare.pro", "application/json", bytes.NewReader(payload))
+	var data []byte
+	if e == nil {
+		if r.StatusCode != 200 {
+			e = fmt.Errorf("HTTP %d", r.StatusCode)
+		} else {
+			data, e = io.ReadAll(io.LimitReader(r.Body, (48<<20)+1))
+			if len(data) > 48<<20 {
+				e = fmt.Errorf("%s 响应过大", name)
+			}
+		}
+		r.Body.Close()
+	}
+	received := time.Now()
+	<-slots
+	if reserve {
+		<-otherTransfers
+	}
+	if e == nil {
+		e = json.Unmarshal(data, &out)
+	}
+	decoded := time.Now()
+	requestTimings.Lock()
+	s := requestTimings.sums[name]
+	s.Calls++
+	s.QueueUs += sent.Sub(queued).Microseconds()
+	s.NetworkUs += received.Sub(sent).Microseconds()
+	s.DecodeUs += decoded.Sub(received).Microseconds()
+	requestTimings.sums[name] = s
+	requestTimings.Unlock()
 	if e != nil {
-		return table{}, e
-	}
-	defer r.Body.Close()
-	if r.StatusCode != 200 {
-		return table{}, fmt.Errorf("%s HTTP %d", name, r.StatusCode)
-	}
-	if e = json.NewDecoder(io.LimitReader(r.Body, 48<<20)).Decode(&out); e != nil {
-		return table{}, fmt.Errorf("%s: %w", name, e)
+		return table{}, fmt.Errorf("%s %w", name, e)
 	}
 	if out.Code != 0 {
 		return table{}, fmt.Errorf("%s %d %s", name, out.Code, strings.ReplaceAll(out.Msg, key, "***"))

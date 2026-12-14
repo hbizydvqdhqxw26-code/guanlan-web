@@ -284,7 +284,7 @@ func (r *securityRow) value(field string) any {
 		if r.rawMinute != "" {
 			return r.rawMinute
 		}
-		if r.stamp != "" {
+		if r.stamp != "" && r.sourceTime == "" {
 			return iso(r.date) + " " + r.stamp
 		}
 	}

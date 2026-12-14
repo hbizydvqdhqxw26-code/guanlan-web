@@ -198,6 +198,7 @@ type coverage struct {
 	Missing             int    `json:"missing"`
 	Invalid             int    `json:"invalid"`
 	BadTime             int    `json:"badTime"`
+	sourceTimes         map[string]string
 	Unknown             int    `json:"unexpected"`
 	Duplicate           int    `json:"duplicate"`
 	Truncated           bool   `json:"truncated,omitempty"`
@@ -209,6 +210,8 @@ type coverage struct {
 }
 
 func (v coverage) err() error {
+	// Coverage describes the response itself. A later wall clock cannot
+	// make a previously observed trade disappear or change this result.
 	if v.Expected > 0 && v.Valid == v.Expected && !v.DirectoryIncomplete && !v.SuspensionUnknown && !v.Truncated && v.Invalid+v.Unknown+v.Duplicate+v.BadTime+v.Conflicts == 0 {
 		return nil
 	}
@@ -253,6 +256,23 @@ func validPrice(open, high, low, close any) bool {
 	return (high == nil || num(high) >= max(num(open), num(close))) &&
 		(low == nil || num(low) <= num(close) && (open == nil || num(low) <= num(open)))
 }
+
+// sourceClock describes the freshness of the market frontier. Individual
+// accumulated trades remain facts even when the instrument has gone quiet.
+func rowStamp(day, stamp, phase string, at time.Time) (string, bool) {
+	t, e := time.ParseInLocation(time.DateTime, stamp, sh)
+	if e != nil || len(stamp) != 19 || stamp[:10] != iso(day) || t.After(at) || (phase != "休市" && phase != "盘前" && day != at.In(sh).Format("20060102")) {
+		return "", false
+	}
+	h := stamp[11:]
+	// A feed timestamp may advance without a matching trade during lunch.
+	// Bound the observation clock, retaining the unmodified supplier stamp.
+	if h > "11:30:00" && h < "13:00:00" {
+		return iso(day) + " 11:30:00", true
+	}
+	return stamp, h >= "09:25:00" && (h <= "15:00:00" || phase == "已收盘" || phase == "休市" || phase == "盘前")
+}
+
 func sourceClock(day, stamp, phase string, at time.Time) bool {
 	t, e := time.ParseInLocation(time.DateTime, stamp, sh)
 	if e != nil || len(stamp) != 19 || stamp[:10] != iso(day) || t.After(at) {
@@ -333,7 +353,23 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			continue
 		}
 		v.Returned++
-		if rt && !sourceClock(u.day, str(r[2]), phase, at) || !rt && r[1] != u.day {
+		if rt {
+			raw := str(r[2])
+			stamp, ok := rowStamp(u.day, raw, phase, at)
+			if !ok {
+				v.BadTime++
+				issue(c)
+				continue
+			}
+			if stamp != raw {
+				if v.sourceTimes == nil {
+					v.sourceTimes = map[string]string{}
+				}
+				v.sourceTimes[c] = raw
+				r = slices.Clone(r)
+				r[2] = stamp
+			}
+		} else if r[1] != u.day {
 			v.BadTime++
 			issue(c)
 			continue

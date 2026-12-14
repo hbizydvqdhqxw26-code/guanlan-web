@@ -379,7 +379,10 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 		d, err = closingQuotes(day)
 	} else if !(kind == "flow" && closingObservation(day, p)) && currentFeed(dates, day, p) {
 		anchor = previousDay(dates, day)
-		f, err = frameAt(stamp)
+		f, err = stream.read(stamp)
+		if err != nil && (kind == "table" || stamp != "") {
+			f, err = frameAt(stamp)
+		}
 		if err == nil {
 			if f.date != day || len(f.end) < 5 {
 				return nil, fmt.Errorf("报价日不符")

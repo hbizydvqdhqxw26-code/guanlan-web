@@ -23,7 +23,7 @@ type quoteFeed struct {
 	mu      sync.RWMutex
 	trial   int // Optional bounded comparison on an isolated acceptance run.
 	frames  []*frame
-	partial *frame // Latest usable subset. Never advances the market version or comparison window.
+	partial *frame // Symbol-only fallback for a severely incomplete response.
 	window  []*sample
 	tape    []obj
 	state   obj
@@ -35,13 +35,15 @@ type quoteFeed struct {
 var stream = quoteFeed{changed: make(chan struct{}), state: obj{}}
 
 type l1 struct {
-	Time      string `json:"tradeTime"`
-	RawTrades any    `json:"rawTrades,omitempty"`
-	Trades    any    `json:"trades"`
-	Bid       any    `json:"bidPrice1"`
-	BidSize   any    `json:"bidVolume1"`
-	Ask       any    `json:"askPrice1"`
-	AskSize   any    `json:"askVolume1"`
+	Time            string `json:"tradeTime,omitempty"`
+	ObservedThrough string `json:"observedThrough,omitempty"`
+	SourceTime      string `json:"sourceTime,omitempty"`
+	RawTrades       any    `json:"rawTrades,omitempty"`
+	Trades          any    `json:"trades"`
+	Bid             any    `json:"bidPrice1"`
+	BidSize         any    `json:"bidVolume1"`
+	Ask             any    `json:"askPrice1"`
+	AskSize         any    `json:"askVolume1"`
 }
 type tick struct {
 	sec                   int
@@ -58,7 +60,7 @@ func takeSample(f *frame) *sample {
 	s := &sample{f.end, num(f.stats["median"]), make(map[string]tick, len(f.rows))}
 	for _, q := range f.rows {
 		sec := -1
-		if stamp := f.depth[q.Code].Time; len(stamp) == 19 {
+		if stamp := f.depth[q.Code].Time; len(stamp) == 19 && f.depth[q.Code].SourceTime == "" {
 			sec = clockSec(stamp[11:])
 		}
 		if f.replay {
@@ -126,17 +128,19 @@ func (q *quoteFeed) statusLocked() obj {
 		s["at"], s["day"], s["end"], s["start"] = f.at, f.date, f.end, f.start
 		s["available"] = true
 		s["valid"], s["directory"] = len(f.rows), f.total
-		s["stale"] = s["error"] != nil || !sourceClock(f.date, iso(f.date)+" "+f.start, str(s["phase"]), now())
+		edge := f.end
+		if edge == "" {
+			edge = f.start
+		}
+		s["stale"] = s["error"] != nil || !sourceClock(f.date, iso(f.date)+" "+edge, str(s["phase"]), now())
+		if f.stats["sampleOnly"] == true {
+			s["sampleOnly"] = true
+		}
 		s["coverage"] = f.coverage
 		if s["staleCodes"] == nil {
 			s["staleCodes"] = f.lagging
 		}
 	}
-	closed.Lock()
-	if closed.day == s["date"] {
-		s["minute"] = closed.last
-	}
-	closed.Unlock()
 	return s
 }
 
@@ -206,7 +210,12 @@ func (q *quoteFeed) keep(f *frame) {
 	if len(q.window) == 0 || q.window[len(q.window)-1].clock[:5] != s.clock[:5] {
 		q.window = append(q.window, s)
 	}
-	point := obj{"time": s.clock, "median": f.stats["median"], "up": f.stats["up"], "down": f.stats["down"], "amount": f.stats["amount"], "atUp": f.sent["ztCount"], "valid": len(f.rows)}
+	// Latest observed cross-section per minute, not the minute close.
+	point := obj{"time": s.clock, "source": "rt_k", "valid": len(f.rows), "total": f.stats["total"], "expected": f.coverage.Expected,
+		"sampleOnly": f.stats["sampleOnly"] == true || f.coverage.Comparable < f.coverage.Valid,
+		"up":         f.stats["up"], "flat": f.stats["flat"], "down": f.stats["down"], "median": f.stats["median"], "amount": f.stats["amount"],
+		"bandTotal": f.limitCoverage, "atUp": f.sent["ztCount"], "atDown": f.sent["dtCount"], "offHigh": f.sent["zbCount"],
+		"atLimitPct": f.sent["atLimitPct"], "height": f.sent["height"], "promotion": f.sent["promotion"], "stIncomplete": f.sent["stIncomplete"]}
 	if n := len(q.tape); n > 0 && str(q.tape[n-1]["time"])[:5] == s.clock[:5] {
 		q.tape[n-1] = point
 	} else {
@@ -215,19 +224,32 @@ func (q *quoteFeed) keep(f *frame) {
 	if len(q.tape) > 242 {
 		q.tape = q.tape[1:]
 	}
+	// Freeze the slice at publication, including the last point. A request
+	// pinned to this version must never see a future revision of that point.
+	f.observed = slices.Clone(q.tape)
 	f.published = time.Now().UnixMilli()
 	q.frames = append([]*frame{f}, q.frames[:min(5, len(q.frames))]...)
 	q.version++
 }
+
+// Do not replace a market observation with a minority of valid prices.
+// A missing trading reference affects returns alone, never the price sample.
+func (f *frame) individualOnly() bool {
+	v := f.coverage
+	return f.stats["sampleOnly"] == true && (v.Truncated || v.Valid <= v.Expected-v.Valid)
+}
+
 func (q *quoteFeed) finish(f *frame, err error, meta obj, elapsed time.Duration) time.Duration {
+	waiting := time.Now()
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	meta["publishWaitUs"] = time.Since(waiting).Microseconds()
 	if f != nil {
 		var old *frame
 		if len(q.frames) > 0 {
 			old = q.frames[0]
 		}
-		if q.partial != nil {
+		if f.individualOnly() && q.partial != nil {
 			old = q.partial
 		}
 		if old != nil && (old.date > f.date || old.date == f.date && old.end > f.end) {
@@ -235,8 +257,11 @@ func (q *quoteFeed) finish(f *frame, err error, meta obj, elapsed time.Duration)
 			f = nil
 		}
 	}
-	if f != nil && f.stats["sampleOnly"] == true && len(f.rows) > 0 {
+	if f != nil && f.individualOnly() && len(f.rows) > 0 {
 		meta["sampleReceived"] = true
+		if err == nil {
+			err = fmt.Errorf("市场样本不足，行情 %d/%d", f.coverage.Valid, f.coverage.Expected)
+		}
 		if q.partial == nil || q.partial.date != f.date || q.partial.digest != f.digest {
 			f.published = time.Now().UnixMilli()
 			f.sample = takeSample(f)
@@ -263,9 +288,7 @@ func (q *quoteFeed) finish(f *frame, err error, meta obj, elapsed time.Duration)
 	case meta["duplicate"] == true:
 		q.delay = min(30*time.Second, max(floor, q.delay+q.delay/2))
 	default:
-		if meta["sampleReceived"] != true {
-			q.keep(f)
-		}
+		q.keep(f)
 		q.delay = floor
 	}
 	meta["pace"] = "adaptive"
@@ -336,6 +359,7 @@ func (f *frame) applyLiveFacts(d directory) {
 		q := &f.rows[i]
 		s := d.Names[q.Code]
 		q.Industry, q.Spell = s.Industry, s.Spell
+		q.sourceTime = f.depth[q.Code].SourceTime
 		q.applyFloating(f.shares[q.Code].floating)
 	}
 }
@@ -387,7 +411,12 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 		return nil, err
 	}
 	st := now()
-	priorFrame, _ := frameAt("")
+	// Do not let a fetch straddling 11:30 use the previous phase.
+	if phase == "盘中" && sessionPhase(st, day, true) == "午休" {
+		phase = "午休"
+		meta["phase"], meta["stage"] = phase, tradingStage(st, true)
+	}
+	priorFrame, _ := latest()
 	usable := table{Fields: t.Fields}
 	u = u.withBands(bounds)
 	cv := u.inspect(t, phase, st, priorFrame, &usable)
@@ -430,7 +459,7 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 		if book[0] == 0.0 && num(r[8]) > 0 && num(r[9]) > 0 {
 			rawTrades, book[0] = book[0], nil
 		}
-		f.depth[str(r[0])] = l1{Time: str(r[2]), RawTrades: rawTrades, Trades: book[0], Bid: book[1], BidSize: book[2], Ask: book[3], AskSize: book[4]}
+		f.depth[str(r[0])] = l1{Time: str(r[2]), SourceTime: cv.sourceTimes[str(r[0])], RawTrades: rawTrades, Trades: book[0], Bid: book[1], BidSize: book[2], Ask: book[3], AskSize: book[4]}
 	}
 	f.applyLiveFacts(d)
 	if idxErr == nil {
@@ -482,7 +511,16 @@ func checkIndex(t table, day, phase string, at time.Time) (table, error) {
 	codes := strings.Split(idxCodes, ",")
 	rows := map[string][]any{}
 	for _, row := range t.Items {
-		if len(row) != 5 || !sourceClock(day, str(row[1]), phase, at) {
+		if len(row) != 5 {
+			continue
+		}
+		if phase == "午休" {
+			if effective, ok := rowStamp(day, str(row[1]), phase, at); ok && effective != str(row[1]) {
+				row = slices.Clone(row)
+				row[1] = effective
+			}
+		}
+		if !sourceClock(day, str(row[1]), phase, at) {
 			continue
 		}
 		code := str(row[0])
@@ -515,7 +553,8 @@ func due(phase, day, end string, at time.Time) bool {
 	case "盘中":
 		return true
 	case "午休":
-		return end < "11:30:00"
+		// A single missing or inactive name must not keep the lunch poller running.
+		return end < "11:30:00" && at.In(sh).Format("15:04") == "11:30"
 	case "已收盘":
 		return end < "15:00:00"
 	}
@@ -536,28 +575,32 @@ func (q *quoteFeed) step() time.Duration {
 	end := ""
 	if old != nil && old.date == day {
 		end = old.end
-		if phase == "已收盘" {
-			end = old.start
-		}
 	}
 	// Acquire the session-end observation even if the closing file is late.
 	// A partial daily response cannot stand in for the missing end frame.
 	need := due(phase, day, end, start)
+	if phase == "午休" && end == "" && !need {
+		// A cold start during lunch still needs a first snapshot, once.
+		q.mu.RLock()
+		need = q.state["phase"] != "午休" || q.state["date"] != day
+		q.mu.RUnlock()
+	}
 	if need && phase == "已收盘" {
 		_, cv, err := observedDaily(day)
 		need = err != nil || cv.err() != nil
 	}
 	if need {
 		f, e := loadQuotes(day, previousDay(days, day), phase, info)
-		if e == nil && phase == "已收盘" && due(phase, day, f.start, start) {
+		if e == nil && phase == "已收盘" && due(phase, day, f.end, start) {
 			e = fmt.Errorf("等待时段末快照，数据仅到 %s", f.end)
 		}
-		delay := q.finish(f, e, info, time.Since(start))
-		refreshMinute(day, cutoff(day, now()))
-		return delay
+		return q.finish(f, e, info, time.Since(start))
 	}
 	q.mu.Lock()
 	if q.state["stage"] != s["stage"] || q.state["phase"] != phase || q.state["preferLive"] != s["preferLive"] || q.state["date"] != day {
+		if phase == "午休" && q.state["error"] != nil {
+			info["error"] = q.state["error"]
+		}
 		q.state = info
 		q.notify()
 	}
@@ -591,12 +634,17 @@ func feedReport(code string) obj {
 		s["at"], s["start"], s["end"], s["day"], s["coverage"], s["sampleOnly"] = f.at, f.start, f.end, f.date, f.coverage, true
 	}
 	if f != nil {
-		s["observed"] = slices.Clone(stream.tape)
+		if !f.individualOnly() {
+			s["observed"] = f.observed
+		}
 		if f.base != nil {
 			s["compareFrom"] = f.base.clock
 		}
 		if code != "" {
 			if top, ok := f.depth[code]; ok {
+				if top.SourceTime != "" {
+					top.ObservedThrough, top.Time = top.Time, ""
+				}
 				s["code"], s["level1"] = code, top
 				f.changes(code, s)
 				if bar := f.dayBar(code); bar != nil {
@@ -628,6 +676,11 @@ func (f *frame) dayBar(code string) obj {
 			continue
 		}
 		bar := obj{"tsCode": code, "date": f.date, "asof": f.at, "tradeTime": f.depth[code].Time, "source": "rt_k", "period": "dayToDate", "final": false, "adjustment": "none", "open": q.Open, "high": q.High, "low": q.Low, "close": q.Close, "preClose": q.Prev, "priceUnit": "CNY", "volumeShares": q.Shares, "amountYuan": q.Amount}
+		if raw := f.depth[code].SourceTime; raw != "" {
+			bar["sourceTime"] = raw
+			bar["observedThrough"] = bar["tradeTime"]
+			delete(bar, "tradeTime")
+		}
 		q.describeReference(bar)
 		if q.Vol <= 0 {
 			delete(bar, "volumeShares")

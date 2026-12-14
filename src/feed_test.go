@@ -254,7 +254,7 @@ func TestDirectClosedQuotes(t *testing.T) {
 	}
 	bar := first.dayBar("300750.SZ")
 	t.Logf("shared unadjusted bar %s", toJSON(bar))
-	if bar == nil || bar["tradeTime"] != first.depth["300750.SZ"].Time || bar["final"] != false || bar["asof"] != first.at || netCalls.Load() != before {
+	if bar == nil || (bar["tradeTime"] != first.depth["300750.SZ"].Time && bar["observedThrough"] != first.depth["300750.SZ"].Time) || bar["final"] != false || bar["asof"] != first.at || netCalls.Load() != before {
 		t.Fatal("shared raw bar")
 	}
 	if first.date == "20261211" && (bar["volumeShares"] != 55160311. || bar["amountYuan"] != 11233335270.52 || bar["close"] != 206.34 || bar["totalShares"] != 4627249686. || bar["floatShares"] != 4260617083. || bar["shareSource"] != "stk_premarket" || bar["limitSource"] != "stk_limit" || bar["premarketBandsMatch"] != nil) {
@@ -306,12 +306,9 @@ func TestDirectClosedQuotes(t *testing.T) {
 		}
 		t.Logf("rt_k vs daily n=%d different references=%d OHL=%d closes=%d volumes=%d amounts=%d", len(raw), refDiff, ohlcDiff, closeDiff, volDiff, amountDiff)
 	}
-	st := time.Now()
-	point, e := closedBreadth(days[0], "15:00", direct)
-	if e != nil {
-		t.Fatal(e)
+	if len(q.tape) != 1 || q.tape[0]["median"] != first.stats["median"] || netCalls.Load() != before {
+		t.Fatal("observed tape")
 	}
-	t.Log("rt_min", time.Since(st), netCalls.Load()-before, string(toJSON(point)))
 	sw, e := swNow(days[0])
 	if e != nil {
 		t.Fatal(e)

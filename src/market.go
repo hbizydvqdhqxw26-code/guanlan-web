@@ -14,7 +14,7 @@ import (
 )
 
 type quote struct {
-	stamp, rawMinute                                             string
+	stamp, rawMinute, sourceTime                                 string
 	RefSource                                                    string
 	FirstDay, NoPct                                              bool
 	Ret5, Vol5                                                   *float64
@@ -91,7 +91,12 @@ func markListing(r obj, price float64) {
 
 func (q quote) describeClose(day string, r obj) {
 	if q.stamp != "" {
-		r["priceSource"], r["tradeTime"] = "rt_k", iso(day)+" "+q.stamp
+		r["priceSource"] = "rt_k"
+		if q.sourceTime != "" {
+			r["observedThrough"], r["sourceTime"] = iso(day)+" "+q.stamp, q.sourceTime
+		} else {
+			r["tradeTime"] = iso(day) + " " + q.stamp
+		}
 	} else if q.Open > 0 {
 		r["priceSource"] = "daily"
 	}

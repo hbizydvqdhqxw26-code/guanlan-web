@@ -136,17 +136,18 @@ func minuteObservation(day, code, until string, live, replay bool) (obj, error) 
 }
 
 func intraday(day, code, until string, live bool) (obj, error) {
+	directDay := live || daySequence(day, until)
 	age := 15 * time.Minute
-	if live {
+	if directDay {
 		age = 30 * time.Second
 	}
-	return memo(fmt.Sprint("minutes", day, code, until, live), age, func() (obj, error) {
+	return memo(fmt.Sprint("minutes", day, code, until, directDay, live), age, func() (obj, error) {
 		var r table
 		var rawTimes map[string]string
 		var e error
 		source := "Tushare stk_mins"
-		if live {
-			r, e = realtimeMinutes("rt_min", code, day, until)
+		if directDay {
+			r, e = realtimeMinutes("rt_min", code, day, until, live)
 			if e == nil {
 				source = "Tushare rt_min_daily"
 			}

@@ -117,6 +117,8 @@ type minuteState struct {
 
 const observationStep = 15
 
+var errNoReplay = errors.New("缺少全市场分钟")
+
 func validEnd(key, through string) bool {
 	return slices.Contains(sessionKeys(observationStep, through), key)
 }
@@ -337,7 +339,21 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	}
 	result.Returned = len(result.Last)
 	if len(result.Rows) == 0 {
-		return processResult{}, fmt.Errorf("分钟覆盖不足，不汇总")
+		empty, failed := 0, 0
+		for _, e := range errs {
+			if e == nil {
+				continue
+			}
+			if strings.Contains(e.Error(), "暂无记录") {
+				empty++
+			} else {
+				failed++
+			}
+		}
+		if empty == len(batches) {
+			return processResult{}, fmt.Errorf("%s %w · stk_mins %d 批均为空", through, errNoReplay, empty)
+		}
+		return processResult{}, fmt.Errorf("%s 市场回放无可用行情 · stk_mins %d 批，空 %d，失败 %d", through, len(batches), empty, failed)
 	}
 	return result, nil
 }

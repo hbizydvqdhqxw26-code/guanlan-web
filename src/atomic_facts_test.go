@@ -180,6 +180,12 @@ func TestRealMarketDegradation(t *testing.T) {
 				cv := u.inspect(v, phase, at, nil, &kept)
 				want := len(src.Items) - n
 				switch mode {
+				case "stale":
+					// An earlier trade is still part of the cumulative price sample.
+					want = len(src.Items)
+					if cv.BadTime != 0 || cv.Valid != want || cv.Comparable != want {
+						t.Fatal("earlier source time erased the trade", cv)
+					}
 				case "volume-only", "null-amount":
 					want = len(src.Items)
 					if cv.Comparable != want || cv.err() != nil {

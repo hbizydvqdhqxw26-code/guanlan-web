@@ -246,7 +246,7 @@ export function BreadthView() {
                     chartH={pulseH}
                     rows={[{
                       key: 'up',
-                      label: '上涨家数 · 15 分钟',
+                      label: pulse.data?.observed ? '上涨家数 · 截面' : '上涨家数 · 15 分钟',
                       points: uplinePts,
                       format: v => `${Math.round(v)}家`,
                       domain: 'fit',

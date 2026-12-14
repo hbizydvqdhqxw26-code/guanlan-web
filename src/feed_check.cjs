@@ -7,7 +7,7 @@ const base = process.env.WEB_LIVE || 'http://127.0.0.1:17866'
 const out = path.join(__dirname,process.env.P0_OUTPUT || '../output/verify')
 fs.mkdirSync(out, { recursive: true })
 const live = process.argv[2] === 'session'
-const evidence = { requests: [], errors: [], measure: [], quotes: [] }
+const evidence = { requests: [], errors: [], responses: [], measure: [], quotes: [] }
 ;(async () => {
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
   const p = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1650, height: 1120 } })
@@ -26,6 +26,12 @@ const evidence = { requests: [], errors: [], measure: [], quotes: [] }
   p.on('pageerror', (e) => evidence.errors.push(e.message))
   p.on('console', (m) => {
     if (m.type() === 'error') evidence.errors.push(m.text())
+  })
+  p.on('response', async (r) => {
+    if (r.status() < 400 || !r.url().startsWith(base + '/api/')) return
+    const entry = { at: new Date().toISOString(), path: r.url().slice(base.length), status: r.status() }
+    evidence.responses.push(entry)
+    entry.body = await r.text().catch(() => null)
   })
   p.on('request', (r) => {
     if (r.url().includes('/api/')) evidence.requests.push(r.url().split('/api/')[1])
@@ -72,7 +78,7 @@ const evidence = { requests: [], errors: [], measure: [], quotes: [] }
         // Partial samples advance independently. Keep the symbol's time and coverage.
         const same = feed.date === quote.date && feed.version === quote.version && feed.sampleAt === quote.sampleAt
         const data = same ? { ...feed, ...quote } : quote
-        const key = JSON.stringify([data.date, data.started, data.version, data.sampleAt, data.minute?.time, data.error, data.stale])
+        const key = JSON.stringify([data.date, data.started, data.version, data.sampleAt, data.error, data.stale])
         if (key !== prev) {
           if (data.preferLive && !data.error && data.at && !evidence.probe) {
             const desk = await p.request.get(

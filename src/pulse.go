@@ -17,10 +17,16 @@ func freshTime(day, clock string, at time.Time) bool {
 	return e == nil && at.Sub(t) >= -5*time.Second && at.Sub(t) <= quoteAgeSeconds*time.Second
 }
 
+// Fact selection does not set the observation mode. A replay still has
+// no live frame, and the day sequence must be cut before any aggregation.
+func daySequence(day, until string) bool {
+	return day == today() && until != "" && until < "15:00" && until <= cutoff(day, now())
+}
+
 // The day feed only accepts one instrument. Use it for selected indices
 // and individual stocks. Never issue one request per listed stock.
-func realtimeMinutes(api, code, day, until string) (table, error) {
-	t, e := currentBars(api, code, day, until, "1")
+func realtimeMinutes(api, code, day, until string, live bool) (table, error) {
+	t, e := currentBars(api, code, day, until, "1", live)
 	if e == nil && api == "rt_idx_min" {
 		for i, r := range t.Items {
 			t.Items[i] = []any{code, r[1], r[5], r[7]}
@@ -28,24 +34,43 @@ func realtimeMinutes(api, code, day, until string) (table, error) {
 	}
 	return t, e
 }
-func currentBars(api, code, day, until, freq string) (table, error) {
+func currentBars(api, code, day, until, freq string, live bool) (table, error) {
 	p := params{"ts_code": code, "freq": freq + "MIN"}
 	fields := "ts_code,freq,time,open,close,high,low,vol,amount"
 	t, e := ts(api+"_daily", p, fields, 30*time.Second)
 	if e != nil {
 		return table{}, e
 	}
+	var tail func() (table, error)
+	if live && closedSlot(iso(day)+" "+until+":00", int(number(freq))) {
+		tail = func() (table, error) { return ts(api, p, fields, 20*time.Second) }
+	}
+	return clipDayBars(t, code, day, until, freq, tail)
+}
+
+func clipDayBars(t table, code, day, until, freq string, tail func() (table, error)) (table, error) {
 	result := table{}
+	seen := map[string]bool{}
 	last := ""
 	appendBar := func(r []any) error {
+		if len(r) != 9 {
+			return fmt.Errorf("当日分钟字段不全")
+		}
 		stamp := str(r[2])
 		if r[0] != code || len(stamp) != 19 || stamp[:10] != iso(day) || r[1] != freq+"MIN" {
 			return fmt.Errorf("当日分钟身份不符")
 		}
 		k := stamp[11:16]
-		if k > until {
+		if stamp > iso(day)+" "+until+":00" {
 			return nil
 		}
+		if !closedSlot(stamp, int(number(freq))) {
+			return nil
+		}
+		if seen[k] {
+			return fmt.Errorf("当日重复分钟 %s", k)
+		}
+		seen[k] = true
 		last = max(k, last)
 		bar := []any{code, stamp, r[3], r[5], r[6], r[4], r[7], r[8]}
 
@@ -57,8 +82,8 @@ func currentBars(api, code, day, until, freq string) (table, error) {
 			return table{}, e
 		}
 	}
-	if last < until {
-		if tail, e := ts(api, p, fields, 20*time.Second); e == nil && len(tail.Items) == 1 {
+	if last < until && tail != nil && day == today() && until == cutoff(day, now()) {
+		if tail, e := tail(); e == nil && len(tail.Items) == 1 && len(tail.Items[0]) == 9 {
 			if stamp := str(tail.Items[0][2]); len(stamp) == 19 && stamp[11:16] > last {
 				_ = appendBar(tail.Items[0])
 			}
@@ -71,13 +96,14 @@ func currentBars(api, code, day, until, freq string) (table, error) {
 }
 
 func minuteIndex(code, day, until string, live bool) (map[string]obj, error) {
+	directDay := live || daySequence(day, until)
 	age := 10 * time.Minute
-	if live {
+	if directDay {
 		age = 30 * time.Second
 	}
-	return memo(fmt.Sprint("idxmin", code, day, until, live), age, func() (map[string]obj, error) {
-		if live {
-			if t, e := realtimeMinutes("rt_idx_min", code, day, until); e == nil {
+	return memo(fmt.Sprint("idxmin", code, day, until, directDay, live), age, func() (map[string]obj, error) {
+		if directDay {
+			if t, e := realtimeMinutes("rt_idx_min", code, day, until, live); e == nil {
 				return indexPoints(t, code, day)
 			}
 		}
@@ -173,7 +199,7 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 	current := live && day == today()
 	code := indices[idx][0]
 	out := obj{"date": day, "previous": prev, "cutoff": through, "phase": v["phase"], "stage": v["stage"], "index": code, "live": live, "step": observationStep, "amountSource": "Tushare idx_mins · 沪指 + 深综指累计（不含北交所）"}
-	if current {
+	if current || daySequence(day, through) {
 		out["amountSource"] = "Tushare rt_idx_min_daily 或 idx_mins · 沪指 + 深综指累计"
 	}
 	var sh0, sz0, sh1, sz1, selected map[string]obj
@@ -190,15 +216,11 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 			}
 		},
 		func() {
-			if quick || len(slots) == 0 {
+			if quick || current || len(slots) == 0 {
 				return
 			}
 			end := slots[len(slots)-1]
-			if current {
-				a, err = rebuild(day, prev, end, observationStep, true)
-			} else {
-				a, err = rebuild(day, prev, end, observationStep, false)
-			}
+			a, err = rebuild(day, prev, end, observationStep, false)
 		})
 	if idx == 0 {
 		selected = sh0
@@ -211,24 +233,19 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 	for _, x := range a.Rows {
 		by[str(x["time"])] = x
 	}
-	if current && !quick {
-		points, health := readClosed(day, through)
-		out["closed"] = health
-		for k, v := range points {
-			if by[k] == nil {
-				by[k] = v
-			}
-		}
-	}
 	out["source"] = "stk_mins × stk_limit · 含 ST"
 	if current {
-		out["source"] = "stk_mins 优先，rt_min 仅补闭合末价；两者含 ST，未补累计触板"
+		out["observed"] = v["observed"]
+		out["source"] = "rt_k 截面观察 · 每分钟保留最新截面，非分钟末价 · 触板按日内最高价推算"
+		delete(out, "step")
 	}
-	out["requestedCodes"], out["returnedCodes"] = a.Requested, a.Returned
+	if !current {
+		out["requestedCodes"], out["returnedCodes"] = a.Requested, a.Returned
+	}
 	rows := []obj{}
 	for _, key := range sessionKeys(1, through) {
 		x := obj{"time": key}
-		if slices.Contains(slots, key) {
+		if !current && slices.Contains(slots, key) {
 			x["sampleSlot"] = true
 		}
 		maps.Copy(x, by[key])

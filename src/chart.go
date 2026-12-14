@@ -360,7 +360,8 @@ func (c chartWindow) minutes() (chartSeries, error) {
 	}
 	out := chartSeries{source: "Tushare " + feed, adjust: "none"}
 	end, limit := c.day, c.until
-	if c.live {
+	directDay := c.live || (c.anchor != c.day && daySequence(c.day, c.until))
+	if directDay {
 		end = c.anchor
 		limit = "15:00"
 	}
@@ -371,12 +372,12 @@ func (c chartWindow) minutes() (chartSeries, error) {
 	}
 	raw, out.rawTimes = regularMinutes(feed, c.code, c.period, raw)
 	rows := slices.Clone(raw.Items)
-	if c.live {
+	if directDay {
 		api := "rt_min"
 		if c.index {
 			api = "rt_idx_min"
 		}
-		t, err := currentBars(api, c.code, c.day, c.until, c.period)
+		t, err := currentBars(api, c.code, c.day, c.until, c.period, c.live)
 		if err != nil {
 			p["start_date"] = iso(c.day) + " 09:30:00"
 			p["end_date"] = iso(c.day) + " " + minuteEnd(feed, c.code, c.period, c.until) + ":00"
