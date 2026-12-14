@@ -63,7 +63,7 @@ func runChartChrome(t *testing.T, mode string) {
 	// Alter provider inputs in an isolated memory cache, never files on disk.
 	switch mode {
 	case "gap":
-		rows, err := singleMinutes("stk_mins", code, day, "11:00")
+		rows, _, err := readMinuteDay(code, day, "11:00", false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,10 +74,19 @@ func runChartChrome(t *testing.T, mode string) {
 				rows.Items[i][5] = nil
 			}
 		}
-		p := params{"ts_code": code, "freq": "1min", "start_date": iso(day) + " 09:00:00", "end_date": iso(day) + " 11:00:00"}
-		k := "chart-table:stk_mins" + string(toJSON(p)) + chartMinuteFields
-		delete(mem, k)
-		memo(k, time.Minute, func() (table, error) { return rows, nil })
+		k := minuteKey{code, day, "1", false}
+		slots, release := reserveMinutes([]minuteKey{k})
+		old := slots[0].asset
+		slots[0].asset = k.merge(&minuteDay{minuteFile: minuteFile{Bars: map[string]minuteRecord{}}}, rows.Items, true, "fixture")
+		slots[0].request = minuteRead{from: "09:00", through: "11:00"}
+		slots[0].retry = now().Add(time.Hour)
+		release()
+		t.Cleanup(func() {
+			slots, release := reserveMinutes([]minuteKey{k})
+			slots[0].asset = old
+			slots[0].retry = time.Time{}
+			release()
+		})
 		if chartMissingValue(t, code, "20261202", histClose) {
 			break
 		}

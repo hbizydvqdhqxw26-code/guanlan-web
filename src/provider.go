@@ -18,6 +18,8 @@ import (
 type params map[string]string
 type obj map[string]any
 type table struct {
+	totals   map[string]minutePoint
+	rawTimes map[string]string
 	Fields   []string
 	Items    [][]any
 	Has_more bool

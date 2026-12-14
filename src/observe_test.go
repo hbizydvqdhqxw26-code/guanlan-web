@@ -56,7 +56,7 @@ func TestPulseBounds(t *testing.T) {
 		t.Error("错误的回放时点")
 	}
 	f := &frame{date: "20261211"}
-	series := table{Items: [][]any{{"000001.SH", "2026-12-11 09:30:00", 1., 200.}, {"000001.SH", "2026-12-11 09:32:00", 2., 100.}}}
+	series := table{Items: [][]any{{"000001.SH", "2026-12-11 09:30:00", nil, nil, nil, 1., nil, 200.}, {"000001.SH", "2026-12-11 09:32:00", nil, nil, nil, 2., nil, 100.}}}
 	r, e := indexPoints(series, "000001.SH", f.date)
 	if e != nil || r["09:30"]["amount"] != 200.0 || r["09:32"]["amount"] != nil || pairAmount(r["09:30"], nil) != nil {
 		t.Fatal(r, e)
@@ -136,7 +136,7 @@ func TestMorningRebuild(t *testing.T) {
 			count := netCalls.Load()
 			var res processResult
 			for n := 0; n < 3; n++ {
-				res, e = rebuild(d, previousDay(dates, d), end, 15, false)
+				res, e = rebuild(d, previousDay(dates, d), end, 15)
 				if e == nil {
 					break
 				}

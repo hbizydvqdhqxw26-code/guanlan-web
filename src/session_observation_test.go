@@ -259,9 +259,14 @@ func TestReplayIsAnUpperBound(t *testing.T) {
 	}}
 	for _, ix := range indices {
 		memo("idx"+ix[0]+"20261210", time.Minute, func() ([]obj, error) { return []obj{{"date": "20261210", "close": 100.}}, nil })
-		memo(fmt.Sprint("idxmin", ix[0], day, "10:07", false, false), time.Minute, func() (map[string]obj, error) {
-			return map[string]obj{"10:06": {"close": 101.}, "10:08": {"close": 110.}}, nil
-		})
+		ixBars := tables["idx_mins"]
+		for _, v := range []struct {
+			clock string
+			price float64
+		}{{"10:06", 101}, {"10:08", 110}} {
+			ixBars.Items = append(ixBars.Items, []any{ix[0], iso(day) + " " + v.clock + ":00", nil, nil, nil, v.price, nil, nil})
+		}
+		tables["idx_mins"] = ixBars
 	}
 	dates := []string{day, "20261210"}
 	v, e := observe(dates, day, url.Values{"until": {"10:07"}})

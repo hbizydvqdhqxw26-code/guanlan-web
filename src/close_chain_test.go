@@ -21,7 +21,7 @@ import (
 const handoffDay = "20261214"
 const handoffPrev = "20261211"
 
-var closeTimes = []string{"14:59", "15:00", "15:02", "15:10", "15:15", "15:20", "15:30", "15:40", "16:00", "16:10"}
+var closeTimes = []string{"14:59", "15:00", "15:02", "15:10", "15:15", "15:20", "15:30", "15:40", "16:00", "16:10", "16:15"}
 
 // Only the upstream transport and Shanghai clock are controlled.
 type closingSource struct {
@@ -92,15 +92,15 @@ func (s *closingSource) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		if k >= 8 {
 			px := 205.
-			if k == 9 {
+			if k >= 9 {
 				px = 208.
 				rows = nil
 			}
 			rows = append(rows, []any{stockB, day, 201., 210., 200., px, 200., 0., 123., 125.})
 		}
 	case "idx_mins":
-		if code == "000001.SH" && k >= 3 && call.Fields == indexMinuteFields && strings.HasPrefix(call.Params["end_date"], iso(day)) {
-			rows = [][]any{{code, iso(day) + " 14:58:00", 3998., nil}}
+		if code == "000001.SH" && k >= 3 && call.Fields == chartMinuteFields && strings.HasPrefix(call.Params["end_date"], iso(day)) {
+			rows = [][]any{{code, iso(day) + " 14:58:00", nil, nil, nil, 3998., nil, nil}}
 		}
 	case "index_daily":
 		if call.Params["end_date"] == day && k >= index && call.Fields == indexCloseFields {
@@ -126,15 +126,21 @@ func (s *closingSource) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	case "rt_min_daily":
 		if code == stockB && k == 0 {
-			rows = [][]any{{code, "1MIN", iso(day) + " 14:59:00", 202., 202., 202., 202., 100., 20200.}}
+			for _, clock := range sessionKeys(1, "14:58") {
+				rows = append(rows, []any{code, "1MIN", iso(day) + " " + clock + ":00", 202., 202., 202., 202., 0., 0.})
+			}
+			rows = append(rows, []any{code, "1MIN", iso(day) + " 14:59:00", 202., 202., 202., 202., 100., 20200.})
 		}
 	case "stk_mins":
 		if k >= minute && code == stockB && call.Params["freq"] == "1min" && call.Params["end_date"] == iso(day)+" 15:00:00" {
 			px := 205.
-			if k == 9 {
+			if k >= 10 {
 				px = 208.
 			}
-			rows = [][]any{{code, iso(day) + " 14:59:00", 202., 202., 202., 202., 100., 20200.}, {code, iso(day) + " 15:00:00", px, px, px, px, 100., px * 100}}
+			for _, clock := range sessionKeys(1, "14:58") {
+				rows = append(rows, []any{code, iso(day) + " " + clock + ":00", 202., 202., 202., 202., 0., 0.})
+			}
+			rows = append(rows, []any{code, iso(day) + " 14:59:00", 202., 202., 202., 202., 100., 20200.}, []any{code, iso(day) + " 15:00:00", px, px, px, px, 100., px * 100})
 		}
 	default:
 		return s.identityTables.RoundTrip(req)
@@ -162,6 +168,10 @@ func TestCloseChain(t *testing.T) {
 				stream.version = 0
 				stream.delay = 0
 				stream.revision = 0
+				stream.minuteRevision = 0
+				minuteCache.Lock()
+				minuteCache.slots = nil
+				minuteCache.Unlock()
 				stream.lastSync = time.Time{}
 				settlement = closeBook{}
 			}
@@ -222,8 +232,8 @@ func TestCloseChain(t *testing.T) {
 					advance(k)
 				}
 				if k == 1 {
-					if m, e := minuteObservation(handoffDay, stockB, "15:00", false, true); e == nil && m["minuteClose"] != nil {
-						t.Fatal("retained quote leaked into replay")
+					if m, e := minuteObservation(handoffDay, stockB, "15:00", false, true); e != nil || m["minuteClose"] != 202. || m["minuteTime"] != iso(handoffDay)+" 14:59:00" || m["officialClose"] != nil {
+						t.Fatal("replay must reuse actual minutes only")
 					}
 				}
 				snap := get("observe")
@@ -256,7 +266,7 @@ func TestCloseChain(t *testing.T) {
 				if k >= 8 {
 					wantB = 205
 				}
-				if k == 9 {
+				if k >= 9 {
 					wantB = 208
 				}
 				if formalA {
@@ -268,7 +278,7 @@ func TestCloseChain(t *testing.T) {
 				if history {
 					wantMinute = 205
 				}
-				if k == 9 {
+				if k >= 10 {
 					wantMinute = 208
 				}
 				if stocks[stockA]["final"] != formalA || stocks[stockB]["final"] != (k >= 8) || ix["final"] != finalIndex {
@@ -306,11 +316,11 @@ func TestCloseChain(t *testing.T) {
 				if history {
 					chart := get("chart?code=" + stockB + "&period=1&studies=%7B%22ma%22:%7B%22p1%22:2%7D%7D")
 					ma := chart["series"].(map[string]any)["ma"].(map[string]any)["s1"].([]any)
-					if len(ma) != 2 || ma[1] != (202+wantMinute)/2 {
+					if len(ma) != 241 || ma[len(ma)-1] != (202+wantMinute)/2 {
 						t.Fatal("chart MA2", tm, ma)
 					}
 				}
-				if k == 9 && (sent["premium"] != 7. || m["rows"].([]any)[1].(map[string]any)["avg"] != 205.) {
+				if k >= 9 && (sent["premium"] != 7. || m["rows"].([]any)[240].(map[string]any)["avg"] != (202+wantMinute)/2) {
 					t.Fatal("revision", sent, m)
 				}
 				if k >= 4 && get("flow")["rows"].([]any)[0].(map[string]any)["net"] != 43210000. {

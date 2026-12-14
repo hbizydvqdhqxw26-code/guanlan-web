@@ -3,10 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -107,6 +105,7 @@ func aShare(code string) bool {
 }
 
 type minutePoint struct {
+	average                                                            float64 // derived once on the immutable minute prefix
 	Code                                                               string
 	Close, High, Amount                                                float64
 	Open, Low, Shares                                                  float64
@@ -124,9 +123,16 @@ type processResult struct {
 
 func sessionKeys(step int, through string) []string {
 	var keys []string
-	for m := 570; m <= 900; m += step {
-		if tradingMinute(m) && m != 780 && minuteLabel(m) <= through {
-			keys = append(keys, minuteLabel(m))
+	if step <= 0 {
+		return nil
+	}
+	for _, bounds := range [][2]int{{570, 690}, {780 + step, 900}} {
+		for m := bounds[0]; m <= bounds[1]; m += step {
+			clock := minuteLabel(m)
+			if clock > through {
+				return keys
+			}
+			keys = append(keys, clock)
 		}
 	}
 	return keys
@@ -159,70 +165,38 @@ func replayCeiling(day string) string {
 }
 func batchSize(slots int) int { return min(1000, 7900/slots) }
 
-// Reuse the last complete set of historical intervals. Starting with an empty
-// prefix always works, and historical replays never consume a later prefix.
-var prefix struct {
-	sync.Mutex
-	last processResult
-}
-
 func processKey(day, through string, step int) string {
 	// v14 carries separate evidence of a high and its interval coverage.
 	return fmt.Sprintf("intraday-v14-%s-%d-%s", day, step, through)
 }
 
-func rebuild(day, prev, through string, step int, live bool) (processResult, error) {
+func rebuild(day, prev, through string, step int) (processResult, error) {
 	keys := sessionKeys(step, through)
 	if len(keys) == 0 {
 		return processResult{}, errNoReplay
 	}
 	through = keys[len(keys)-1]
-	period := time.Duration(0)
-	if day == today() {
-		period = 5 * time.Minute
-	}
-	id := processKey(day, through, step)
-	return memo(id, postTTL(day, 10*time.Minute), func() (processResult, error) {
-		// An incomplete reconstruction is usable now, but must not become
-		// a permanent day file or a prefix for the next observation.
-		partial := errors.New("分钟局部覆盖")
-		data, err := cached(id, period, func() (processResult, error) {
-			bounds, _ := priceBands(day)
-			cohort, priorErr := limitList(prev)
-			var base processResult
-			if live {
-				prefix.Lock()
-				if a := prefix.last; a.Date == day && a.Step == step && a.Through < through {
-					base = a
-				}
-				prefix.Unlock()
+	return memo(processKey(day, through, step), 30*time.Second, func() (processResult, error) {
+		bounds, _ := priceBands(day)
+		cohort, priorErr := limitList(prev)
+		r, err := marketProcess(day, through, step, bounds, cohort["zt"])
+		if err == nil && priorErr != nil && cohort != nil {
+			for _, row := range r.Rows {
+				row["priorError"] = priorErr.Error()
 			}
-			r, err := marketProcess(day, through, step, bounds, cohort["zt"], live, base)
-			if err == nil && priorErr != nil && cohort != nil {
-				for _, row := range r.Rows[len(base.Rows):] {
-					row["priorError"] = priorErr.Error()
-				}
-				r.Partial = true
-			}
-			if r.Partial && err == nil {
-				return r, partial
-			}
-			if live && err == nil {
-				prefix.Lock()
-				if prefix.last.Date != day || prefix.last.Through < through {
-					prefix.last = r
-				}
-				prefix.Unlock()
-			}
-			return r, err
-		})
-		if err == partial {
-			return data, nil
+			r.Partial = true
 		}
-		return data, err
+		return r, err
 	})
 }
-func marketProcess(day, through string, step int, bands table, prior []poolRow, live bool, base processResult) (processResult, error) {
+func stockMinutes(codes []string, day string, step int) []minuteKey {
+	keys := make([]minuteKey, len(codes))
+	for i, code := range codes {
+		keys[i] = minuteKey{code, day, fmt.Sprint(step), false}
+	}
+	return keys
+}
+func marketProcess(day, through string, step int, bands table, prior []poolRow) (processResult, error) {
 	slots := sessionKeys(step, through)
 	u, err := identities(day)
 	if err != nil {
@@ -252,33 +226,16 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 		}
 	}
 	// Both 1000 instruments and 8000 records are hard server-side cutoffs.
-	start := "09:00"
-	if len(base.Last) > 0 {
-		for _, pt := range base.Last {
-			q := state[pt.Code]
-			if q == nil {
-				continue
-			}
-			q.resume(pt)
-		}
-		slots = slots[slices.Index(slots, base.Through)+1:]
-		start = slots[0]
-	}
 	size := batchSize(len(slots))
 	batches := slices.Collect(slices.Chunk(codes, size))
-	result := processResult{Rows: slices.Clone(base.Rows), BarCount: base.BarCount, Date: day, Through: through, Step: step, Requested: len(codes), Batches: len(batches)}
+	result := processResult{Date: day, Through: through, Step: step, Requested: len(codes), Batches: len(batches)}
 	result.Partial = u.directoryIncomplete || u.suspensionUnknown
-	tables := make([]table, len(batches))
+	data := make([][]*minuteDay, len(batches))
+	incomplete := make([]bool, len(batches))
 	errs := make([]error, len(batches))
 	load := func(i int) {
-		p := params{"ts_code": strings.Join(batches[i], ","), "freq": fmt.Sprint(step) + "min", "start_date": iso(day) + " " + start + ":00", "end_date": iso(day) + " " + through + ":00"}
-		for attempt := 0; attempt < 2; attempt++ {
-			tables[i], errs[i] = ts("stk_mins", p, chartMinuteFields, ttl(day))
-			var network *url.Error
-			if !errors.As(errs[i], &network) {
-				break
-			}
-		}
+		keys := stockMinutes(batches[i], day, step)
+		data[i], incomplete[i], errs[i] = readMinuteAssets(keys, minuteRead{from: "09:00", through: through, batch: true})
 	}
 	for i := 0; i < len(batches); i += 4 {
 		var jobs []func()
@@ -287,51 +244,30 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 		}
 		parallel(jobs...)
 		for j := i; j < min(i+4, len(batches)); j++ {
-			if errs[j] != nil {
-				tables[j] = table{}
+			if errs[j] != nil || incomplete[j] {
 				result.Partial = true
 			}
 		}
 	}
-	duplicates := map[string]bool{}
+	// The asset already resolved identity, ordering, duplicate bars and
+	// cumulative coverage. Replay only selects the requested market cut.
 	grid := map[string]map[string]minutePoint{}
-	for _, k := range slots {
-		grid[k] = map[string]minutePoint{}
+	for _, clock := range slots {
+		grid[clock] = map[string]minutePoint{}
 	}
-	for i, t := range tables {
-		for _, bar := range t.Items {
-			if len(bar) != 8 {
-				result.Partial = true
-				continue
+	for i, batch := range batches {
+		for j, k := range stockMinutes(batch, day, step) {
+			t, _ := k.view(data[i][j], through)
+			for _, bar := range t.Items {
+				clock := str(bar[1])[11:16]
+				if u.suspended[k.code] && !readMinutePoint(bar).zero() {
+					result.Partial = true
+					continue
+				}
+				grid[clock][k.code] = t.totals[clock]
+				result.BarCount++
 			}
-			c, stamp := str(bar[0]), str(bar[1])
-			_, inBatch := slices.BinarySearch(batches[i], c)
-			if !inBatch || len(stamp) != 19 || stamp[:10] != iso(day) || stamp[16:] != ":00" {
-				result.Partial = true
-				continue
-			}
-			g := grid[stamp[11:16]]
-			id := c + stamp
-			if g == nil || duplicates[id] {
-				result.Partial = true
-				continue
-			}
-			if _, exists := g[c]; exists {
-				duplicates[id] = true
-				delete(g, c)
-				result.BarCount--
-				result.Partial = true
-				continue
-			}
-			pt := readMinutePoint(bar)
-			if !pt.zero() && (u.suspended[c] || pt.Close <= 0) {
-				result.Partial = true
-				continue
-			}
-			g[c] = pt
-			result.BarCount++
 		}
-		tables[i] = table{}
 	}
 	if step == observationStep && through == "15:00" {
 		result.mergeBJClose(codes, grid[through], u.suspended)
@@ -339,11 +275,6 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	// Only actual intervals produce observations. A missing bar makes
 	// cumulative fields unknown, but does not erase a preceding price.
 	lastSeen := map[string]string{}
-	for _, x := range base.Last {
-		lastSeen[x.Code] = base.Through
-	}
-	result.Last = base.Last
-	result.Previous = base.Previous
 	for _, timeKey := range slots {
 		g := grid[timeKey]
 		received := len(g)
@@ -432,26 +363,19 @@ func (r *processResult) mergeBJClose(codes []string, last map[string]minutePoint
 	start := iso(r.Date) + " " + r.Through + ":00"
 	for batch := range slices.Chunk(eligible, batchSize(2)) {
 		end := iso(r.Date) + " " + minuteEnd("stk_mins", batch[0], "1", r.Through) + ":00"
-		p := params{"ts_code": strings.Join(batch, ","), "freq": "1min", "start_date": start, "end_date": end}
 		r.Batches++
-		// A partial endpoint response must be retriable even for historical days.
-		raw, err := ts("stk_mins", p, chartMinuteFields, postTTL(r.Date, 10*time.Minute))
-		if err != nil {
+		keys := stockMinutes(batch, r.Date, 1)
+		assets, partial, err := readMinuteAssets(keys, minuteRead{from: r.Through, through: r.Through, batch: true})
+		if err != nil || partial {
 			r.Partial = true
-			continue
 		}
-		byCode := make(map[string][][]any, len(batch))
-		for _, row := range raw.Items {
-			if len(row) != 8 {
-				r.Partial = true
-				continue
+		byCode := map[string][][]any{}
+		for i, asset := range assets {
+			for _, clock := range []string{r.Through, "15:01"} {
+				if v, ok := asset.Bars[clock]; ok {
+					byCode[batch[i]] = append(byCode[batch[i]], v.Row)
+				}
 			}
-			code := str(row[0])
-			if _, ok := slices.BinarySearch(batch, code); !ok {
-				r.Partial = true
-				continue
-			}
-			byCode[code] = append(byCode[code], row)
 		}
 		for _, code := range batch {
 			tail, ok := bjClosingTrade(code, start, end, byCode[code])
@@ -463,7 +387,7 @@ func (r *processResult) mergeBJClose(codes []string, last map[string]minutePoint
 				continue
 			}
 			var merged minuteState
-			merged.accumulate(last[code])
+			merged.resume(last[code])
 			merged.accumulate(readMinutePoint(tail))
 			last[code] = merged.point(code)
 			if r.RawTimes == nil {
@@ -502,7 +426,7 @@ func bjClosingTrade(code, start, end string, rows [][]any) ([]any, bool) {
 
 func (b minutePoint) zero() bool {
 	// A carried price on an explicitly empty interval is not a new trade.
-	return b.Amount <= 0 && b.Shares <= 0 && !b.MissingAmount
+	return b.Amount <= 0 && b.Shares <= 0 && !b.MissingAmount && !b.MissingVolume
 }
 
 func (q *minuteState) resume(pt minutePoint) {
@@ -529,6 +453,11 @@ func (q *minuteState) accumulate(b minutePoint) {
 	if b.zero() {
 		return
 	}
+	if !b.MissingVolume && b.Shares == 0 && b.MissingAmount {
+		q.missingAmount = true
+		q.amount = 0
+		return
+	}
 	if q.open == 0 && !q.missingOpen {
 		if b.Open > 0 {
 			q.open = b.Open
@@ -550,13 +479,13 @@ func (q *minuteState) accumulate(b minutePoint) {
 		q.missingHigh = true
 	}
 	q.high = max(q.high, b.High, b.Close, b.Open)
-	q.missingAmount = q.missingAmount || b.MissingAmount || b.Amount <= 0
+	q.missingAmount = q.missingAmount || b.MissingAmount || b.Amount == 0 && b.Shares > 0
 	if q.missingAmount {
 		q.amount = 0
 	} else {
 		q.amount += b.Amount
 	}
-	q.missingVolume = q.missingVolume || b.MissingVolume || b.Shares <= 0
+	q.missingVolume = q.missingVolume || b.MissingVolume || b.Shares == 0 && b.Amount > 0
 	if q.missingVolume {
 		q.shares = 0
 	} else {
@@ -580,7 +509,7 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 	for c, q := range state {
 		b, ok := g[c]
 		if ok {
-			q.accumulate(b)
+			q.resume(b)
 		}
 		b.Close = q.last
 		if q.amount <= 0 && !q.missingAmount || b.Close <= 0 {

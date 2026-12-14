@@ -18,15 +18,6 @@ func daySequence(day, until string) bool {
 
 // The day feed only accepts one instrument. Use it for selected indices
 // and individual stocks. Never issue one request per listed stock.
-func realtimeMinutes(api, code, day, until string, live bool) (table, error) {
-	t, e := currentBars(api, code, day, until, "1", live)
-	if e == nil && api == "rt_idx_min" {
-		for i, r := range t.Items {
-			t.Items[i] = []any{code, r[1], r[5], r[7]}
-		}
-	}
-	return t, e
-}
 func currentBars(api, code, day, until, freq string, live bool) (table, error) {
 	p := params{"ts_code": code, "freq": freq + "MIN"}
 	fields := "ts_code,freq,time,open,close,high,low,vol,amount"
@@ -42,8 +33,8 @@ func currentBars(api, code, day, until, freq string, live bool) (table, error) {
 }
 
 func clipDayBars(t table, code, day, until, freq string, tail func() (table, error)) (table, error) {
-	result := table{}
-	seen := map[string]bool{}
+	result := table{Has_more: t.Has_more}
+	seen := map[string]int{}
 	last := ""
 	appendBar := func(r []any) error {
 		if len(r) != 9 {
@@ -60,10 +51,11 @@ func clipDayBars(t table, code, day, until, freq string, tail func() (table, err
 		if !closedSlot(stamp, int(number(freq))) {
 			return nil
 		}
-		if seen[k] {
+		if i, ok := seen[k]; ok {
+			result.Items[i] = nil
 			return fmt.Errorf("当日重复分钟 %s", k)
 		}
-		seen[k] = true
+		seen[k] = len(result.Items)
 		last = max(k, last)
 		bar := []any{code, stamp, r[3], r[5], r[6], r[4], r[7], r[8]}
 
@@ -72,7 +64,7 @@ func clipDayBars(t table, code, day, until, freq string, tail func() (table, err
 	}
 	for _, r := range t.Items {
 		if e := appendBar(r); e != nil {
-			return table{}, e
+			result.Has_more = true
 		}
 	}
 	if last < until && tail != nil {
@@ -82,76 +74,30 @@ func clipDayBars(t table, code, day, until, freq string, tail func() (table, err
 			}
 		}
 	}
+	result.Items = slices.DeleteFunc(result.Items, func(r []any) bool { return r == nil })
 	if len(result.Items) == 0 {
 		return table{}, fmt.Errorf("暂无当日分钟")
 	}
 	return result, nil
 }
 
-// An unpinned closing query tries the published minutes first, then
-// retains the last curve from the same session. A replay never reads it.
-func readMinuteDay(code, day, until string, current, index bool) (table, string, error) {
-	api, feed := "rt_min", "stk_mins"
-	if index {
-		api, feed = "rt_idx_min", "idx_mins"
-	}
-	closing := current && until == "15:00"
-	var retained table
-	if current {
-		retained = observedMinutes(day, code, index, table{})
-	}
-	if !closing && (current || daySequence(day, until)) {
-		if t, e := realtimeMinutes(api, code, day, until, current); e == nil {
-			return t, api + "_daily", nil
-		}
-	}
-	var t table
-	var e error
-	if index {
-		t, e = ts(feed, params{"ts_code": code, "freq": "1min", "start_date": iso(day) + " 09:00:00", "end_date": iso(day) + " " + until + ":00"}, indexMinuteFields, ttl(day))
-	} else {
-		t, e = singleMinutes(feed, code, day, until)
-	}
-	if e != nil && closing && len(retained.Items) > 0 {
-		return retained, api + "_daily · 最后观察", nil
-	}
-	if e != nil && closing && now().Format("15:04") < "15:30" {
-		if rt, err := realtimeMinutes(api, code, day, until, true); err == nil {
-			return rt, api + "_daily", nil
-		}
-	}
-	return t, feed, e
-}
-
 func minuteIndex(code, day, until string, live bool) (map[string]obj, error) {
-	directDay := live || daySequence(day, until)
-	age := 10 * time.Minute
-	if directDay {
-		age = 30 * time.Second
+	t, _, e := readMinuteDay(code, day, until, live, true)
+	if e != nil {
+		return nil, e
 	}
-	return memo(fmt.Sprint("idxmin", code, day, until, directDay, live), age, func() (map[string]obj, error) {
-		t, source, e := readMinuteDay(code, day, until, live, true)
-		if e != nil {
-			return nil, e
-		}
-		for _, r := range t.Items {
-			if str(r[1]) > iso(day)+" "+until+":00" {
-				return nil, fmt.Errorf("指数超出观察时点")
-			}
-		}
-		points, err := indexPoints(t, code, day)
-		if live && err == nil && source == "rt_idx_min_daily" {
-			observedMinutes(day, code, true, t)
-		}
-		return points, err
-	})
+	return indexPoints(t, code, day)
 }
 
 // A missing minute makes the cumulative turnover unknown from there onward.
 // 09:30 auction is included, 13:00 is not an idx_mins bar.
 func indexPoints(t table, code, day string) (map[string]obj, error) {
 	rows := map[string]obj{}
+	var canonical [][]any
 	for _, x := range t.Items {
+		if len(x) != 8 {
+			return nil, fmt.Errorf("指数分时字段异常")
+		}
 		stamp, e := time.Parse(time.DateTime, str(x[1]))
 		if e != nil || stamp.Format("20060102") != day || x[0] != code {
 			return nil, fmt.Errorf("指数分时身份不符")
@@ -164,22 +110,17 @@ func indexPoints(t table, code, day string) (map[string]obj, error) {
 		if rows[key] != nil {
 			return nil, fmt.Errorf("重复分时 %s", key)
 		}
-		rows[key] = obj{"close": x[2], "value": x[3]}
+		rows[key] = obj{"close": x[5], "value": x[7]}
+		if t.totals == nil {
+			canonical = append(canonical, x)
+		}
 	}
-	valid := true
-	var total float64
-	for m := 570; m <= 900; m++ {
-		if !tradingMinute(m) || m == 780 {
-			continue
-		}
-		x := rows[minuteLabel(m)]
-		n, ok := x["value"].(float64)
-		if !ok || n < 0 {
-			valid = false
-		}
-		if valid {
-			total += n
-			x["amount"] = total
+	if t.totals == nil {
+		t.totals = minuteTotals(day, canonical, nil, 1)
+	}
+	for key, x := range rows {
+		if pt, ok := t.totals[key]; ok && !pt.MissingAmount {
+			x["amount"] = pt.Amount
 		}
 	}
 	return rows, nil
@@ -247,7 +188,7 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 				return
 			}
 			end := slots[len(slots)-1]
-			a, err = rebuild(day, prev, end, observationStep, false)
+			a, err = rebuild(day, prev, end, observationStep)
 		})
 	if idx == 0 {
 		selected = sh0

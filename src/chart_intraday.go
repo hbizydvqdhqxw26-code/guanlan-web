@@ -68,29 +68,10 @@ func (c chartWindow) developingBar() (studies.BarInput, string, error) {
 		}
 		return b, "rt_k " + q.stamp, nil
 	}
-	feed := "stk_mins"
-	if c.index {
-		feed = "idx_mins"
-	}
-	var t table
-	var err error
-	if c.live || daySequence(c.day, c.until) {
-		api := "rt_min"
-		if c.index {
-			api = "rt_idx_min"
-		}
-		t, err = currentBars(api, c.code, c.day, c.until, "1", c.live)
-		if err == nil {
-			feed = api + "_daily"
-		}
-	}
-	if len(t.Items) == 0 {
-		t, err = singleMinutes(feed, c.code, c.day, c.until)
-	}
+	t, feed, err := readMinuteDay(c.code, c.day, c.until, c.live, c.index)
 	if err != nil {
 		return studies.BarInput{}, "", err
 	}
-	t, _ = regularMinutes(feed, c.code, "1", t)
 	b, err := c.aggregateMinutes(t)
 	if err != nil {
 		return b, "", err
@@ -132,12 +113,18 @@ func regularMinutes(feed, code, period string, raw table) (table, map[string]str
 		return raw, nil
 	}
 	times := map[string]string{}
+	empty := map[string]bool{}
+	for _, row := range raw.Items {
+		if len(row) == 8 && row[0] == code && strings.HasSuffix(str(row[1]), " 15:00:00") && row[6] == 0. && row[7] == 0. {
+			empty[str(row[1])] = true
+		}
+	}
 	for _, row := range raw.Items {
 		if len(row) != 8 || row[0] != code {
 			continue
 		}
 		stamp := str(row[1])
-		if len(stamp) == 19 && stamp[11:] == "15:01:00" && num(row[6]) > 0 {
+		if len(stamp) == 19 && stamp[11:] == "15:01:00" && num(row[6]) > 0 && empty[stamp[:11]+"15:00:00"] {
 			times[stamp[:11]+"15:00:00"] = stamp
 		}
 	}
@@ -153,7 +140,7 @@ func regularMinutes(feed, code, period string, raw table) (table, map[string]str
 					continue
 				}
 				if stamp[11:] == "15:01:00" {
-					if num(row[6]) <= 0 {
+					if times[stamp[:11]+"15:00:00"] == "" {
 						continue
 					}
 					row = slices.Clone(row)
@@ -164,12 +151,6 @@ func regularMinutes(feed, code, period string, raw table) (table, map[string]str
 		out.Items = append(out.Items, row)
 	}
 	return out, times
-}
-
-func singleMinutes(feed, code, day, until string) (table, error) {
-	until = minuteEnd(feed, code, "1", until)
-	p := params{"ts_code": code, "freq": "1min", "start_date": iso(day) + " 09:00:00", "end_date": iso(day) + " " + until + ":00"}
-	return chartTable(feed, p, chartMinuteFields, day)
 }
 
 func (c chartWindow) aggregateMinutes(t table) (studies.BarInput, error) {
@@ -186,40 +167,36 @@ func (c chartWindow) aggregateMinutes(t table) (studies.BarInput, error) {
 		}
 		rows[stamp[11:16]] = r
 	}
-	started := false
-	for _, clock := range grid {
-		r := rows[clock]
-		if r == nil {
-			continue
-		}
-		vol, amount := missingNumber(r[6]), missingNumber(r[7])
-		if vol == 0 {
-			continue
-		}
-		m := studies.BarInput{RawOpen: num(r[2]), RawHigh: num(r[3]), RawLow: num(r[4]), RawClose: num(r[5])}
-		checkPrices(&m)
-		if vol <= 0 {
-			vol = math.NaN()
-		}
-		if amount <= 0 {
-			amount = math.NaN()
-		}
-		if !started {
-			started = true
-			b.RawOpen = m.RawOpen
-			b.RawLow = m.RawLow
-		}
-		b.RawHigh = max(b.RawHigh, m.RawHigh)
-		b.RawLow = min(b.RawLow, m.RawLow)
-		b.RawClose = m.RawClose
-		b.Volume += vol
-		b.Amount += amount
+	totals := t.totals
+	if totals == nil {
+		totals = minuteTotals(c.day, t.Items, nil, 1)
 	}
-	b.Volume = studies.Hands(b.Volume)
-	if !started {
+	var pt minutePoint
+	for _, clock := range grid {
+		if rows[clock] != nil {
+			pt = totals[clock]
+		}
+	}
+	if pt.Close <= 0 {
 		return b, fmt.Errorf("截止前无成交")
 	}
-
+	b.RawOpen, b.RawHigh, b.RawLow, b.RawClose = pt.Open, pt.High, pt.Low, pt.Close
+	if pt.MissingHigh {
+		b.RawHigh = math.NaN()
+	}
+	if pt.MissingOpen {
+		b.RawOpen = math.NaN()
+	}
+	if pt.MissingLow {
+		b.RawLow = math.NaN()
+	}
+	b.Volume, b.Amount = studies.Hands(pt.Shares), pt.Amount
+	if pt.MissingVolume {
+		b.Volume = math.NaN()
+	}
+	if pt.MissingAmount {
+		b.Amount = math.NaN()
+	}
 	return b, nil
 }
 

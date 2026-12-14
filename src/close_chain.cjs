@@ -22,7 +22,7 @@ const shuffled=order==='true'
   assert.deepEqual(cli,web,route+' CLI differs from HTTP')
   return web
  }
- const times=['14:59','15:00','15:02','15:10','15:15','15:20','15:30','15:40','16:00','16:10']
+ const times=['14:59','15:00','15:02','15:10','15:15','15:20','15:30','15:40','16:00','16:10','16:15']
  const original=await page.evaluate(()=>performance.timeOrigin)
  for (let k=0;k<times.length;k++) {
   const time=times[k]
@@ -37,11 +37,11 @@ const shuffled=order==='true'
   const minute=await request('desk',{view:'minute',code:'300750.SZ'})
   const ix=obs.indices[0],sent=obs.emotion
   const price=c=>tab.rows.find(r=>r.code===c).close
-  const a=k>=(shuffled?7:3)?11:10.7,b=k===9?208:k>=8?205:k>=4?204:k>=2?203:202
+  const a=k>=(shuffled?7:3)?11:10.7,b=k>=9?208:k>=8?205:k>=4?204:k>=2?203:202
   const pool=k>=(shuffled?5:4), history=k>=(shuffled?4:5)
-  const index=k>=(shuffled?3:7)?4002.50:k>=2?4001.23:4000, line=k===9?208:history?205:202
+  const index=k>=(shuffled?3:7)?4002.50:k>=2?4001.23:4000, line=k>=10?208:history?205:202
   const funds=k>=(shuffled?4:3)
-  const avg=k===9?205:history?203.5:202
+  const avg=k>=10?205:history?203.5:202
   assert.deepEqual([price('000001.SZ'),price('300750.SZ'),ix.close,minute.minuteClose,minute.rows.at(-1).avg,sent.ztCount,sent.yztCount],[a,b,index,line,avg,+pool,2],time)
   if(k)assert(obs.observed.length)
   if(pool){
@@ -63,12 +63,12 @@ const shuffled=order==='true'
    else assert.equal(trend.indices[0].points.length,0)
    assert.equal(trend.amount.last_time,undefined)
   }
-  if(k===9)assert.equal(sent.premium,7)
+  if(k>=9)assert.equal(sent.premium,7)
   const expected={
    '大盘温度':[index.toLocaleString('en-US',{minimumFractionDigits:2}),...(index===4001.23?['0.00%']:[])],
    '行情排行':[a.toFixed(2),b.toFixed(2),((b-200)/2).toFixed(2)+'%'],
    '分时':[line.toFixed(2),avg.toFixed(2),history?'15:00':'14:59'],
-   '短线情绪':['昨板 2 家','可比 '+sent.premiumBase+'/2',pool?'晋级 50.0%':'触板未封',...(k===9?['溢价 7.00%']:[])],
+   '短线情绪':['昨板 2 家','可比 '+sent.premiumBase+'/2',pool?'晋级 50.0%':'触板未封',...(k>=9?['溢价 7.00%']:[])],
    '涨跌分布':[obs.market.median.toFixed(2)+'%'],
    '资金流向':funds?['宁德时代','4321']:['宁德时代'],
    '板块成分股':['宁德时代'],

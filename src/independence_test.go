@@ -160,9 +160,9 @@ func TestBoardAmountRollback(t *testing.T) {
 func TestMissingHighDoesNotRevokeTouch(t *testing.T) {
 	state := map[string]*minuteState{"000001.SZ": {ref: 10, up: 11, down: 9}}
 	points := map[string]minutePoint{"000001.SZ": {Close: 11, Amount: 1100}}
-	first := processMinute("09:30", points, state, 0)
+	first := processTestInterval("09:30", points, state, 0)
 	points["000001.SZ"] = minutePoint{Close: 10.8, High: 10.9, Amount: 1080}
-	next := processMinute("09:45", points, state, 0)
+	next := processTestInterval("09:45", points, state, 0)
 	if first["atUp"] != 1 || next["touched"] != 1 || next["offHigh"] != 1 {
 		t.Fatal(first, next)
 	}
@@ -195,7 +195,7 @@ func TestProcessKeepsPricesAcrossGap(t *testing.T) {
 		{"000001.SZ", "2026-12-11 09:45:00", 10., 10., 10., 10., 100., 1000.},
 		{"000001.SZ", "2026-12-11 10:00:00", 11., 11., 11., 11., 100., 1100.},
 	}}
-	got, err := marketProcess(day, "10:00", 15, tables["stk_limit"], nil, false, processResult{})
+	got, err := marketProcess(day, "10:00", 15, tables["stk_limit"], nil)
 	if err != nil || !got.Partial || got.BarCount != 5 || len(got.Rows) != 3 || got.Rows[1]["received"] != 1 || got.Rows[1]["sampleOnly"] != true || got.Rows[1]["total"] != 2 || got.Rows[2]["up"] != 2 || len(got.Last) != 2 || !got.Last[1].MissingAmount || got.Last[0].Amount != 3100 {
 		t.Fatal(got, err)
 	}
@@ -222,6 +222,14 @@ func TestBJRegularSessionAndMatchedVWAP(t *testing.T) {
 		t.Fatal(regular)
 	}
 	c := chartWindow{code: code, day: day, until: "15:00"}
+	if got, e := c.aggregateMinutes(regular); e != nil || finite(got.Volume) || got.RawClose != 10 {
+		t.Fatal(got, e)
+	}
+	for _, clock := range sessionKeys(1, "14:59") {
+		if clock != "14:57" {
+			regular.Items = append(regular.Items, bar(clock+":00", 0., 0.))
+		}
+	}
 	candle, err := c.aggregateMinutes(regular)
 	if err != nil || candle.Volume*100 != 536990 || candle.Volume*100+num(raw.Items[3][6]) != 736990 {
 		t.Fatal(candle, err)
@@ -232,7 +240,18 @@ func TestBJRegularSessionAndMatchedVWAP(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := data["rows"].([]obj)
-	if rows[1]["vol"] != 9. || rows[1]["close"] != 10. || rows[1]["avg"] != 10. || rows[2]["avg"] != 11. {
+	if rows[1]["vol"] != 9. || rows[1]["close"] != 10. || rows[1]["avg"] != nil || rows[2]["avg"] != nil || rows[2]["cumShares"] != 1100. {
 		t.Fatal(rows)
 	}
+}
+
+// Feed single raw intervals into the same cumulative state as minute assets.
+func processTestInterval(clock string, bars map[string]minutePoint, state map[string]*minuteState, prior int) obj {
+	totals := map[string]minutePoint{}
+	for code, b := range bars {
+		q := *state[code]
+		q.accumulate(b)
+		totals[code] = q.point(code)
+	}
+	return processMinute(clock, totals, state, prior)
 }

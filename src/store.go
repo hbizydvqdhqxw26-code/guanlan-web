@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"sync"
@@ -151,6 +153,57 @@ func cached[T any](key string, ttl time.Duration, f func() (T, error)) (T, error
 	}
 	return v, e
 }
+
+var errPartialPage = fmt.Errorf("分页尚未完成")
+
+// Page by the number of rows actually delivered. Keep a validated prefix
+// when a later page fails or an endpoint ignores the cursor.
+func requestPages(name string, p params, fields string) (table, error) {
+	limit := rowLimit(name)
+	var out table
+	seen := map[[32]byte]bool{}
+	for page := 0; page < 32; page++ {
+		args := p
+		if page > 0 {
+			args = maps.Clone(p)
+			args["offset"] = strconv.Itoa(len(out.Items))
+			args["limit"] = strconv.Itoa(limit)
+		}
+		part, e := request(name, args, fields)
+		if e == nil && fields != "" && strings.Join(part.Fields, ",") != fields {
+			e = fmt.Errorf("%s 字段顺序异常", name)
+		}
+		if e != nil {
+			if len(out.Items) == 0 {
+				return table{}, e
+			}
+			break
+		}
+		if page == 0 {
+			out.Fields = part.Fields
+		}
+		if len(part.Items) == 0 {
+			if page == 0 {
+				out.Has_more = part.Has_more
+			}
+			return out, nil
+		}
+		if page > 0 || part.Has_more || len(part.Items) >= limit {
+			hash := sha256.Sum256(toJSON(part.Items))
+			if seen[hash] {
+				break
+			}
+			seen[hash] = true
+		}
+		out.Items = append(out.Items, part.Items...)
+		out.Has_more = part.Has_more || len(part.Items) >= limit
+		if !out.Has_more {
+			return out, nil
+		}
+	}
+	return out, nil
+}
+
 func ts(name string, p params, fields string, ttl time.Duration) (table, error) {
 	if strings.HasPrefix(name, "rt_") {
 		// The quote writer owns snapshots. Other realtime calls are closed-minute requests.
@@ -159,13 +212,8 @@ func ts(name string, p params, fields string, ttl time.Duration) (table, error) 
 			if e != nil {
 				return table{}, e
 			}
-			if len(v.Items) == 0 || v.Has_more || strings.Join(v.Fields, ",") != fields {
-				return table{}, fmt.Errorf("%s 空结果、截断或字段异常", name)
-			}
-			for _, r := range v.Items {
-				if len(r) != len(v.Fields) {
-					return table{}, fmt.Errorf("%s 残行", name)
-				}
+			if len(v.Items) == 0 || strings.Join(v.Fields, ",") != fields {
+				return table{}, fmt.Errorf("%s 空结果或字段异常", name)
 			}
 			return v, nil
 		})
@@ -177,30 +225,17 @@ func ts(name string, p params, fields string, ttl time.Duration) (table, error) 
 	miss := false
 	load := func() (table, error) {
 		miss = true
-		v, e := request(name, p, fields)
+		v, e := requestPages(name, p, fields)
 		if e != nil {
-			return v, e
+			return table{}, e
 		}
-		if len(v.Items) == 0 && name != "suspend_d" {
+		if len(v.Items) == 0 && (name != "suspend_d" || v.Has_more) {
 			return v, fmt.Errorf("%s 暂无记录 %v", name, p)
 		}
-		maxRows := rowLimit(name)
-		if v.Has_more || len(v.Items) >= maxRows {
-			return v, fmt.Errorf("%s 命中条数限制，停止汇总", name)
+		if v.Has_more && !(p["trade_date"] != "" && (name == "daily" || name == "suspend_d" || name == "limit_list_d")) {
+			return v, fmt.Errorf("%s 分页未完成", name)
 		}
-		if fields != "" && len(v.Items) > 0 {
-			var actual string
-			for i, k := range v.Fields {
-				if i > 0 {
-					actual += ","
-				}
-				actual += k
-			}
-			if actual != fields {
-				return v, fmt.Errorf("%s 字段顺序变化 %s", name, actual)
-			}
-		}
-		if name == "stk_mins" && fields == chartMinuteFields && strings.Contains(p["ts_code"], ",") || name == "stock_basic" && p["list_status"] == "D" || p["trade_date"] != "" && (name == "limit_list_d" || name == "daily" || name == "stock_st" || name == "stk_limit" || name == "suspend_d") {
+		if name == "stock_basic" && p["list_status"] == "D" || p["trade_date"] != "" && (name == "limit_list_d" || name == "daily" || name == "stock_st" || name == "stk_limit" || name == "suspend_d") {
 			return v, nil
 		}
 		for _, r := range v.Items {
@@ -221,7 +256,18 @@ func ts(name string, p params, fields string, ttl time.Duration) (table, error) 
 		}
 		return load()
 	}
-	result, err := cached(key, ttl, load)
+	// A truncated roster supplies positive evidence only. It cannot become
+	// the permanent answer to a historical request.
+	result, err := cached(key, ttl, func() (table, error) {
+		v, e := load()
+		if e == nil && v.Has_more {
+			return v, errPartialPage
+		}
+		return v, e
+	})
+	if err == errPartialPage {
+		err = nil
+	}
 	if !miss && err == nil {
 		rawHits.add(name)
 	}

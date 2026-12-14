@@ -6,6 +6,7 @@ import { iso } from './backend'
 export type Notice = {
   version: number
   revision?: number
+  minuteRevision?: number
   phase?: string
   disconnected?: boolean
   date?: string
@@ -33,7 +34,7 @@ export function FeedNotice() {
   const rendered = useRef(snapshot.data?.at)
   rendered.current = snapshot.data?.at
   useEffect(() => {
-    if (!active) return
+    let minutes: number | undefined, minuteTimer: number | undefined
     let link: EventSource | undefined,
       last = '', closed = '', timer: number | undefined
     const connect = () => {
@@ -41,11 +42,20 @@ export function FeedNotice() {
       if (document.hidden) return
       const source = (link = new EventSource('/api/versions'))
       source.onerror = () => {
-        if (source === link) setNotice((prev) => ({ version: 0, ...prev, disconnected: true }))
+        if (active && source === link) setNotice((prev) => ({ version: 0, ...prev, disconnected: true }))
       }
       source.onmessage = (ev) => {
         if (source !== link) return
         const n: Notice = JSON.parse(ev.data)
+        // A pinned cut can acquire better minutes without moving its clock.
+        if (minutes !== n.minuteRevision && (minutes !== undefined || n.minuteRevision)) {
+          window.clearTimeout(minuteTimer)
+          minuteTimer = window.setTimeout(() => wakeActiveFeeds((key) =>
+            /^(web:(observe|trend|desk|chart|cycle|pulse|screen):|sparks:|cons-sparks:)/.test(key)
+            && key !== 'web:desk:watchlist'), 90)
+        }
+        minutes = n.minuteRevision
+        if (!active) return
         setNotice(n)
         if (n.date === point.date && n.phase === '已收盘') {
           const id = [n.date, n.at, n.revision].join('|')
@@ -53,6 +63,7 @@ export function FeedNotice() {
             if (!closed) window.dispatchEvent(new Event('market-calendar'))
             closed = id
             // Coalesce adjacent commits. An in-flight feed queues one trailing read.
+            window.clearTimeout(minuteTimer)
             window.clearTimeout(timer)
             timer = window.setTimeout(wakeClosingFeeds, 60)
           }
@@ -79,6 +90,7 @@ export function FeedNotice() {
       link?.close()
       link = undefined
       window.clearTimeout(timer)
+      window.clearTimeout(minuteTimer)
       document.removeEventListener('visibilitychange', connect)
     }
   }, [active, point.date, setNotice])

@@ -143,7 +143,7 @@ func TestPanelMinuteSourceParity(t *testing.T) {
 		start, calls, files := time.Now(), netCalls.Load(), reads.Load()
 		// Bypass the calculated process and every live prefix. Recompute solely
 		// from the raw window of stk_mins + morning prices + yesterday's pool.
-		r, err := marketProcess(day, tc.end, observationStep, bands, pool["zt"], false, processResult{})
+		r, err := marketProcess(day, tc.end, observationStep, bands, pool["zt"])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -151,7 +151,7 @@ func TestPanelMinuteSourceParity(t *testing.T) {
 		if r.BarCount != tc.bars || r.Batches != tc.batches || r.Returned != 5583 || r.Requested != 5583 {
 			t.Fatal("raw window coverage")
 		}
-		saved, err := rebuild(day, prev, tc.end, observationStep, false)
+		saved, err := rebuild(day, prev, tc.end, observationStep)
 		if err != nil {
 			t.Fatal(err)
 		}

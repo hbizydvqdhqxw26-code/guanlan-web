@@ -201,7 +201,7 @@ func TestG04MissingEvidence(t *testing.T) {
 	s := &minuteState{ref: 10, up: 11, down: 9}
 	s.gap()
 	state := map[string]*minuteState{stockA: s}
-	p := processMinute("10:00", map[string]minutePoint{stockA: {Close: 10.8, High: 10.9, Amount: 1080}}, state, 0)
+	p := processTestInterval("10:00", map[string]minutePoint{stockA: {Close: 10.8, High: 10.9, Amount: 1080}}, state, 0)
 	if p["touched"] != nil || p["offHigh"] != nil || p["atUp"] != 0 {
 		t.Fatal(p)
 	}
@@ -261,7 +261,7 @@ func TestG04EventConsumers(t *testing.T) {
 			}
 			if tc.last > 0 && !tc.retained && !tc.free {
 				q := &minuteState{ref: 10, up: tc.up, down: tc.down, high: tc.seen}
-				result := processMinute("10:15", map[string]minutePoint{stockA: {Close: tc.last, High: tc.high, Amount: 1000}}, map[string]*minuteState{stockA: q}, 0)
+				result := processTestInterval("10:15", map[string]minutePoint{stockA: {Close: tc.last, High: tc.high, Amount: 1000}}, map[string]*minuteState{stockA: q}, 0)
 				for field, want := range map[string]any{"atUp": tc.want.upper, "atDown": tc.want.lower, "touched": tc.want.touched, "offHigh": tc.want.opened} {
 					if result[field] != eventCount(want) {
 						t.Fatal(field, result, want)

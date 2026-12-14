@@ -420,7 +420,7 @@ func (f *frame) members(group string) ([]obj, error) {
 
 func replayFrame(day, prev, until string) (*frame, error) {
 	return memo("replay"+day+until, postTTL(day, 15*time.Minute), func() (*frame, error) {
-		a, e := rebuild(day, prev, until, observationStep, day == today())
+		a, e := rebuild(day, prev, until, observationStep)
 		if e != nil {
 			return nil, e
 		}

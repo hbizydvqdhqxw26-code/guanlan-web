@@ -248,12 +248,12 @@ func TestRawMinuteIntegrity(t *testing.T) {
 	}
 	for _, row := range [][]any{a, b} {
 		got, err := c.aggregateMinutes(table{Items: [][]any{row}})
-		if err != nil || got.RawClose != row[5] || got.Volume != num(row[6])/100 {
+		if err != nil || got.RawClose != row[5] || row[1] == a[1] && got.Volume != 1 || row[1] == b[1] && (finite(got.Volume) || finite(got.Amount)) {
 			t.Fatal("lost available minute", got, err)
 		}
 	}
 	zero := []any{c.code, "2026-12-11 09:30:00", 99., 99., 99., 99., 0., nil}
-	if got, err := c.aggregateMinutes(table{Items: [][]any{zero, b}}); err != nil || got.RawOpen != 10 || got.RawHigh != 12 || got.Volume != 2 || got.Amount != 2200 {
+	if got, err := c.aggregateMinutes(table{Items: [][]any{zero, b}}); err != nil || got.RawOpen != 10 || got.RawHigh != 12 || got.Volume != 2 || finite(got.Amount) {
 		t.Fatal(got, err)
 	}
 	for _, items := range [][][]any{{zero}, {a, b, b}, {a, append([]any{c.code, "2026-12-11 09:32:00"}, b[2:]...)}} {

@@ -11,7 +11,6 @@ import (
 
 // The same ts requests serve readers and settlement. Only the maintenance
 // producer replaces a published table. Realtime frames never write here.
-const indexMinuteFields = "ts_code,trade_time,close,amount"
 
 type closeRequest struct {
 	name   string
@@ -25,12 +24,8 @@ type closeBook struct {
 	day, root string
 	published map[string]table
 	// Only individually viewed minute series, never the listing universe.
-	minutes map[minuteInterest]table
+	minutes map[minuteKey]bool
 	last    time.Time
-}
-type minuteInterest struct {
-	code  string
-	index bool
 }
 
 var settlement closeBook // protected by the existing memo mutex
@@ -41,15 +36,13 @@ func closingRequest(name string, p params, fields string) bool {
 		return p["trade_date"] == today()
 	case "index_daily":
 		return fields == indexCloseFields && p["end_date"] == today()
-	case "stk_mins", "idx_mins":
-		return p["freq"] == "1min" && p["start_date"] == iso(today())+" 09:00:00" && p["end_date"] == iso(today())+" "+minuteEnd(name, p["ts_code"], "1", "15:00")+":00"
 	}
 	return false
 }
 
 func settledTable(name string, p params, fields string) (table, bool) {
 	switch name {
-	case "daily", "limit_list_d", "daily_basic", "index_daily", "moneyflow_dc", "stk_mins", "idx_mins":
+	case "daily", "limit_list_d", "daily_basic", "index_daily", "moneyflow_dc":
 	default:
 		return table{}, false
 	}
@@ -62,51 +55,25 @@ func settledTable(name string, p params, fields string) (table, bool) {
 	return t, ok
 }
 
-func minuteRequest(day, code string, index bool) closeRequest {
-	name, fields := "stk_mins", chartMinuteFields
-	if index {
-		name, fields = "idx_mins", indexMinuteFields
-	}
-	return closeRequest{name, params{"ts_code": code, "freq": "1min", "start_date": iso(day) + " 09:00:00", "end_date": iso(day) + " " + minuteEnd(name, code, "1", "15:00") + ":00"}, fields}
-}
-
 func (b *closeBook) start(day string) {
 	if b.day != day || b.root != dir {
-		*b = closeBook{day: day, root: dir, published: map[string]table{}, minutes: map[minuteInterest]table{}}
+		*b = closeBook{day: day, root: dir, published: map[string]table{}, minutes: map[minuteKey]bool{}}
 	}
 }
 
 // A series that has a consumer is eligible for the closing sweep.
 // No full-universe minute requests and no registration for past sessions.
-func observedMinutes(day, code string, index bool, received table) table {
-	if day != today() {
-		return table{}
-	}
+func watchMinutes(k minuteKey) {
 	mu.Lock()
 	defer mu.Unlock()
-	settlement.start(day)
-	key := minuteInterest{code, index}
-	prev := settlement.minutes[key]
-	if len(received.Items) > 0 {
-		// Realtime providers may return the day in reverse order.
-		latest := func(t table) string {
-			var end string
-			for _, r := range t.Items {
-				end = max(end, str(r[1]))
-			}
-			return end
-		}
-		if latest(received) >= latest(prev) {
-			prev = received
-		}
-	}
-	settlement.minutes[key] = prev
-	return prev
+	settlement.start(k.day)
+	settlement.minutes[k] = true
 }
 
 func (q *quoteFeed) runMaintenance(ctx context.Context) {
 	for ctx.Err() == nil {
 		q.maintain()
+		repairMinutes()
 		select {
 		case <-ctx.Done():
 			return
@@ -147,11 +114,15 @@ func (q *quoteFeed) maintain() {
 	for _, ix := range indices {
 		tasks = append(tasks, closeRequest{"index_daily", params{"ts_code": ix[0], "start_date": shift(day, -420), "end_date": day}, indexCloseFields})
 	}
-	for _, key := range wanted {
-		tasks = append(tasks, minuteRequest(day, key.code, key.index))
-	}
 	slots := make(chan struct{}, 4)
 	var jobs []func()
+	for _, key := range wanted {
+		jobs = append(jobs, func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			readMinuteAssets([]minuteKey{key}, minuteRead{current: true, force: true, from: "09:00", through: "15:00"})
+		})
+	}
 	for _, r := range tasks {
 		jobs = append(jobs, func() { slots <- struct{}{}; defer func() { <-slots }(); q.repair(day, r) })
 	}
@@ -170,11 +141,12 @@ func (q *quoteFeed) repair(day string, r closeRequest) {
 			}
 		}
 	}
-	raw, e := direct(r.name, r.p, r.fields)
+	datasetReads.add(r.name)
+	raw, e := requestPages(r.name, r.p, r.fields)
 	if e != nil || len(raw.Items) == 0 || strings.Join(raw.Fields, ",") != r.fields {
 		return
 	}
-	raw.Has_more = raw.Has_more || len(raw.Items) >= rowLimit(r.name)
+
 	if raw.Has_more && r.name != "limit_list_d" && r.name != "daily" {
 		return
 	}
@@ -188,7 +160,7 @@ func (q *quoteFeed) repair(day string, r closeRequest) {
 	q.commitClose(day, r, next)
 }
 
-// Reject wrong identities and duplicate keys. Partial daily and minute
+// Reject wrong identities and duplicate keys. Partial daily
 // deliveries upsert their own keys. Only a complete pool can revoke members.
 func (r closeRequest) merge(day string, old, raw table) table {
 	rows := map[string][]any{}
@@ -221,19 +193,6 @@ func (r closeRequest) merge(day string, old, raw table) table {
 				return ""
 			}
 			return d
-		case "stk_mins", "idx_mins":
-			tm := str(x[1])
-			if x[0] != r.p["ts_code"] || len(tm) != 19 || !strings.HasPrefix(tm, iso(day)+" ") || tm > r.p["end_date"] || tm < r.p["start_date"] {
-				return ""
-			}
-			price := 2
-			if r.name == "stk_mins" {
-				price = 5
-			}
-			if (!numberPresent(x[price]) || num(x[price]) <= 0) && !(r.name == "stk_mins" && x[6] == 0.) {
-				return ""
-			}
-			return tm
 		default:
 			if x[1] != day || !aShare(str(x[0])) {
 				return ""
@@ -314,10 +273,42 @@ func (q *quoteFeed) commitClose(day string, r closeRequest, t table) {
 		dependencies = []string{"fundRows", "funds", "flow", "desk|"}
 	case "index_daily":
 		dependencies = []string{"idx" + r.p["ts_code"], "cycle", "snapshot"}
-	case "stk_mins", "idx_mins":
-		code := r.p["ts_code"]
-		dependencies = []string{"minutes" + day + code, "idxmin" + code, "chart-table:" + r.name, "chart-series:" + code, "desk|", "cycle"}
 	}
+	invalidateDay(day, dependencies)
+	mu.Unlock()
+	q.mu.Lock()
+	q.revision++
+	q.notify()
+	q.mu.Unlock()
+}
+
+func (q *quoteFeed) minutesChanged(keys []minuteKey) {
+	days, codes := map[string]bool{}, map[string]bool{}
+	for _, k := range keys {
+		days[k.day] = true
+		codes[k.code] = true
+	}
+	mu.Lock()
+	for day := range days {
+		invalidateDay(day, []string{"desk|", "cycle", "intraday-v", "scan:", "replay", "snapshot"})
+	}
+	for key := range mem {
+		if chart, ok := strings.CutPrefix(key, "chart-series:"); ok {
+			code, _, _ := strings.Cut(chart, "|")
+			if codes[code] {
+				delete(mem, key)
+			}
+		}
+	}
+	mu.Unlock()
+	q.mu.Lock()
+	q.minuteRevision++
+	q.revision++
+	q.notify()
+	q.mu.Unlock()
+}
+
+func invalidateDay(day string, dependencies []string) {
 	for k := range mem {
 		if !strings.Contains(k, day) && !strings.Contains(k, iso(day)) {
 			continue
@@ -329,9 +320,4 @@ func (q *quoteFeed) commitClose(day string, r closeRequest, t table) {
 			}
 		}
 	}
-	mu.Unlock()
-	q.mu.Lock()
-	q.revision++
-	q.notify()
-	q.mu.Unlock()
 }

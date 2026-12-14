@@ -367,69 +367,64 @@ func (c chartWindow) minutes() (chartSeries, error) {
 		feed = "idx_mins"
 	}
 	out := chartSeries{source: "Tushare " + feed, adjust: "none"}
-	end, limit := c.day, c.until
-	directDay := c.live || (c.anchor != c.day && daySequence(c.day, c.until))
-	// The wider chart range may lag the selected symbol's one-day feed.
-	var selected table
-	var official bool
-	if !c.index && step == 1 && c.day == today() && c.until == "15:00" && (c.live || c.anchor == c.day) {
-		selected = observedMinutes(c.day, c.code, false, table{})
-		r := minuteRequest(c.day, c.code, false)
-		if t, ok := settledTable(r.name, r.p, r.fields); ok {
-			selected, official = t, true
+	k := minuteKey{c.code, c.day, c.period, c.index}
+	assets, incomplete, e := readMinuteAssets([]minuteKey{k}, minuteRead{from: "09:00", through: c.until, current: c.live || c.day == today() && c.anchor == c.day})
+	selected, source := k.view(assets[0], c.until)
+	if incomplete {
+		out.note += "观察日分钟局部覆盖。"
+	}
+	rows := [][]any{}
+	out.rawTimes = map[string]string{}
+	appendRows := func(t table) {
+		// Insert display gaps only between observed slots. They are never
+		// stored as trades and keep rolling studies from spanning a missing bar.
+		if len(t.Items) == 0 {
+			return
+		}
+		first, last := str(t.Items[0][1]), str(t.Items[len(t.Items)-1][1])
+		i := 0
+		for _, clock := range sessionKeys(step, last[11:16]) {
+			if clock < first[11:16] {
+				continue
+			}
+			stamp := first[:11] + clock + ":00"
+			if i < len(t.Items) && t.Items[i][1] == stamp {
+				rows = append(rows, t.Items[i])
+				i++
+			} else {
+				rows = append(rows, []any{c.code, stamp, nil, nil, nil, nil, nil, nil})
+			}
+		}
+		for label, stamp := range t.rawTimes {
+			out.rawTimes[label] = stamp
 		}
 	}
-	if directDay {
-		end = c.anchor
-		limit = "15:00"
+	dates, _ := calendar()
+	start := shift(c.day, -days)
+	var prior []minuteKey
+	for _, d := range dates {
+		if d >= start && d < c.day {
+			prior = append(prior, minuteKey{c.code, d, c.period, c.index})
+		}
 	}
-	p := params{"ts_code": c.code, "freq": c.period + "min", "start_date": iso(shift(c.day, -days)) + " 09:30:00", "end_date": iso(end) + " " + minuteEnd(feed, c.code, c.period, limit) + ":00"}
-	raw, e := chartTable(feed, p, chartMinuteFields, end)
-	if e != nil && len(selected.Items) == 0 && !strings.Contains(e.Error(), "暂无记录") {
+	slices.Reverse(prior)
+	if len(prior) > 0 {
+		older, partial, _ := readMinuteAssets(prior, minuteRead{from: "09:30", through: "15:00", batch: true, history: true})
+		for i, key := range prior {
+			t, _ := key.view(older[i], "15:00")
+			appendRows(t)
+		}
+		if partial {
+			out.note += "历史分钟局部覆盖。"
+		}
+	}
+	if e != nil && len(rows) == 0 {
 		return out, e
 	}
-	raw, out.rawTimes = regularMinutes(feed, c.code, c.period, raw)
-	rows := slices.Clone(raw.Items)
-	if len(selected.Items) > 0 && (official || directDay || !slices.ContainsFunc(rows, func(r []any) bool { return strings.HasPrefix(str(r[1]), iso(c.day)) })) {
-		rows = slices.DeleteFunc(rows, func(r []any) bool { return strings.HasPrefix(str(r[1]), iso(c.day)) })
-		selected, out.rawTimes = regularMinutes(feed, c.code, c.period, selected)
-		rows = append(rows, selected.Items...)
-		if !official {
-			out.source += " + rt_min_daily · 最后观察"
-		}
-	} else if directDay {
-		api := "rt_min"
-		if c.index {
-			api = "rt_idx_min"
-		}
-		t, err := currentBars(api, c.code, c.day, c.until, c.period, c.live)
-		if err != nil {
-			p["start_date"] = iso(c.day) + " 09:30:00"
-			p["end_date"] = iso(c.day) + " " + minuteEnd(feed, c.code, c.period, c.until) + ":00"
-			t, err = ts(feed, p, chartMinuteFields, 30*time.Second)
-			if err != nil {
-				out.note += "当日分钟暂不可用。"
-			} else {
-				var times map[string]string
-				t, times = regularMinutes(feed, c.code, c.period, t)
-				if out.rawTimes == nil {
-					out.rawTimes = times
-				} else {
-					for label, stamp := range times {
-						out.rawTimes[label] = stamp
-					}
-				}
-				out.note += "实时序列缺失，使用已发布分钟。"
-			}
-		} else {
-			if c.live && step == 1 && !c.index {
-				observedMinutes(c.day, c.code, false, t)
-			}
-			out.source += " + " + api + "_daily"
-		}
-		rows = append(rows, t.Items...)
+	if source != "" && source != feed {
+		out.source += " + " + source
 	}
-	slices.SortFunc(rows, func(a, b []any) int { return cmp.Compare(str(a[1]), str(b[1])) })
+	appendRows(selected)
 	last := ""
 	prev := math.NaN()
 	for _, r := range rows {
@@ -449,7 +444,9 @@ func (c chartWindow) minutes() (chartSeries, error) {
 		checkPrices(&b)
 		if r[6] == 0.0 {
 			b.Volume = 0
-			b.Amount = math.NaN()
+			if r[7] == 0.0 {
+				b.Amount = 0
+			}
 		}
 		if c.index {
 			b.Volume = math.NaN()

@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/csv"
-	"fmt"
 	"math"
 	"net/url"
 	"os"
@@ -16,9 +15,7 @@ import (
 // response. They are never loaded by the service.
 func TestBJCloseEvidence(t *testing.T) {
 	const day, prev = "20261211", "20261210"
-	old := mem
-	mem = map[string]*entry{}
-	defer func() { mem = old }()
+	identitySample(t, day)
 	file, e := os.Open("testdata/bj_close_20261211.csv")
 	if e != nil {
 		t.Fatal(e)
@@ -68,11 +65,6 @@ func TestBJCloseEvidence(t *testing.T) {
 			[]any{c, "2026-12-11 15:01:00", v["m1_close_1501"], v["m1_vol_1501"], v["m1_amount_1501"]})
 	}
 	memo(processKey(day, "15:00", observationStep), time.Minute, func() (processResult, error) { return a, nil })
-	for _, date := range []string{day, prev} {
-		for _, code := range []string{"000001.SH", "399106.SZ"} {
-			memo(fmt.Sprint("idxmin", code, date, "15:00", false), time.Minute, func() (map[string]obj, error) { return nil, nil })
-		}
-	}
 	v := obj{"date": day, "previous": prev, "cutoff": "15:00", "indices": []obj{}}
 	got, e := pulse(v, 0, false)
 	if e != nil {
@@ -112,6 +104,7 @@ func TestBJCloseEvidence(t *testing.T) {
 
 func TestMinuteCloseAndCutoff(t *testing.T) {
 	const code, day = "920000.BJ", "20261211"
+	tables := identitySample(t, day)
 	old := mem
 	mem = map[string]*entry{}
 	defer func() { mem = old }()
@@ -120,12 +113,7 @@ func TestMinuteCloseAndCutoff(t *testing.T) {
 	memo("raw"+day, time.Minute, func() (table, error) {
 		return table{Items: [][]any{{code, day, 9.50, 9.6, 9.4, 9.53, 9.4, nil, 3662.85, 3470.38383}}}, nil
 	})
-	for _, from := range []string{"2026-12-11 09:00:00", "2026-11-15 09:30:00"} {
-		p := params{"ts_code": code, "freq": "1min", "start_date": from, "end_date": "2026-12-11 15:01:00"}
-		memo("chart-table:stk_mins"+string(toJSON(p))+chartMinuteFields, time.Minute, func() (table, error) {
-			return table{Items: [][]any{{code, "2026-12-11 14:56:00", 9.56, 9.56, 9.56, 9.56, 100., 956.}, {code, "2026-12-11 15:00:00", 9.56, 9.56, 9.56, 9.56, 0., 0.}, {code, "2026-12-11 15:01:00", 9.53, 9.53, 9.53, 9.53, 4550., 43361.5}}}, nil
-		})
-	}
+	tables["stk_mins"] = table{Items: [][]any{{code, "2026-12-11 14:56:00", 9.56, 9.56, 9.56, 9.56, 100., 956.}, {code, "2026-12-11 15:00:00", 9.56, 9.56, 9.56, 9.56, 0., 0.}, {code, "2026-12-11 15:01:00", 9.53, 9.53, 9.53, 9.53, 4550., 43361.5}}}
 	for _, replay := range []bool{true, false, true} {
 		p := url.Values{"date": {day}, "code": {code}, "period": {"1"}}
 		if replay {
@@ -140,7 +128,7 @@ func TestMinuteCloseAndCutoff(t *testing.T) {
 			t.Fatal(e)
 		}
 		bars, e := c.minutes()
-		if e != nil || len(bars.bars) != 2 || bars.bars[0].RawClose != 9.56 || bars.bars[1].RawClose != 9.53 || bars.rawTimes[bars.bars[1].Date] != "2026-12-11 15:01:00" {
+		if e != nil || len(bars.bars) != 5 || bars.bars[0].RawClose != 9.56 || finite(bars.bars[1].RawClose) || bars.bars[4].RawClose != 9.53 || bars.rawTimes[bars.bars[4].Date] != "2026-12-11 15:01:00" {
 			t.Fatal(e, bars)
 		}
 		if last := m.(obj)["rows"].([]obj)[1]; last["tradeTime"] != "2026-12-11 15:01:00" || last["time"] != "15:00" {
@@ -176,18 +164,17 @@ func TestBJCloseReplayPrefix(t *testing.T) {
 		rows = append(rows, bar(bj, key, 10, 100), bar(sz, key, 15, 200))
 	}
 	seed(sz+","+bj, "15min", "09:00", "14:45", rows[:len(rows)-2])
-	seed(sz+","+bj, "15min", "09:00", "15:00", rows)
-	seed(sz+","+bj, "15min", "15:00", "15:00", rows[len(rows)-2:])
+	seed(sz+","+bj, "15min", "14:45", "15:00", rows[len(rows)-4:])
 	seed(bj, "1min", "15:00", "15:01", [][]any{bar(bj, "15:01", 10, 30), bar(bj, "15:00", 10, 0)})
 	before := datasetReads.snapshot()["stk_mins"]
 	network := netCalls.Load()
-	earlier, e := marketProcess(day, "14:45", 15, table{}, nil, false, processResult{})
+	earlier, e := marketProcess(day, "14:45", 15, table{}, nil)
 	if e != nil || earlier.Partial || len(earlier.RawTimes) != 0 || datasetReads.snapshot()["stk_mins"] != before+1 || earlier.Last[1].Shares != 1600 {
 		t.Fatal("unexpected earlier observation", e, earlier)
 	}
 	original := string(toJSON(earlier))
-	for _, base := range []processResult{{}, earlier} {
-		r, e := marketProcess(day, "15:00", 15, table{}, nil, true, base)
+	for range 2 {
+		r, e := marketProcess(day, "15:00", 15, table{}, nil)
 		if e != nil || r.Partial || r.Batches != 2 || len(r.RawTimes) != 1 || r.RawTimes[bj] != at+"15:01:00" || len(r.Rows) != 17 || len(r.Last) != 2 || r.BarCount != 34 || string(toJSON(r.Previous)) != string(toJSON(earlier.Last)) {
 			t.Fatal("terminal batch or prefix", e, r)
 		}

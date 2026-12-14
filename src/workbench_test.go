@@ -128,7 +128,7 @@ func TestColdMinuteWindows(t *testing.T) {
 		dir = t.TempDir()
 		before := apiAttempts.snapshot()["stk_mins"]
 		start := time.Now()
-		r, e := marketProcess(day, end, 15, bands, p["zt"], false, processResult{})
+		r, e := marketProcess(day, end, 15, bands, p["zt"])
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -147,7 +147,7 @@ func TestColdMinuteWindows(t *testing.T) {
 			compressed += s.Size()
 		}
 		start = time.Now()
-		again, e := marketProcess(day, end, 15, bands, p["zt"], false, processResult{})
+		again, e := marketProcess(day, end, 15, bands, p["zt"])
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -157,7 +157,7 @@ func TestColdMinuteWindows(t *testing.T) {
 		}
 		slots := sessionKeys(15, end)
 		t.Logf("%s requested=%d returned=%d missing=%d slots=%d maxCodes=%d batches=%d bars=%d Tushare=%d cold=%v raw-cache=%v cacheBytes=%d", end, r.Requested, r.Returned, r.Requested-r.Returned, len(slots), batchSize(len(slots)), r.Batches, r.BarCount, calls, elapsed, warm, compressed)
-		if r.BarCount != len(slots)*r.Returned || r.Returned != 5583 || len(files) != r.Batches {
+		if r.BarCount != len(slots)*r.Returned || r.Returned != 5583 || len(files) < r.Returned {
 			t.Fatal("bad grid")
 		}
 		if end == "11:00" {

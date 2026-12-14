@@ -99,6 +99,7 @@ func identities(day string) (*universe, error) {
 			u.suspensionUnknown = true
 			return u, nil
 		}
+		u.suspensionUnknown = susp.Has_more
 		u.suspended = map[string]bool{}
 		resumed := map[string]bool{}
 		for _, row := range susp.Items {

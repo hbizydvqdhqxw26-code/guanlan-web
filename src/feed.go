@@ -20,8 +20,9 @@ const idxCodes = "000001.SH,399001.SZ,399006.SZ,000688.SH,399106.SZ"
 
 // The writer is the service clock. All readers, including the CLI, use immutable published frames.
 type quoteFeed struct {
-	revision uint64 // Different from the rt_k sampling clock.
-	lastSync time.Time
+	minuteRevision uint64
+	revision       uint64 // Different from the rt_k sampling clock.
+	lastSync       time.Time
 
 	mu      sync.RWMutex
 	trial   int // Optional bounded comparison on an isolated acceptance run.
@@ -101,7 +102,7 @@ func (q *quoteFeed) status() (obj, <-chan struct{}) {
 func (q *quoteFeed) statusLocked() obj {
 	// Timing and sampler counters stay on /stats. Quote consumers need the
 	// session, observed coverage and errors from the current attempt.
-	s := obj{"version": q.version, "available": false, "revision": q.revision}
+	s := obj{"version": q.version, "available": false, "revision": q.revision, "minuteRevision": q.minuteRevision}
 	for k, v := range q.state {
 		switch k {
 		case "date", "phase", "stage", "sync", "preferLive", "attemptCoverage", "staleCodes", "error":

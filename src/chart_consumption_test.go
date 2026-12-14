@@ -146,25 +146,20 @@ func TestAdjustedGapKeepsReferenceScale(t *testing.T) {
 
 func TestMinuteGapFields(t *testing.T) {
 	const day, code = "20261211", "300750.SZ"
-	old := mem
-	mem = map[string]*entry{}
-	t.Cleanup(func() { mem = old })
-	p := params{"ts_code": code, "freq": "1min", "start_date": iso(day) + " 09:00:00", "end_date": iso(day) + " 09:33:00"}
-	memo("chart-table:stk_mins"+string(toJSON(p))+chartMinuteFields, time.Minute, func() (table, error) {
-		return table{Items: [][]any{
-			{code, iso(day) + " 09:30:00", 10., 10., 10., 10., 100., 1000.},
-			{code, iso(day) + " 09:31:00", 10., 10., 10., nil, 100., 1000.},
-			{code, iso(day) + " 09:32:00", 10., 10., 10., 10., nil, 1000.},
-			{code, iso(day) + " 09:33:00", 10., 10., 10., 10., 100., 1000.},
-		}}, nil
-	})
+	tables := identitySample(t, day)
+	tables["stk_mins"] = table{Items: [][]any{
+		{code, iso(day) + " 09:30:00", 10., 10., 10., 10., 100., 1000.},
+		{code, iso(day) + " 09:31:00", 10., 10., 10., nil, 100., 1000.},
+		{code, iso(day) + " 09:32:00", 10., 10., 10., 10., nil, 1000.},
+		{code, iso(day) + " 09:33:00", 10., 10., 10., 10., 100., 1000.},
+	}}
 	memo("bands"+day, time.Minute, func() (table, error) { return table{}, nil })
 	v, err := workQuery([]string{day, "20261210"}, day, url.Values{"view": {"minute"}, "code": {code}, "until": {"09:33"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := v["rows"].([]obj)
-	if len(r) != 4 || r[1]["time"] != "09:31" || r[1]["close"] != nil || r[1]["avg"] != 10. || r[2]["vol"] != nil || r[2]["close"] != 10. || r[3]["avg"] != 10. || v["prev"] != nil {
+	if len(r) != 4 || r[1]["time"] != "09:31" || r[1]["close"] != nil || r[1]["avg"] != 10. || r[2]["vol"] != nil || r[2]["close"] != 10. || r[2]["avg"] != nil || r[3]["avg"] != nil || r[3]["cumAmount"] != 4000. || v["prev"] != nil {
 		t.Fatal(v)
 	}
 }

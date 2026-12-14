@@ -136,56 +136,34 @@ func minuteObservation(day, code, until string, live, replay bool) (obj, error) 
 }
 
 func intraday(day, code, until string, live bool) (obj, error) {
-	directDay := live || daySequence(day, until)
-	age := 15 * time.Minute
-	if directDay {
-		age = 30 * time.Second
+	r, feed, e := readMinuteDay(code, day, until, live, false)
+	if e != nil {
+		return nil, e
 	}
-	return memo(fmt.Sprint("minutes", day, code, until, directDay, live), age, func() (obj, error) {
-		r, feed, e := readMinuteDay(code, day, until, live, false)
-		if e != nil {
-			return nil, e
+	rows := make([]obj, 0, len(r.Items))
+	builds.Add(1)
+	last := ""
+	for _, bar := range r.Items {
+		last = str(bar[1])
+		clock := last[11:16]
+		pt := r.totals[clock]
+		x := obj{"time": clock, "tradeTime": cmp.Or(r.rawTimes[last], last), "close": lineNumber(positiveField(bar[5])), "vol": lineNumber(studies.Hands(missingNumber(bar[6]))), "amount": bar[7]}
+		if !pt.MissingAmount {
+			x["cumAmount"] = pt.Amount
 		}
-		source := "Tushare " + feed
-		var rawTimes map[string]string
-		if feed == "stk_mins" {
-			r, rawTimes = regularMinutes(feed, code, "1", r)
+		if !pt.MissingVolume {
+			x["cumShares"] = pt.Shares
 		}
-		r.Items = slices.Clone(r.Items)
-		slices.SortFunc(r.Items, func(a, b []any) int { return cmp.Compare(str(a[1]), str(b[1])) })
-		var rows []obj
-		builds.Add(1)
-		var volume, amount float64
-		last := ""
-		for _, bar := range r.Items {
-			stamp := str(bar[1])
-			if len(stamp) != 19 || stamp > iso(day)+" "+until+":00" || stamp <= last || !strings.HasPrefix(stamp, iso(day)) || str(bar[0]) != code {
-				return nil, fmt.Errorf("分钟身份或日期不符")
-			}
-			if !closedSlot(stamp, 1) {
-				continue
-			}
-			last = stamp
-			vol, amt := missingNumber(bar[6]), missingNumber(bar[7])
-			if vol > 0 && amt > 0 {
-				amount += amt
-				volume += vol
-			}
-			x := obj{"time": stamp[11:16], "tradeTime": cmp.Or(rawTimes[stamp], stamp), "close": lineNumber(positiveField(bar[5])), "vol": lineNumber(studies.Hands(vol))}
-			if avg, ok := studies.TradeAverage(amount, volume); ok {
-				x["avg"] = round(avg, 3)
-			}
-			rows = append(rows, x)
+		if pt.average > 0 {
+			x["avg"] = round(pt.average, 3)
 		}
-		if live && feed == "rt_min_daily" {
-			observedMinutes(day, code, false, r)
-		}
-		out := obj{"date": day, "code": code, "rows": rows, "source": source, "cutoff": until}
-		if len(rows) > 0 && num(rows[len(rows)-1]["close"]) > 0 {
-			out["minuteTime"], out["minuteClose"] = last, rows[len(rows)-1]["close"]
-		}
-		return out, nil
-	})
+		rows = append(rows, x)
+	}
+	out := obj{"date": day, "code": code, "rows": rows, "source": "Tushare " + feed, "cutoff": until}
+	if len(rows) > 0 && num(rows[len(rows)-1]["close"]) > 0 {
+		out["minuteTime"], out["minuteClose"] = last, rows[len(rows)-1]["close"]
+	}
+	return out, nil
 }
 func book(code string) (obj, error) {
 	return memo("book"+code, 12*time.Second, func() (obj, error) {

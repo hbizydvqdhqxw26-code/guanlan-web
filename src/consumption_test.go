@@ -15,10 +15,10 @@ func TestPeerMinutesKeepIndependentPrices(t *testing.T) {
 	defer func() { dir = old }()
 	const day = "20261211"
 	p := params{"ts_code": "000001.SZ,300750.SZ,600000.SH", "freq": "1min", "start_date": "2026-12-11 09:30:00", "end_date": "2026-12-11 09:30:00"}
-	_, err := cached("ts2stk_mins"+string(toJSON(p))+"ts_code,trade_time,close", 0, func() (table, error) {
+	_, err := cached("ts2stk_mins"+string(toJSON(p))+chartMinuteFields, 0, func() (table, error) {
 		return table{Items: [][]any{
-			{"000001.SZ", p["end_date"], 12.5},
-			{"300750.SZ", p["end_date"], 202.0},
+			{"000001.SZ", p["end_date"], nil, nil, nil, 12.5, nil, nil},
+			{"300750.SZ", p["end_date"], nil, nil, nil, 202.0, nil, nil},
 		}}, nil
 	})
 	if err != nil {
@@ -262,7 +262,7 @@ func TestReplayKeepsPricesWhenAmountMissing(t *testing.T) {
 	state := map[string]*minuteState{code: {ref: 10, up: 11, down: 9}}
 	for i, value := range []float64{50, 0, 200} {
 		g := map[string]minutePoint{code: {Code: code, Close: 11, High: 11, Amount: value, MissingAmount: i == 1}}
-		r := processMinute("10:00", g, state, 0)
+		r := processTestInterval("10:00", g, state, 0)
 		if r["up"] != 1 || r["atUp"] != 1 {
 			t.Fatal(r)
 		}

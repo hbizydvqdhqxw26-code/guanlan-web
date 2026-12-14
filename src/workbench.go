@@ -401,7 +401,7 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 		// A missing price set does not revoke dated listing identities.
 		f = &frame{date: day, replay: p.Has("until"), stats: obj{"sampleOnly": true, "error": err.Error()}}
 	} else if d != nil {
-		f = &frame{identity: d.identity, date: day, rows: d.Rows, stats: d.Summary,at:d.observedAt}
+		f = &frame{identity: d.identity, date: day, rows: d.Rows, stats: d.Summary, at: d.observedAt}
 		formal = d.Pools
 	}
 	if stamp != "" && f.at != stamp {
@@ -418,7 +418,7 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 func (c chartWindow) deskMinute() (obj, error) {
 	var out obj
 	if c.index {
-		series, err := minuteIndex(c.code, c.day, c.until, c.live || c.anchor==c.day && c.day==today())
+		series, err := minuteIndex(c.code, c.day, c.until, c.live || c.anchor == c.day && c.day == today())
 		if err != nil {
 			return nil, err
 		}
@@ -459,7 +459,10 @@ func (c chartWindow) deskMinute() (obj, error) {
 	}
 	out["anchor"], out["requested"] = c.anchor, now().Format(time.DateTime)
 	if c.at != "" {
-		out["at"], out["asOf"] = c.at, c.until+":00"
+		out["at"] = c.at
+		if rows, ok := out["rows"].([]obj); ok && len(rows) > 0 {
+			out["asOf"] = str(rows[len(rows)-1]["time"]) + ":00"
+		}
 	}
 	return out, nil
 }
@@ -579,40 +582,20 @@ func peerMinutes(f *frame, until string, codes []string) (obj, error) {
 		}
 		grid[code][k] = point
 	}
+	// A board may ask the live single-code endpoint for a bounded
+	// subset only if the batched history did not supply any points.
+	liveBudget := 8
 	for batch := range slices.Chunk(codes, batchSize(len(times))) {
-		t, e := ts("stk_mins", params{"ts_code": strings.Join(batch, ","), "freq": "1min", "start_date": iso(day) + " 09:30:00", "end_date": iso(day) + " " + until + ":00"}, "ts_code,trade_time,close", ttl(day))
-		if e != nil {
-			for _, c := range batch {
-				errs[c] = "该批未返回分钟"
+		keys := stockMinutes(batch, day, 1)
+		assets, _, _ := readMinuteAssets(keys, minuteRead{from: "09:30", through: until, batch: true})
+		for i, k := range keys {
+			t, _ := k.view(assets[i], until)
+			if len(t.Items) == 0 && liveBudget > 0 && !f.replay && f.end != "" && day == today() {
+				liveBudget--
+				t, _, _ = readMinuteDay(k.code, day, until, true, false)
 			}
-			continue
-		}
-		for _, r := range t.Items {
-			code, stamp := str(r[0]), str(r[1])
-			if len(stamp) != 19 || stamp[:10] != iso(day) || !slices.Contains(batch, code) || stamp[16:] != ":00" {
-				return nil, fmt.Errorf("同组分钟日期或证券不符")
-			}
-			k := stamp[11:16]
-			if !slices.Contains(times, k) || grid[code][k] != nil {
-				return nil, fmt.Errorf("同组分钟重复或越界")
-			}
-			add(code, k, r[2])
-		}
-	}
-	if !f.replay && f.end != "" {
-		n := 0
-		for _, c := range codes {
-			if len(grid[c]) > 0 || n >= 8 {
-				continue
-			}
-			n++
-			if v, e := intraday(day, c, until, !f.replay && day==today()); e == nil {
-				for _, r := range v["rows"].([]obj) {
-					k := str(r["time"])
-					if slices.Contains(times, k) {
-						add(c, k, r["close"])
-					}
-				}
+			for _, r := range t.Items {
+				add(k.code, str(r[1])[11:16], r[5])
 			}
 		}
 	}
