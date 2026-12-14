@@ -362,20 +362,7 @@ func serve() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go stream.run(ctx)
-	go func() {
-		var done string
-		for {
-			days, e := calendar()
-			if e == nil && days[0] != done && session(days)["preferLive"] != true {
-				if _, err := dayFor(days[0]); err == nil {
-					done = days[0]
-				} else {
-					log.Print(err)
-				}
-			}
-			time.Sleep(5 * time.Minute)
-		}
-	}()
+	go stream.runMaintenance(ctx)
 	return s.Serve(ln)
 }
 func main() {

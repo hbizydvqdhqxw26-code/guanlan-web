@@ -102,12 +102,18 @@ function Body({s,metrics}:{s:Snapshot;metrics:MetricRow[]}){
   const sealToday = useMemo(() => pulseSealRateSeries(pulse.data?.today), [pulse.data?.today])
   const sealPrev = useMemo(() => pulseSealRateSeries(pulse.data?.prev), [pulse.data?.prev])
 
-  const errs=d.missing?.length?'缺少 '+d.missing.join('、'):''
+  const names: Record<string,string> = {zt: '涨停', zb: '炸板', dt: '跌停', yzt: '昨板'}
+  const errs = [
+    d.missing?.length && '待补 ' + d.missing.map(k => names[k] ?? k).join('、'),
+    d.poolError && '今日名单不全',
+    d.priorError && '昨板名单不全',
+    d.heightCount != null && (d.knownHeight ? '已知最高 ' + d.knownHeight + ' 板，' : '') + '板位已知 ' + d.heightCount + '/' + d.ztCount,
+  ].filter(Boolean).join(' · ')
   return (
     <>
       {errs && (
         <PanelStatusBar tone="partial">
-          {errs}（其余已取池照常展示）
+          {errs}
         </PanelStatusBar>
       )}
 
@@ -232,8 +238,9 @@ function Body({s,metrics}:{s:Snapshot;metrics:MetricRow[]}){
               {/* 右栏：上主线题材/行业，下自适应盘中情绪脉冲 */}
               <div className="flex min-w-0 flex-col gap-4 @[640px]:col-span-6">
                 <div className="flex flex-wrap gap-3 text-[11px] text-muted">
-                  {d.yzt&&<button className="text-link hover:underline" data-yesterday onClick={()=>pick('昨日涨停 · 全部有效样本',d.yzt!)}>昨板 {d.yztCount} 家 · 晋级 {d.promotion==null?'—':d.promotion.toFixed(1)+'%'}</button>}
-                  {!!d.excluded?.length&&<button onClick={()=>pick('昨板未纳入',d.excluded!)}>未纳入 {d.excluded.length}</button>}
+                  {d.yzt&&<button className="text-link hover:underline" data-yesterday onClick={()=>pick('昨日涨停 · 全部成员',d.yzt!)}>昨板 {d.yztCount} 家 · 晋级 {d.promotion==null?'—':d.promotion.toFixed(1)+'%'}{d.promotionBase != null && d.promotionBase !== d.yztCount && '（可判定 '+d.promotionBase+'）'}</button>}
+                  {d.yzt && <span data-premium>溢价 {d.premium == null ? '—' : d.premium.toFixed(2)+'%'} · 可比 {d.premiumBase ?? 0}/{d.yztCount}</span>}
+                  {!!d.excluded?.length&&<button onClick={()=>pick('昨板 · 暂无可比涨幅',d.excluded!)}>待定 {d.excluded.length}</button>}
                   {s.estimated&&<span>当刻价格推算 · 非正式池</span>}
                 </div>
                 <section className="flex flex-1 flex-col gap-1.5 border-t border-row-line pt-2.5">

@@ -88,6 +88,41 @@ func clipDayBars(t table, code, day, until, freq string, tail func() (table, err
 	return result, nil
 }
 
+// An unpinned closing query tries the published minutes first, then
+// retains the last curve from the same session. A replay never reads it.
+func readMinuteDay(code, day, until string, current, index bool) (table, string, error) {
+	api, feed := "rt_min", "stk_mins"
+	if index {
+		api, feed = "rt_idx_min", "idx_mins"
+	}
+	closing := current && until == "15:00"
+	var retained table
+	if current {
+		retained = observedMinutes(day, code, index, table{})
+	}
+	if !closing && (current || daySequence(day, until)) {
+		if t, e := realtimeMinutes(api, code, day, until, current); e == nil {
+			return t, api + "_daily", nil
+		}
+	}
+	var t table
+	var e error
+	if index {
+		t, e = ts(feed, params{"ts_code": code, "freq": "1min", "start_date": iso(day) + " 09:00:00", "end_date": iso(day) + " " + until + ":00"}, indexMinuteFields, ttl(day))
+	} else {
+		t, e = singleMinutes(feed, code, day, until)
+	}
+	if e != nil && closing && len(retained.Items) > 0 {
+		return retained, api + "_daily · 最后观察", nil
+	}
+	if e != nil && closing && now().Format("15:04") < "15:30" {
+		if rt, err := realtimeMinutes(api, code, day, until, true); err == nil {
+			return rt, api + "_daily", nil
+		}
+	}
+	return t, feed, e
+}
+
 func minuteIndex(code, day, until string, live bool) (map[string]obj, error) {
 	directDay := live || daySequence(day, until)
 	age := 10 * time.Minute
@@ -95,12 +130,7 @@ func minuteIndex(code, day, until string, live bool) (map[string]obj, error) {
 		age = 30 * time.Second
 	}
 	return memo(fmt.Sprint("idxmin", code, day, until, directDay, live), age, func() (map[string]obj, error) {
-		if directDay {
-			if t, e := realtimeMinutes("rt_idx_min", code, day, until, live); e == nil {
-				return indexPoints(t, code, day)
-			}
-		}
-		t, e := ts("idx_mins", params{"ts_code": code, "freq": "1min", "start_date": iso(day) + " 09:00:00", "end_date": iso(day) + " " + until + ":00"}, "ts_code,trade_time,close,amount", ttl(day))
+		t, source, e := readMinuteDay(code, day, until, live, true)
 		if e != nil {
 			return nil, e
 		}
@@ -109,7 +139,11 @@ func minuteIndex(code, day, until string, live bool) (map[string]obj, error) {
 				return nil, fmt.Errorf("指数超出观察时点")
 			}
 		}
-		return indexPoints(t, code, day)
+		points, err := indexPoints(t, code, day)
+		if live && err == nil && source == "rt_idx_min_daily" {
+			observedMinutes(day, code, true, t)
+		}
+		return points, err
 	})
 }
 
@@ -165,8 +199,8 @@ func amountChange(cur, prev any) any {
 	}
 	return round((a/num(prev)-1)*100, 2)
 }
-func indexReference(ind obj, prev string, live bool) float64 {
-	if live {
+func indexReference(ind obj, prev string) float64 {
+	if num(ind["prev"]) > 0 {
 		return num(ind["prev"])
 	}
 	bars, _ := ind["bars"].([]obj)
@@ -189,7 +223,7 @@ func findIndex(v obj, code string) obj {
 func pulse(v obj, idx int, quick bool) (obj, error) {
 	day, prev, through := str(v["date"]), str(v["previous"]), str(v["cutoff"])
 	live := v["live"] == true
-	current := live && day == today()
+	current := day == today() && v["replay"] != true
 	code := indices[idx][0]
 	out := obj{"date": day, "previous": prev, "cutoff": through, "phase": v["phase"], "stage": v["stage"], "index": code, "live": live, "step": observationStep, "amountSource": "Tushare idx_mins · 沪指 + 深综指累计（不含北交所）"}
 	if current || daySequence(day, through) {
@@ -218,7 +252,7 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 	if idx == 0 {
 		selected = sh0
 	}
-	prior := indexReference(findIndex(v, code), prev, live)
+	prior := indexReference(findIndex(v, code), prev)
 	if err != nil {
 		out["unavailable"] = err.Error()
 	}

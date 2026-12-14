@@ -9,6 +9,8 @@ import { useStore } from './store'
 import {useVersionedFeed} from './useVersionedFeed'
 export type Envelope = { code?: string; at?: string; date: string; cutoff: string; anchor: string; aggregate?: boolean; compareFrom?: string; asOf?: string }
 export type Quote = Stock & {
+  updated?: boolean
+  sourceTime?: string
   prev?: number
   ratio?: number | null
   volume_ratio_rt?: number | null

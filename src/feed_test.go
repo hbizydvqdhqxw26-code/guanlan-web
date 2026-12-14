@@ -73,7 +73,7 @@ func TestPublishAndRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		at, end string
 		due     bool
-	}{{"09:29:59", "", false}, {"09:30:00", "", true}, {"11:30:01", "11:29:58", false}, {"11:31:00", "11:30:00", false}, {"13:00:00", "11:30:00", true}, {"15:00:01", "14:59:59", true}, {"15:02:00", "15:00:00", false}} {
+	}{{"09:29:59", "", false}, {"09:30:00", "", true}, {"11:30:01", "11:29:58", true}, {"11:31:00", "11:30:00", true}, {"12:10:00", "11:30:00", false}, {"12:55:00", "11:30:00", true}, {"15:30:00", "15:00:00", false}, {"13:00:00", "11:30:00", true}, {"15:00:01", "14:59:59", true}, {"15:02:00", "15:00:00", true}} {
 		at, _ := time.ParseInLocation(time.DateTime, "2026-12-11 "+tc.at, sh)
 		d := sessionDate(at)
 		test := quoteFeed{state: obj{"date": d, "phase": "盘中"}}
@@ -95,7 +95,7 @@ func TestStrictBatch(t *testing.T) {
 	}
 	for _, mode := range []string{"ok", "duplicate", "missing", "more", "bad"} {
 		calls := 0
-		_, e := fetchBatch(codes, func(_ string, p params, fields string) (table, error) {
+		partial, e := fetchBatch(codes, func(_ string, p params, fields string) (table, error) {
 			calls++
 			v := table{Fields: strings.Split(fields, ",")}
 			for _, c := range strings.Split(p["ts_code"], ",") {
@@ -117,6 +117,9 @@ func TestStrictBatch(t *testing.T) {
 			}
 			return v, nil
 		})
+		if mode == "more" && (!partial.Has_more || len(partial.Items) != len(codes)) {
+			t.Fatal("lost returned codes on a truncated page")
+		}
 		if calls != 2 || (mode == "ok") != (e == nil) {
 			t.Fatal(mode, calls, e)
 		}

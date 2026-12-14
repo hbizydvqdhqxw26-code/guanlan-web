@@ -20,8 +20,9 @@ import (
 var dir string
 var sh = time.FixedZone("CST", 8*3600)
 
-func now() time.Time { return time.Now().In(sh) }
-func today() string  { return now().Format("20060102") }
+var now = func() time.Time { return time.Now().In(sh) }
+
+func today() string { return now().Format("20060102") }
 func shift(day string, n int) string {
 	t, _ := time.Parse("20060102", day)
 	return t.AddDate(0, 0, n).Format("20060102")
@@ -117,9 +118,11 @@ func save(path string, b []byte) error {
 	}
 	return os.Rename(file.Name(), path)
 }
-func cached[T any](key string, ttl time.Duration, f func() (T, error)) (T, error) {
+func cachePath(key string) string {
 	hash := sha256.Sum256([]byte(key))
-	path := filepath.Join(dir, fmt.Sprintf("%x.gz", hash[:16]))
+	return filepath.Join(dir, fmt.Sprintf("%x.gz", hash[:16]))
+}
+func readCached[T any](path string, ttl time.Duration) (T, bool) {
 	if s, e := os.Stat(path); e == nil && (ttl == 0 || time.Since(s.ModTime()) < ttl) {
 		var x T
 		if b, e := os.ReadFile(path); e == nil {
@@ -127,10 +130,18 @@ func cached[T any](key string, ttl time.Duration, f func() (T, error)) (T, error
 				defer r.Close()
 				if json.NewDecoder(r).Decode(&x) == nil {
 					reads.Add(1)
-					return x, nil
+					return x, true
 				}
 			}
 		}
+	}
+	var zero T
+	return zero, false
+}
+func cached[T any](key string, ttl time.Duration, f func() (T, error)) (T, error) {
+	path := cachePath(key)
+	if x, ok := readCached[T](path, ttl); ok {
+		return x, nil
 	}
 	v, e := f()
 	if e == nil {
@@ -158,6 +169,9 @@ func ts(name string, p params, fields string, ttl time.Duration) (table, error) 
 			}
 			return v, nil
 		})
+	}
+	if t, ok := settledTable(name, p, fields); ok {
+		return t, nil
 	}
 	datasetReads.add(name)
 	miss := false
@@ -196,12 +210,18 @@ func ts(name string, p params, fields string, ttl time.Duration) (table, error) 
 		}
 		return v, nil
 	}
-	// Today's cross-sections can still be incomplete. Cache only in the
-	// existing per-dataset memo, never as an immutable historical file.
-	if p["trade_date"] == today() && (name == "daily" || name == "daily_basic" || name == "limit_list_d" || name == "moneyflow_dc") {
+	// The producer alone writes today's official cross-sections and
+	// per-instrument closing windows to the same cache used by history.
+	key := "ts2" + closeRequest{name, p, fields}.key()
+	if closingRequest(name, p, fields) {
+		// A chart can reopen after the day's last sweep. Keep the last
+		// accepted version available even before the next maintenance pass.
+		if saved, ok := readCached[table](cachePath(key), 0); ok && strings.Join(saved.Fields, ",") == fields && len(saved.Items) > 0 {
+			return saved, nil
+		}
 		return load()
 	}
-	result, err := cached("ts2"+name+string(toJSON(p))+fields, ttl, load)
+	result, err := cached(key, ttl, load)
 	if !miss && err == nil {
 		rawHits.add(name)
 	}

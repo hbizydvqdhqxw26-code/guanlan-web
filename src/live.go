@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+const fundFields = "trade_date,ts_code,name,pct_change,net_amount,net_amount_rate,buy_sm_amount"
+
 func live() (obj, error) {
 	snap, e := latest()
 	if e != nil {
@@ -29,7 +31,7 @@ func live() (obj, error) {
 func stockFunds(day string) (map[string]obj, error) {
 	return memo("fundRows"+day, postTTL(day, 15*time.Minute), func() (map[string]obj, error) {
 		t, e := memo("funds"+day, postTTL(day, 15*time.Minute), func() (table, error) {
-			return ts("moneyflow_dc", params{"trade_date": day}, "trade_date,ts_code,name,pct_change,net_amount,net_amount_rate,buy_sm_amount", ttl(day))
+			return ts("moneyflow_dc", params{"trade_date": day}, fundFields, ttl(day))
 		})
 		if e != nil {
 			return nil, e
@@ -55,10 +57,7 @@ func flow(day, direction string) (obj, error) {
 		if e != nil {
 			return nil, e
 		}
-		d, e := dayFor(day)
-		if e != nil && !closingObservation(day, nil) {
-			return nil, e
-		}
+		d, _ := dayFor(day)
 		if d == nil {
 			d = &dayData{Summary: obj{"sampleOnly": true}}
 		}

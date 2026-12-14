@@ -132,6 +132,10 @@ func (t *tableFacts) row(c string) *securityRow {
 		}
 	} else {
 		r.Code = c
+		if old, ok := t.carried[c]; ok && r.suspended != true {
+			r.retained = true
+			r.seenHigh = old.seenHigh
+		}
 		r.basis(t.u, t.refs[c], t.live())
 		if row := t.withoutTrade[c]; row != nil {
 			var basic quote

@@ -14,6 +14,9 @@ import (
 )
 
 type quote struct {
+	observedAt                                                   string
+	seenHigh                                                     float64 // Evidence, not necessarily the high of a complete interval.
+	retained                                                     bool
 	stamp, rawMinute, sourceTime, barThrough                     string
 	RefSource                                                    string
 	FirstDay, NoPct                                              bool
@@ -26,13 +29,14 @@ type quote struct {
 	Turn, Ratio, Cap, TotalCap, PE, PB                           *float64
 }
 type dayData struct {
-	identity *universe
-	Rows     []quote
-	ByCode   map[string]int
-	Summary  obj
-	Sectors  []obj
-	Pools    poolSet
-	Catalog  string
+	observedAt string // version of any retained quotes in a closing lookup
+	identity   *universe
+	Rows       []quote
+	ByCode     map[string]int
+	Summary    obj
+	Sectors    []obj
+	Pools      poolSet
+	Catalog    string
 }
 
 // OHLC and traded volume do not require a previous price. A listing-day
@@ -91,14 +95,17 @@ func markListing(r obj, price float64) {
 
 func (q quote) describeClose(day string, r obj) {
 	if q.stamp != "" {
-		r["priceSource"] = "rt_k"
+		r["priceSource"], r["final"] = "rt_k", false
+		if q.observedAt != "" {
+			r["observedAt"], r["updated"] = q.observedAt, !q.retained
+		}
 		if q.sourceTime != "" {
 			r["observedThrough"], r["sourceTime"] = iso(day)+" "+q.stamp, q.sourceTime
 		} else {
 			r["tradeTime"] = iso(day) + " " + q.stamp
 		}
-	} else if q.Open > 0 {
-		r["priceSource"] = "daily"
+	} else if q.Close > 0 {
+		r["priceSource"], r["final"] = "daily", true
 	}
 }
 
@@ -319,8 +326,8 @@ func (d *dayData) summarizeDay(bands table) {
 		if i, ok := d.ByCode[str(r[0])]; ok {
 			q := &d.Rows[i]
 			up, down := limitPrices(r)
-			if known, _, upper, lower := priceState(q.Close, q.High, up, down); known {
-				q.classifyBin(upper, lower)
+			if e := q.events(up, down, unbounded(r)); up > 0 && e.upper != nil {
+				q.classifyBin(e.upper == true, e.lower == true)
 			}
 		}
 	}

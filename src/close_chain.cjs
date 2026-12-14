@@ -1,0 +1,97 @@
+const {chromium}=require(process.env.PW || 'playwright')
+const assert=require('node:assert/strict')
+const {execFileSync}=require('node:child_process')
+const [, ,base,order,exe]=process.argv
+const shuffled=order==='true'
+;(async()=>{
+ const browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-background-networking']})
+ try {
+ const page=await browser.newPage({viewport:{width:2360,height:1510}})
+ page.setDefaultTimeout(8000)
+ const errors=[];page.on('pageerror',e=>errors.push(String(e)))
+ const panel=name=>page.locator('[data-panel="'+name+'"]').first()
+ await page.goto(base,{waitUntil:'domcontentloaded'})
+ await page.getByText('盘中盯盘',{exact:true}).first().click()
+ await panel('分时').waitFor()
+ await page.getByText('行情排行',{exact:true}).first().click()
+ const request=async(route,args={})=>{
+  const res=await page.request.get(base+'/api/'+route,{params:args})
+  const web=await res.json()
+  assert(res.ok(),JSON.stringify(web).slice(0,120))
+  const cli=JSON.parse(execFileSync(exe,[route,...Object.entries(args).map(([k,v])=>k+'='+v)],{encoding:'utf8',maxBuffer:4194304}))
+  assert.deepEqual(cli,web,route+' CLI differs from HTTP')
+  return web
+ }
+ const times=['14:59','15:00','15:02','15:10','15:15','15:20','15:30','15:40','16:00','16:10']
+ const original=await page.evaluate(()=>performance.timeOrigin)
+ for (let k=0;k<times.length;k++) {
+  const time=times[k]
+  if(k>0){
+   const res=await page.request.post(base+'/advance?step='+k)
+   assert(res.ok())
+   const notice=await res.json()
+   if(k>=6)assert.equal(notice.sync,'maintenance')
+  }
+  const obs=await request('observe',{panels:'1'})
+  const tab=await request('desk',{view:'stocks'})
+  const minute=await request('desk',{view:'minute',code:'300750.SZ'})
+  const ix=obs.indices[0],sent=obs.emotion
+  const price=c=>tab.rows.find(r=>r.code===c).close
+  const a=k>=(shuffled?7:3)?11:10.7,b=k===9?208:k>=8?205:k>=4?204:k>=2?203:202
+  const pool=k>=(shuffled?5:4), history=k>=(shuffled?4:5)
+  const index=k>=(shuffled?3:7)?4002.50:k>=2?4001.23:4000, line=k===9?208:history?205:202
+  const funds=k>=(shuffled?4:3)
+  const avg=k===9?205:history?203.5:202
+  assert.deepEqual([price('000001.SZ'),price('300750.SZ'),ix.close,minute.minuteClose,minute.rows.at(-1).avg,sent.ztCount,sent.yztCount],[a,b,index,line,avg,+pool,2],time)
+  if(k)assert(obs.observed.length)
+  if(pool){
+   const screen=await request('screen',{view:'table',fields:'code,in_zt,in_yzt,promoted,main_net',sort:'code',order:'asc'})
+   assert.deepEqual(screen.rows.map(r=>r.promoted),[true,false])
+   assert.equal(screen.rows[1].main_net,43210000)
+   if(a!==11)assert.equal(sent.zt[0].close,undefined)
+   if(k<8)assert.equal(sent.yzt.find(r=>r.code==='300750.SZ').pct,undefined)
+  }
+  if(funds)assert.equal((await request('flow')).rows[0].net,43210000)
+  if(history){
+   const chart=await request('chart',{code:'300750.SZ',period:'1',studies:'{"ma":{"p1":2}}'})
+   assert.equal(chart.series.ma.s1.at(-1),avg)
+  }
+  if(k>=2){
+   const trend=await request('trend',{panels:'1'})
+   assert.equal(trend.indices[0].price,index)
+   if(k>=3)assert.equal(trend.indices[0].points.at(-1)?.price,3998)
+   else assert.equal(trend.indices[0].points.length,0)
+   assert.equal(trend.amount.last_time,undefined)
+  }
+  if(k===9)assert.equal(sent.premium,7)
+  const expected={
+   '大盘温度':[index.toLocaleString('en-US',{minimumFractionDigits:2}),...(index===4001.23?['0.00%']:[])],
+   '行情排行':[a.toFixed(2),b.toFixed(2),((b-200)/2).toFixed(2)+'%'],
+   '分时':[line.toFixed(2),avg.toFixed(2),history?'15:00':'14:59'],
+   '短线情绪':['昨板 2 家','可比 '+sent.premiumBase+'/2',pool?'晋级 50.0%':'触板未封',...(k===9?['溢价 7.00%']:[])],
+   '涨跌分布':[obs.market.median.toFixed(2)+'%'],
+   '资金流向':funds?['宁德时代','4321']:['宁德时代'],
+   '板块成分股':['宁德时代'],
+   '板块排行':['电池'],
+   '异动观察':['高点回落']
+  }
+  try{
+   await page.waitForFunction(expected=>Object.entries(expected).every(([name,values])=>{
+    const panel=document.querySelector('[data-panel="'+name+'"]')
+    return panel && values.every(v=>panel.innerText.includes(v))
+   }),expected,{timeout:5500})
+   if(a===11&&k<8)await page.getByText(/正式样本 1\/2/).first().waitFor({timeout:3000})
+  }catch(e){
+   for (const [name,values] of Object.entries(expected)){
+    const text=await panel(name).innerText()
+    const missing=values.filter(v=>!text.includes(v))
+    if(missing.length)console.log(time,name,missing,text.replace(/\s+/g,' ').slice(0,300))
+   }
+   throw e
+  }
+  assert.equal(await page.evaluate(()=>performance.timeOrigin),original)
+  console.log(time,'CLI HTTP Chrome',a,b,index,line,avg,sent.premiumBase)
+ }
+ assert.deepEqual(errors,[])
+ } finally{await browser.close()}
+})().catch(e=>{console.error(e);process.exitCode=1})

@@ -28,9 +28,9 @@ func TestRankingLiveFacts(t *testing.T) {
 	f.applyLiveFacts(directory{Names: map[string]security{
 		"300750.SZ": {Industry: "电气设备", Spell: "NDSD"},
 	}})
-	old, oldMem := stream.partial, mem
-	t.Cleanup(func() { stream.partial, mem = old, oldMem })
-	stream.partial, mem = f, map[string]*entry{}
+	old, oldMem := stream.frames, mem
+	t.Cleanup(func() { stream.frames, mem = old, oldMem })
+	stream.frames, mem = []*frame{f}, map[string]*entry{}
 	out, err := workQuery([]string{day, shift(day, -1)}, day, url.Values{"view": {"stocks"}, "asof": {stamp}})
 	if err != nil {
 		t.Fatal(err)

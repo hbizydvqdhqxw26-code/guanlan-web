@@ -5,11 +5,13 @@ import { iso } from './backend'
 
 export type Notice = {
   version: number
+  revision?: number
+  phase?: string
   disconnected?: boolean
   date?: string
   day?: string
   at?: string
-  sampleAt?: string
+  sampleOnly?: boolean
   preferLive?: boolean
   stale?: boolean
   staleCodes?: number
@@ -21,6 +23,10 @@ export type Notice = {
 
 // One connection per visible current workspace. A reconnect always receives the latest version.
 export const CurrentSession = createContext(false)
+export function wakeClosingFeeds() {
+  wakeActiveFeeds((key) => /^web:(observe|trend|desk|screen|chart|cycle|pulse):/.test(key)
+    && key !== 'web:desk:watchlist' && !key.includes('"until":"') && !key.includes('"asof":"'))
+}
 export function FeedNotice() {
   const active = useContext(CurrentSession)
   const { snapshot, point, notice: latest, setNotice } = useScene()
@@ -29,7 +35,7 @@ export function FeedNotice() {
   useEffect(() => {
     if (!active) return
     let link: EventSource | undefined,
-      last = ''
+      last = '', closed = '', timer: number | undefined
     const connect = () => {
       link?.close()
       if (document.hidden) return
@@ -41,6 +47,17 @@ export function FeedNotice() {
         if (source !== link) return
         const n: Notice = JSON.parse(ev.data)
         setNotice(n)
+        if (n.date === point.date && n.phase === '已收盘') {
+          const id = [n.date, n.at, n.revision].join('|')
+          if (id !== closed) {
+            if (!closed) window.dispatchEvent(new Event('market-calendar'))
+            closed = id
+            // Coalesce adjacent commits. An in-flight feed queues one trailing read.
+            window.clearTimeout(timer)
+            timer = window.setTimeout(wakeClosingFeeds, 60)
+          }
+          return
+        }
         if (n.date && (n.date !== point.date || !n.preferLive)) {
           window.dispatchEvent(new Event('market-calendar'))
           return
@@ -61,6 +78,7 @@ export function FeedNotice() {
     return () => {
       link?.close()
       link = undefined
+      window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', connect)
     }
   }, [active, point.date, setNotice])
@@ -98,13 +116,14 @@ export function MarketAlerts() {
     notice?.disconnected && '行情通知中断，正在重连',
     (notice?.stale ?? (s?.live && s.current === false && (s.phase === '盘中' || s.phase === '午休'))) && '行情已过期',
     !!notice?.staleCodes && '部分源时间异常',
-    (s?.sampleOnly || coverage?.truncated || coverage?.state === 'partial' || notice?.sampleAt) && '样本不全',
+    (s?.sampleOnly || coverage?.truncated || coverage?.state === 'partial' || notice?.sampleOnly) && '样本不全',
     s?.market.error && '当日日线未到',
     error && ((snapshot.error || notice?.error ? '更新失败 · ' : '部分数据 · ') + error),
   ].filter(Boolean)
   const phase = s?.replay ? '回放' : s?.stage || s?.phase
   const covered = coverage?.valid ?? s?.market.traded ?? s?.market.total
   const expected = coverage?.expected
+  const daily = s?.closeStatus?.daily
   return (
     <div className="num flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
       <span className="font-medium text-fg">
@@ -114,6 +133,7 @@ export function MarketAlerts() {
         {!s && !snapshot.error && ' 读取交易日行情…'}
       </span>
       {covered != null && <span>已覆盖 {covered.toLocaleString('zh-CN')}{expected ? '/' + expected.toLocaleString('zh-CN') : ''}</span>}
+      {s?.live && s.phase === '已收盘' && <span>最后观察{daily?.valid ? ' · 正式样本 ' + daily.valid + '/' + daily.expected : ' · 日线待发布'}</span>}
       {!!warnings.length && (
         <strong role="alert" className="rounded-ctl bg-warn-bg px-2 py-1 text-warn ring-1 ring-warn/20">
           {warnings.join(' · ')}

@@ -127,7 +127,7 @@ func addOfficialClose(out obj, day, code string) {
 
 // Cutoff and ordinary observations may share raw minutes, never a daily close.
 func minuteObservation(day, code, until string, live, replay bool) (obj, error) {
-	out, err := intraday(day, code, until, live)
+	out, err := intraday(day, code, until, live || !replay && day == today())
 	if err == nil && !live && !replay && until == "15:00" {
 		out = maps.Clone(out)
 		addOfficialClose(out, day, code)
@@ -142,25 +142,16 @@ func intraday(day, code, until string, live bool) (obj, error) {
 		age = 30 * time.Second
 	}
 	return memo(fmt.Sprint("minutes", day, code, until, directDay, live), age, func() (obj, error) {
-		var r table
-		var rawTimes map[string]string
-		var e error
-		source := "Tushare stk_mins"
-		if directDay {
-			r, e = realtimeMinutes("rt_min", code, day, until, live)
-			if e == nil {
-				source = "Tushare rt_min_daily"
-			}
-		}
-		if len(r.Items) == 0 {
-			r, e = singleMinutes("stk_mins", code, day, until)
-			source = "Tushare stk_mins"
-			r, rawTimes = regularMinutes("stk_mins", code, "1", r)
-			r.Items = slices.Clone(r.Items)
-		}
+		r, feed, e := readMinuteDay(code, day, until, live, false)
 		if e != nil {
 			return nil, e
 		}
+		source := "Tushare " + feed
+		var rawTimes map[string]string
+		if feed == "stk_mins" {
+			r, rawTimes = regularMinutes(feed, code, "1", r)
+		}
+		r.Items = slices.Clone(r.Items)
 		slices.SortFunc(r.Items, func(a, b []any) int { return cmp.Compare(str(a[1]), str(b[1])) })
 		var rows []obj
 		builds.Add(1)
@@ -185,6 +176,9 @@ func intraday(day, code, until string, live bool) (obj, error) {
 				x["avg"] = round(avg, 3)
 			}
 			rows = append(rows, x)
+		}
+		if live && feed == "rt_min_daily" {
+			observedMinutes(day, code, false, r)
 		}
 		out := obj{"date": day, "code": code, "rows": rows, "source": source, "cutoff": until}
 		if len(rows) > 0 && num(rows[len(rows)-1]["close"]) > 0 {

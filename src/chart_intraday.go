@@ -17,19 +17,22 @@ func (c *chartWindow) bindFrame(f *frame) error {
 	}
 	c.tick = quote{}
 	c.at = f.at
-	c.until = min(c.until, f.end[:5])
-	for _, q := range f.rows {
-		if q.Code != c.code {
-			continue
+	end := f.end
+	if q, ok := f.carried[c.code]; ok {
+		end = max(end, q.stamp)
+	}
+	if c.index {
+		for _, i := range f.index {
+			if i["code"] == c.code {
+				end = max(end, str(i["time"]))
+			}
 		}
-		if len(q.stamp) != 8 || q.stamp > f.end || q.stamp < "09:25:00" || (q.stamp > "11:30:00" && q.stamp < "13:00:00") {
-			break
+	}
+	c.until = min(c.until, end[:5])
+	if q, ok := f.lookup(c.code); ok && len(q.stamp) == 8 && q.stamp <= end && q.stamp >= "09:25:00" && (q.stamp <= "11:30:00" || q.stamp >= "13:00:00") {
+		if t, e := time.Parse(time.DateTime, iso(c.day)+" "+q.stamp); e == nil && (len(f.at) < 19 || t.Format(time.DateTime) <= f.at[:19]) {
+			c.tick = q
 		}
-		if t, e := time.Parse(time.DateTime, iso(c.day)+" "+q.stamp); e != nil || (len(f.at) >= 19 && t.Format(time.DateTime) > f.at[:19]) {
-			break
-		}
-		c.tick = q
-		break
 	}
 	if c.index {
 		for _, ix := range f.index {
@@ -261,7 +264,11 @@ func (c chartWindow) metadata(data chartSeries) obj {
 		out["at"] = c.at
 	}
 	if c.tick.Close > 0 {
-		out["quote"] = obj{"price": c.tick.Close, "time": c.tick.stamp}
+		price := obj{"price": c.tick.Close, "time": c.tick.stamp}
+		if c.tick.observedAt != "" {
+			c.tick.describeClose(c.day, price)
+		}
+		out["quote"] = price
 	}
 	if c.minute() {
 		out["minuteStatus"] = "closed"

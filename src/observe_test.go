@@ -12,7 +12,7 @@ func TestFeedback(t *testing.T) {
 	attachPrior(&p, []poolRow{{C: "000001", Lbc: 1}, {C: "000002", Lbc: 2}, {C: "000003", Lbc: 1}, {C: "000004", Lbc: 4}, {C: "000005", Lbc: 3}}, map[string]float64{"000001.SZ": -10, "000002.SZ": 10, "000003.SZ": 0, "000005.SZ": -2})
 	s := poolSummary("20261210", p)
 	r := s["rungs"].([]obj)
-	if len(r) != 5 || r[3]["avg"] != -5.0 || r[3]["broken"] != true || r[3]["rate"] != 0.0 || r[2]["rate"] != 100.0 || r[0]["rate"] != nil || s["promotion"] != 25.0 || len(s["excluded"].([]obj)) != 1 || s["premium"] != -0.5 {
+	if len(r) != 5 || r[3]["avg"] != -5.0 || r[3]["broken"] != true || r[3]["rate"] != 0.0 || r[2]["rate"] != 100.0 || r[0]["rate"] != 0.0 || s["promotion"] != 20.0 || s["premiumBase"] != 4 || s["yztCount"] != 5 || len(s["excluded"].([]obj)) != 1 || s["premium"] != -0.5 {
 		t.Fatal(s)
 	}
 	out := s["outcomes"].(map[string]int)

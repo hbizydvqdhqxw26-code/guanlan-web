@@ -208,34 +208,39 @@ func TestSessionHoldsWithoutBoundaryPrint(t *testing.T) {
 		supply("11:27:19", 11)
 		step("11:29:48", "盘中", 2)
 		morning := q.frames[0]
-		step("11:30:12", "午休", 2)
-		step("11:54:23", "午休", 2)
-		step("12:59:51", "午休", 2)
+		step("11:30:12", "午休", 3)
+		step("11:30:25", "午休", 3)
+		step("11:54:23", "午休", 4)
+		step("12:10:00", "午休", 4)
+		step("12:54:59", "午休", 4)
+		step("12:59:51", "午休", 5)
 		if q.version != 2 || q.frames[0] != morning || q.statusLocked()["stale"] != false {
 			t.Fatal("lost lunch", q.state)
 		}
-		step("13:00:13", "盘中", 3)
+		step("13:00:13", "盘中", 6)
 		if q.version != 2 || q.frames[0] != morning {
 			t.Fatal("manufactured a trade at reopening")
 		}
 		supply("13:00:43", 10.2)
-		step("13:00:48", "盘中", 4)
+		step("13:00:48", "盘中", 7)
 		if q.version != 3 || q.frames[0].base != nil || q.frames[0].coverage.Valid != 2 {
 			t.Fatal(q.state)
 		}
 		supply("13:06:55", 10.4)
-		step("13:07:01", "盘中", 5)
+		step("13:07:01", "盘中", 8)
 		same := obj{}
 		q.frames[0].changes("000001.SZ", same)
 		if same["deltaPct"] != 0.0 || same["deltaSeconds"] != 372 || same["deltaAmount"] != 0.0 {
 			t.Fatal("quiet member", same)
 		}
 		supply("14:56:46", 10.8)
-		step("14:58:17", "盘中", 6)
+		step("14:58:17", "盘中", 9)
 		supply("14:59:49", 10.7)
-		step("15:00:12", "已收盘", 7)
-		step("15:06:40", "已收盘", 7)
-		step("16:03:17", "已收盘", 7)
+		step("15:00:12", "已收盘", 10)
+		step("15:00:22", "已收盘", 10)
+		step("15:06:40", "已收盘", 11)
+		step("15:30:00", "已收盘", 11)
+		step("16:03:17", "已收盘", 11)
 		if q.version != 6 || q.frames[0].end != "14:59:49" || q.statusLocked()["stale"] != false || len(q.tape) != 6 {
 			t.Fatal("closing observation lost", q.state)
 		}

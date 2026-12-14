@@ -207,6 +207,7 @@ type coverage struct {
 	amountCount         int
 	// A valid, dated trading reference can survive rejection of the trade.
 	untradedRefs map[string]float64
+	books        [][]any // Identified snapshots without a usable trade.
 }
 
 func (v coverage) err() error {
@@ -255,6 +256,52 @@ func validPrice(open, high, low, close any) bool {
 	}
 	return (high == nil || num(high) >= max(num(open), num(close))) &&
 		(low == nil || num(low) <= num(close) && (open == nil || num(low) <= num(open)))
+}
+
+// Open and last are independent observations. Reject an impossible
+// extreme without removing either observation or the opposite extreme.
+func invalidExtremes(open, high, low, last float64) (badHigh, badLow bool) {
+	badHigh = high < open || high < last
+	badLow = low > last && last > 0 || low > open && open > 0
+	if high > 0 && low > high && !badHigh && !badLow {
+		return true, true
+	}
+	return badHigh, badLow
+}
+
+// Reject individual invalid OHLC fields without modifying the provider's table.
+// A price with positive turnover can still stand on its own.
+func cleanTrade(row []any, start int, live bool) ([]any, bool) {
+	close := row[start+3]
+	if !numberPresent(close) || num(close) <= 0 || row[8] == 0.0 {
+		return row, false
+	}
+	positive := func(x any) bool { return numberPresent(x) && num(x) > 0 }
+	if live && !positive(row[8]) && !positive(row[9]) {
+		return row, false
+	}
+	copied := false
+	clear := func(i int) {
+		if !copied {
+			row = slices.Clone(row)
+			copied = true
+		}
+		row[i] = nil
+	}
+	for _, i := range []int{start, start + 1, start + 2, 8, 9} {
+		if row[i] != nil && !positive(row[i]) {
+			clear(i)
+		}
+	}
+	open, high, low := num(row[start]), num(row[start+1]), num(row[start+2])
+	badHigh, badLow := invalidExtremes(open, high, low, num(close))
+	if high > 0 && badHigh {
+		clear(start + 1)
+	}
+	if badLow {
+		clear(start + 2)
+	}
+	return row, true
 }
 
 // Row identity is independent of how recently this instrument traded.
@@ -356,16 +403,22 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			issue(c)
 			continue
 		}
-		o, h, l, close, ref := r[2], r[3], r[4], r[5], r[6]
+		start, ref := 2, r[6]
 		if rt {
-			o, h, l, close, ref = r[4], r[5], r[6], r[7], r[3]
+			start, ref = 4, r[3]
+			if prior != nil {
+				raw := v.sourceTimes[c]
+				if raw == "" {
+					raw = str(r[2])
+				}
+				if raw < prior.depth[c].label() {
+					v.BadTime++
+					issue(c)
+					continue
+				}
+			}
 		}
-		if rt && prior != nil && str(r[2]) < prior.depth[c].Time {
-			v.BadTime++
-			issue(c)
-			continue
-		}
-		valid := validPrice(o, h, l, close) && r[8] != 0.0
+		r, valid := cleanTrade(r, start, rt)
 		if (u.suspended[c] || !valid) && numberPresent(ref) && num(ref) > 0 {
 			if v.untradedRefs == nil {
 				v.untradedRefs = map[string]float64{}
@@ -388,6 +441,9 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			v.amountCount++
 		}
 		if !valid {
+			if rt {
+				v.books = append(v.books, r)
+			}
 			v.Invalid++
 			if prior != nil && prior.executed(c) {
 				v.Conflicts++
@@ -395,7 +451,7 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			issue(c)
 			continue
 		}
-		if o == nil || h == nil || l == nil {
+		if r[start] == nil || r[start+1] == nil || r[start+2] == nil {
 			v.Invalid++
 			issue(c)
 		}
@@ -440,6 +496,9 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 	return v
 }
 func (f *frame) executed(c string) bool {
+	if _, ok := f.carried[c]; ok {
+		return true
+	}
 	if f.sample != nil {
 		_, ok := f.sample.rows[c]
 		return ok

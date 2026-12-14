@@ -188,7 +188,7 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
                   onClick={() => select(row)}
                   onContextMenu={(e) => menu(row, e)}
                 >
-                  <td title={[row.name, row.code, row.priceSource, row.tradeTime].filter(Boolean).join(' · ')}>
+                  <td title={[row.name, row.code, row.priceSource, row.sourceTime ?? row.tradeTime].filter(Boolean).join(' · ')}>
                     <div className="flex items-center gap-1.5">
                       {check && (
                         <input
@@ -208,6 +208,11 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
                             : undefined
                         }
                       >
+                        {row.updated === false && (
+                          <span className="num flex-none text-[11px] text-faint" title={'本轮未更新 · 源时间 ' + (row.sourceTime ?? '—')}>
+                            旧 {row.sourceTime?.slice(11, 16)}
+                          </span>
+                        )}
                         <span className="truncate font-medium">{row.name || '—'}</span>
                         <span className="num text-[11px] text-faint">{normalizeCode(row.code).slice(2)}</span>
                       </div>
@@ -228,7 +233,7 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
                         data-field={f}
                         className={(text ? 'truncate ' : 'num ') + tone}
                         data-align={format === 'text' ? 'left' : undefined}
-                        title={label + ' ' + raw + (row.tradeTime ? ' · ' + row.tradeTime : '')}
+                        title={label + ' ' + raw + (row.sourceTime ? ' · 源时间 ' + row.sourceTime : row.tradeTime ? ' · ' + row.tradeTime : '')}
                       >
                         {cell(f, value)}
                       </td>

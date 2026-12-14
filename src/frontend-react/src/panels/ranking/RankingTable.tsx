@@ -7,6 +7,8 @@ import {ScrollArea} from '../../ui/ScrollArea'
 import type {RankField} from './projection'
 
 export interface RankingTableRow {
+  updated?: boolean
+  sourceTime?: string
   code: string
   name: string
   price: number | null
@@ -225,6 +227,11 @@ export function RankingTable<Row extends RankingTableRow>({
                           <div className="flex flex-none items-center empty:hidden @max-[64px]/ranking-name:hidden">
                             {decoration?.beforeName}
                           </div>
+                          {row.updated === false && (
+                            <span className="num flex-none text-[11px] text-faint" title={'本轮未更新 · 源时间 ' + (row.sourceTime ?? '—')}>
+                              旧 {row.sourceTime?.slice(11, 16)}
+                            </span>
+                          )}
                           {onSelect ? (
                             <button type="button" className="min-w-0 truncate text-left font-medium focus-visible:outline-offset-[-2px]" title={label}>
                               {label}

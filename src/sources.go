@@ -286,9 +286,11 @@ func quotes(code string) (map[string]obj, error) {
 
 var indices = [][2]string{{"000001.SH", "上证指数"}, {"399001.SZ", "深证成指"}, {"399006.SZ", "创业板指"}, {"000688.SH", "科创50"}, {"899050.BJ", "北证50"}}
 
+const indexCloseFields = "ts_code,trade_date,close,pct_chg"
+
 func indexSeries(code, day string) ([]obj, error) {
 	return memo("idx"+code+day, 30*time.Minute, func() ([]obj, error) {
-		t, e := ts("index_daily", params{"ts_code": code, "start_date": shift(day, -420), "end_date": day}, "ts_code,trade_date,close,pct_chg", ttl(day))
+		t, e := ts("index_daily", params{"ts_code": code, "start_date": shift(day, -420), "end_date": day}, indexCloseFields, ttl(day))
 		if e != nil {
 			return nil, e
 		}
@@ -320,6 +322,7 @@ func marketIndices(day string) []obj {
 				x["close"] = last["close"]
 				x["pct"] = last["pct"]
 				x["bars"] = rows
+				x["final"], x["source"] = true, "index_daily"
 			}
 			result[i] = x
 		})

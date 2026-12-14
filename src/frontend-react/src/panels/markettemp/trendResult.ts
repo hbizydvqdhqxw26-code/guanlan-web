@@ -87,7 +87,7 @@ function amountFrom(a: MarketTrend['amount'] | null | undefined): AmountIn {
     diffPct: prevAtNow != null && prevAtNow > 0 ? num(a.diff_pct) : null,
     todayDate: String(a.today_date ?? '').trim() || null,
     prevDate,
-    lastTime: String(a.last_time ?? '').trim() || today[today.length - 1]?.t || null,
+    lastTime: hasToday ? String(a.last_time ?? '').trim() || today.filter(p => p.cum != null).at(-1)?.t || null : null,
   }
 }
 
@@ -110,7 +110,7 @@ export function indexAsOf(index: IndexIn | null | undefined): string | null {
 export function marketTrendResult(res: MarketTrend | null | undefined, prev: MarketTrendData | null): FeedResult<MarketTrendData> {
   if (!res) throw new Error('没有取到大盘分时')
   const nextIndices = (res.indices ?? []).map(indexFrom)
-    .filter((x): x is IndexIn => !!x && x.points.some(p => p.price != null && p.price > 0))
+    .filter((x): x is IndexIn => !!x && ((x.price != null && x.price > 0) || x.points.some(p => p.price != null && p.price > 0)))
   const nextAmount = amountFrom(res.amount)
   const error = String(res.error ?? '').trim()
   const retryError = String(res.retry_error ?? '').trim()

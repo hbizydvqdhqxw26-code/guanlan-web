@@ -30,19 +30,13 @@ func deriveFeedback(s obj, p poolSet) {
 	missing := []obj{}
 	absent := map[int]int{}
 	if haveBase {
-		seen := map[string]bool{}
 		for _, r := range prior {
-			seen[str(r["code"])] = true
-		}
-		for _, r := range p.Prior {
-			top = max(top, r.Lbc+1)
-			if !seen[full(r.C)] {
-				absent[r.Lbc+1]++
-				missing = append(missing, obj{"code": full(r.C), "name": r.N, "level": r.Lbc})
+			if r["pct"] == nil {
+				missing = append(missing, obj{"code": r["code"], "name": r["name"], "level": r["level"]})
 			}
 		}
 		s["excluded"] = missing
-		s["priorTotal"] = len(p.Prior)
+		s["priorTotal"] = len(prior)
 	}
 	type result struct {
 		base, pass, priced int
@@ -106,13 +100,14 @@ func deriveFeedback(s obj, p poolSet) {
 		if complete {
 			s["outcomes"] = outcomes
 		}
+		s["premiumBase"] = all.priced
 		if all.priced > 0 {
 			s["losses"] = losses
 			s["premium"] = round(all.sum/float64(all.priced), 2)
-			s["premiumBase"] = all.priced
 		}
+		s["promotionBase"] = all.base
 		if all.base > 0 {
-			s["advanced"], s["promotionBase"] = all.pass, all.base
+			s["advanced"] = all.pass
 			s["promotion"] = round(100*float64(all.pass)/float64(all.base), 2)
 		}
 	}
@@ -150,6 +145,10 @@ func deriveFeedback(s obj, p poolSet) {
 }
 
 type frame struct {
+	carried                 map[string]quote // Last individual observations absent from rows. Never sampled.
+	free                    map[string]bool
+	stockDigest, factDigest [32]byte
+
 	observed             []obj
 	identity             *universe
 	limits               map[string][2]float64
@@ -157,6 +156,7 @@ type frame struct {
 	shares               map[string]equity
 	st, suspended        map[string]bool
 	stPartial            bool
+	priorError           string
 	digest               [32]byte
 	published            int64
 	depth                map[string]l1
@@ -216,7 +216,7 @@ func parseFrame(u *universe, t table, at string) (*frame, error) {
 		stamp := str(r[2])
 		f.start = min(f.start, stamp[11:])
 		f.end = max(f.end, stamp[11:])
-		q := quote{stamp: stamp[11:], Code: str(r[0]), Name: str(r[1]), Open: num(r[4]), High: num(r[5]), Low: num(r[6]), Close: num(r[7]), Vol: studies.Hands(num(r[8])), Shares: num(r[8]), Amount: num(r[9])}
+		q := quote{stamp: stamp[11:], observedAt: at, Code: str(r[0]), Name: str(r[1]), Open: num(r[4]), High: num(r[5]), Low: num(r[6]), Close: num(r[7]), Vol: studies.Hands(num(r[8])), Shares: num(r[8]), Amount: num(r[9])}
 		q.basis(u, r[3], true)
 		q.VWAP, _ = studies.CalcDailyVWAP(q.Amount, q.Vol, q.Low, q.High)
 		f.rows = append(f.rows, q)
@@ -242,12 +242,17 @@ func dailyLimits(day string, bounds table) map[string][2]float64 {
 // Today's intraday streak can only use the previous published closing pool.
 func (f *frame) enrich(prior []poolRow, bounds table) {
 	f.banded = map[string]bool{}
-	f.limits = dailyLimits(f.date, bounds)
-	p := poolSet{Rows: map[string][]poolRow{}, Estimated: true, decided: f.banded}
-	prev := map[string]int{}
-	for _, r := range prior {
-		prev[full(r.C)] = r.Lbc
+	f.limitCoverage = 0
+	touchSample := 0
+	f.free = map[string]bool{}
+	for _, r := range bounds.Items {
+		if unbounded(r) && r[1] == f.date {
+			f.free[str(r[0])] = true
+		}
 	}
+	f.limits = dailyLimits(f.date, bounds)
+	p := poolSet{Rows: map[string][]poolRow{}, Estimated: true, decided: f.banded, PriorError: f.priorError}
+	prev := indexPool(prior, f.priorError != "")
 	pct := map[string]float64{}
 	for i := range f.rows {
 		q := &f.rows[i]
@@ -255,35 +260,41 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 			pct[q.Code] = q.Pct
 		}
 		b := f.limits[q.Code]
-		known, touched, upper, lower := priceState(q.Close, q.High, b[0], b[1])
-		if known && (f.replay || !f.st[q.Code]) {
+		q.Pool, q.Level, q.Bin = "", 0, ""
+		e := q.events(b[0], b[1], f.free[q.Code])
+		if b[0] > 0 && e.upper != nil && (f.replay || !f.st[q.Code]) {
+			if e.touched != nil {
+				touchSample++
+			}
 			f.limitCoverage++
 			f.banded[q.Code] = true
 			switch {
-			case upper:
+			case e.upper == true:
 				q.Pool = "zt"
-				if prior != nil {
-					q.Level = prev[q.Code] + 1
+				if level := prev.rows[q.Code].Lbc; level > 0 {
+					q.Level = level + 1
+				} else if prev.member(q.Code) == false {
+					q.Level = 1
 				}
-			case lower:
+			case e.lower == true:
 				q.Pool = "dt"
-				if touched {
+				if e.opened == true {
 					p.Rows["zb"] = append(p.Rows["zb"], poolRow{NoPct: q.NoPct, C: q.Code[:6], N: q.Name, Zdp: q.Pct})
 				}
-			case touched:
+			case e.opened == true:
 				q.Pool = "zb"
 			}
 			if q.Pool != "" {
 				p.Rows[q.Pool] = append(p.Rows[q.Pool], poolRow{NoPct: q.NoPct, C: q.Code[:6], N: q.Name, Zdp: q.Pct, Lbc: q.Level})
 			}
 		}
-		if known {
+		if b[0] > 0 && e.upper != nil {
 			q.classifyBin(q.Pool == "zt", q.Pool == "dt")
 		}
 	}
 	if f.limitCoverage > 0 {
 		for _, k := range []string{"zt", "dt", "zb"} {
-			if p.Rows[k] == nil {
+			if p.Rows[k] == nil && (k != "zb" || touchSample > 0) {
 				p.Rows[k] = []poolRow{}
 			}
 		}
@@ -291,6 +302,11 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 	attachPrior(&p, prior, pct)
 	markMissing(&p)
 	f.sent = poolSummary(f.date, p)
+	f.sent["touchSample"] = touchSample
+	if touchSample < f.limitCoverage {
+		f.sent["sampleOnly"] = true
+		f.sent["touchUnknown"] = f.limitCoverage - touchSample
+	}
 	if prior == nil {
 		for _, k := range []string{"rungs", "groups", "height", "multi", "firstCount"} {
 			delete(f.sent, k)
@@ -388,7 +404,7 @@ func (f *frame) members(group string) ([]obj, error) {
 			return nil, fmt.Errorf("观察时点缺少对应样本")
 		}
 		for _, r := range rows {
-			if k != "yzt" || r["pct"] != nil && r["level"].(int) > 0 {
+			if k != "yzt" || r["pct"] != nil {
 				selected[str(r["code"])] = true
 			}
 		}
@@ -425,10 +441,12 @@ func replayFrame(day, prev, until string) (*frame, error) {
 			if x.Amount <= 0 && !x.MissingAmount || x.Close <= 0 {
 				continue
 			}
-			q := quote{Code: x.Code, Name: names[x.Code], Close: x.Close, High: x.High, Open: x.Open, Low: x.Low, Amount: x.Amount, rawMinute: a.RawTimes[x.Code]}
+			q := x.prices()
+			q.Name, q.rawMinute = names[x.Code], a.RawTimes[x.Code]
 			if q.rawMinute != "" && q.rawMinute < f.at {
 				// An earlier interval is the extent of known bars, not a trade timestamp.
 				q.barThrough, q.rawMinute = q.rawMinute, ""
+				q.retained = true
 			}
 			if !x.MissingVolume && x.Shares > 0 {
 				q.Shares, q.Vol = x.Shares, studies.Hands(x.Shares)
@@ -437,10 +455,10 @@ func replayFrame(day, prev, until string) (*frame, error) {
 			q.basis(u, nil, false)
 			f.rows = append(f.rows, q)
 		}
-		f.enrich(prior["zt"], t)
 		if priorErr != nil && prior != nil {
-			f.sent["sampleOnly"], f.sent["priorError"] = true, priorErr.Error()
+			f.priorError = priorErr.Error()
 		}
+		f.enrich(prior["zt"], t)
 		if len(f.rows) < len(u.listed)-len(u.suspended) || u.directoryIncomplete || u.suspensionUnknown || a.Partial {
 			f.stats["sampleOnly"] = true
 			f.stats["coverage"] = coverage{Listed: len(u.listed), Expected: len(u.listed) - len(u.suspended), Suspended: len(u.suspended), Returned: a.Returned, Valid: len(f.rows), DirectoryIncomplete: u.directoryIncomplete, SuspensionUnknown: u.suspensionUnknown, State: "partial"}
@@ -524,11 +542,12 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 	until := cutoff(day, now())
 	replay := p.Has("until")
 	live := explicit || currentFeed(dates, day, p)
-	if !explicit && live && closingObservation(day, p) {
-		// Count only daily rows in the closing sample. Unmatched ticks
-		// remain available by symbol, outside the market denominator.
-		_, err := dayFor(day)
-		live = err != nil
+	settling := !explicit && closingObservation(day, p)
+	var last *frame
+	if settling {
+		if latestFrame, _ := latest(); latestFrame != nil && latestFrame.date == day {
+			last = latestFrame
+		}
 	}
 	indexSource := "Tushare index_daily"
 	switch {
@@ -562,7 +581,9 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 			return nil, fmt.Errorf("%s 当日快照未到，最新报价日为 %s", day, f.date)
 		}
 		day = f.date
-		until = min(cutoff(day, now()), f.end[:5])
+		if !settling {
+			until = min(cutoff(day, now()), f.end[:5])
+		}
 		indexSource = "Tushare rt_idx_k"
 	default:
 		d, e := dayFor(day)
@@ -576,7 +597,7 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 		f = &frame{date: day, rows: d.Rows, stats: d.Summary, sent: sentimentSummary(day), total: d.Summary["coverage"].(coverage).Listed}
 	}
 	if g := p.Get("group"); g != "" {
-		if live && p.Get("asof") != f.at {
+		if live && !settling && p.Get("asof") != f.at {
 			return nil, fmt.Errorf("快照已更新，请刷新后再查看对应样本")
 		}
 		if g == "above" && f.stats["abovePct"] == nil {
@@ -593,12 +614,27 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 		return nil, fmt.Errorf("缺上个交易日")
 	}
 	index := f.index
-	if !live && !replay {
+	if settling || !live && !replay {
 		index = marketIndices(day)
+		if last != nil {
+			indexSource = "Tushare index_daily / rt_idx_k"
+			for i, x := range index {
+				if x["close"] != nil {
+					continue
+				}
+				for _, a := range last.index {
+					if a["code"] == x["code"] {
+						index[i] = maps.Clone(a)
+						index[i]["final"], index[i]["source"] = false, "rt_idx_k"
+						break
+					}
+				}
+			}
+		}
 	}
 	aligned := make([]obj, 0, len(indices))
 	for i, info := range indices {
-		if live && i == 4 {
+		if live && !settling && i == 4 {
 			continue
 		}
 		x := obj{"name": info[1], "code": info[0]}
@@ -609,7 +645,17 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 				}
 			}
 		}
-		if covers(f.stats, "total") && x["pct"] != nil && f.stats["median"] != nil && (!(replay || live) || sameSession(str(x["time"]), f.end)) {
+		if (live || replay) && x["close"] != nil && x["final"] == nil {
+			x["final"] = false
+		}
+		// Never derive an index-versus-breadth gap across observation modes.
+		alignedSample := !live && !replay
+		if live || replay {
+			alignedSample = x["final"] != true && sameSession(str(x["time"]), f.end)
+		} else if settling {
+			alignedSample = x["final"] != false
+		}
+		if covers(f.stats, "total") && x["pct"] != nil && f.stats["median"] != nil && alignedSample {
 			x["gap"] = round(num(x["pct"])-num(f.stats["median"]), 2)
 			x["opposite"] = num(x["pct"])*num(f.stats["median"]) < 0
 		}
@@ -618,11 +664,20 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 	index = aligned
 	result := obj{"date": day, "live": live, "indexSource": indexSource, "replay": replay, "phase": phase, "cutoff": until, "estimated": live || replay, "sampleOnly": f.stats["sampleOnly"] == true, "previous": prev, "market": f.stats, "emotion": f.sent, "indices": index, "universe": f.total, "requested": now().Format(time.DateTime)}
 	result["stage"] = stage
-	if !replay && phase == "已收盘" && live {
-		// The last quote and the closing pools are independent observations.
-		if pools := sentimentSummary(day); len(pools["missing"].([]string)) < 4 {
-			result["emotion"] = pools
-			result["estimated"] = false
+	var official *dayData
+	if settling {
+		if last != nil {
+			result["observed"], result["lastObservation"] = last.observed, last.at
+			result["emotion"], result["estimated"] = last.sent, true
+		}
+		// The breadth denominator advances only with complete coverage. A
+		// provisional official sample and the live sample always stay separate.
+		official, _ = dayFor(day)
+		if official != nil {
+			result["officialMarket"] = official.Summary
+		}
+		if pools := sentimentSummary(day); pools["zt"] != nil || pools["dt"] != nil || pools["zb"] != nil {
+			result["emotion"], result["estimated"] = pools, false
 		}
 	}
 	if !replay && (!live || phase == "已收盘") {
@@ -632,7 +687,18 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 	if p.Get("panels") == "1" {
 		result["breadth"] = splitBreadth(f.rows)
 		prices := map[string]quote{}
-		for _, q := range f.rows {
+		priceRows := f.rows
+		if settling {
+			if result["estimated"] == true && last != nil {
+				priceRows = last.rows
+			} else {
+				priceRows = nil
+				if official != nil {
+					priceRows = official.Rows
+				}
+			}
+		}
+		for _, q := range priceRows {
 			prices[q.Code] = q
 		}
 		sent := result["emotion"].(obj)
@@ -647,6 +713,9 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 				x := maps.Clone(r)
 				if q, found := prices[str(r["code"])]; found {
 					x["close"] = q.Close
+					if settling {
+						q.describeClose(day, x)
+					}
 					if q.Amount > 0 {
 						x["amount"] = q.Amount
 					} else {
@@ -662,7 +731,7 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 		trimmed := make([]obj, 0, len(index))
 		for _, x := range index {
 			item := obj{}
-			for _, k := range []string{"name", "code", "close", "pct", "gap", "time", "opposite"} {
+			for _, k := range []string{"name", "code", "close", "pct", "gap", "time", "opposite", "source", "final"} {
 				if x[k] != nil {
 					item[k] = x[k]
 				}
@@ -696,7 +765,7 @@ func currentFeed(dates []string, day string, p url.Values) bool {
 		return true
 	}
 	// Closing coverage and the availability of any one stock are independent.
-	if f, e := frameAt(""); e == nil && f.date == day {
+	if f, e := latest(); e == nil && f.date == day {
 		_, cv, err := observedDaily(day)
 		return err != nil || cv.err() != nil
 	}
@@ -722,13 +791,9 @@ func closingQuotes(day string) (*dayData, error) {
 		d = &dayData{Summary: obj{"sampleOnly": true, "error": err.Error()}, ByCode: map[string]int{}}
 	}
 	out := &dayData{identity: d.identity, Rows: slices.Clip(d.Rows), ByCode: maps.Clone(d.ByCode), Summary: d.Summary, Pools: d.Pools}
-	partial, _ := frameAt("")
-	complete, _ := latest()
-	for _, f := range []*frame{partial, complete} {
-		if f == nil || f.date != day || f.replay {
-			continue
-		}
-		for _, q := range f.rows {
+	if f, _ := latest(); f != nil && f.date == day && !f.replay {
+		out.observedAt = f.at
+		for _, q := range f.displayRows() {
 			if _, ok := out.ByCode[q.Code]; ok || q.stamp == "" {
 				continue
 			}

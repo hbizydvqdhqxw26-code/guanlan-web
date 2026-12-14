@@ -144,7 +144,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		case "search":
 			q := strings.ToLower(strings.TrimSpace(p.Get("q")))
 			matches := []obj{}
-			for _, r := range f.rows {
+			for _, r := range f.displayRows() {
 				if q != "" && strings.Contains(strings.ToLower(r.Code+r.Name+r.Spell), q) {
 					matches = append(matches, obj{"code": r.Code, "name": r.Name})
 					if len(matches) >= 30 {
@@ -164,7 +164,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				}
 			}
 			rows := make([]obj, 0, len(f.rows))
-			for _, q := range f.rows {
+			for _, q := range f.displayRows() {
 				if f.replay {
 					q.applyFloating(capital.rows[q.Code].floating)
 				}
@@ -175,10 +175,10 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				point.describePrice(q, r)
 				q.describeReference(r)
 				f.changes(q.Code, r)
-				if q.High > 0 && q.Close > 0 {
+				if !q.retained && q.High > 0 && q.Close > 0 {
 					r["fromHigh"] = q.fromHighPct()
 				}
-				if q.Prev > 0 && q.High > 0 {
+				if !q.retained && q.Prev > 0 && q.High > 0 {
 					r["peak"] = q.peakPct()
 				}
 				if q.Spell != "" {
@@ -243,7 +243,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				funds, _ = stockFunds(day)
 			}
 			seen := map[string]bool{}
-			for _, q := range f.rows {
+			for _, q := range f.displayRows() {
 				if !set[q.Code] {
 					continue
 				}
@@ -282,10 +282,9 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				status = "empty"
 			}
 			out["missing"] = missing
-			aligned := rows
-			if anchor == day && f.stats["sampleOnly"] == true {
-				aligned = slices.DeleteFunc(slices.Clone(rows), func(r obj) bool { return r["tradeTime"] != nil })
-			}
+			aligned := slices.DeleteFunc(slices.Clone(rows), func(r obj) bool {
+				return r["updated"] == false || anchor == day && r["priceSource"] == "rt_k"
+			})
 			out["distribution"] = memberDistribution(aligned)
 			layer, stamp := "frozen", until+":00"
 			if f.sample != nil {
@@ -384,9 +383,6 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 	} else if !(kind == "flow" && closingObservation(day, p)) && currentFeed(dates, day, p) {
 		anchor = previousDay(dates, day)
 		f, err = stream.read(stamp)
-		if err != nil && (kind == "table" || stamp != "") {
-			f, err = frameAt(stamp)
-		}
 		if err == nil {
 			if f.date != day || len(f.end) < 5 {
 				return nil, fmt.Errorf("报价日不符")
@@ -405,7 +401,7 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 		// A missing price set does not revoke dated listing identities.
 		f = &frame{date: day, replay: p.Has("until"), stats: obj{"sampleOnly": true, "error": err.Error()}}
 	} else if d != nil {
-		f = &frame{identity: d.identity, date: day, rows: d.Rows, stats: d.Summary}
+		f = &frame{identity: d.identity, date: day, rows: d.Rows, stats: d.Summary,at:d.observedAt}
 		formal = d.Pools
 	}
 	if stamp != "" && f.at != stamp {
@@ -422,7 +418,7 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 func (c chartWindow) deskMinute() (obj, error) {
 	var out obj
 	if c.index {
-		series, err := minuteIndex(c.code, c.day, c.until, c.live)
+		series, err := minuteIndex(c.code, c.day, c.until, c.live || c.anchor==c.day && c.day==today())
 		if err != nil {
 			return nil, err
 		}
@@ -610,7 +606,7 @@ func peerMinutes(f *frame, until string, codes []string) (obj, error) {
 				continue
 			}
 			n++
-			if v, e := intraday(day, c, until, !f.replay && f.end != ""); e == nil {
+			if v, e := intraday(day, c, until, !f.replay && day==today()); e == nil {
 				for _, r := range v["rows"].([]obj) {
 					k := str(r["time"])
 					if slices.Contains(times, k) {

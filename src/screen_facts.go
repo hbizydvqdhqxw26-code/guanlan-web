@@ -88,22 +88,6 @@ func (p poolIndex) member(c string) any {
 	return false
 }
 
-// Independent from formal membership. Only the explicit unbounded marker
-// rules out a price hit without a valid limit pair.
-func priceEvents(close, high, up, down float64, free bool) (upper, lower, touch, opened any) {
-	if free && close > 0 {
-		return false, false, false, false
-	}
-	known, hit, atUp, atDown := priceState(close, high, up, down)
-	if !known {
-		return
-	}
-	if high > 0 || atUp {
-		touch, opened = hit, hit && !atUp
-	}
-	return atUp, atDown, touch, opened
-}
-
 func (s tableRequest) anyOf(fields ...string) bool { return slices.ContainsFunc(fields, s.needs) }
 
 func (t *tableFacts) attachMarket(dates []string, s tableRequest, rows []*securityRow, out obj) {
@@ -162,13 +146,14 @@ func (t *tableFacts) attachMarket(dates []string, s tableRequest, rows []*securi
 			x["delta_pct"], x["delta_amount"], x["relative"], x["delta_relative"] = v["deltaPct"], v["deltaAmount"], v["relative"], v["deltaRelative"]
 		}
 		if prices {
-			x["is_zt"], x["is_dt"], x["touched"], x["opened"] = priceEvents(r.Close, r.High, r.up, r.down, free[c])
+			e := r.events(r.up, r.down, free[c])
+			x["is_zt"], x["is_dt"], x["touched"], x["opened"] = e.upper, e.lower, e.touched, e.opened
 		}
 		if prev.rows != nil {
 			x["in_yzt"] = prev.member(c)
 			x["prev_board"] = positiveCell(float64(prev.rows[c].Lbc))
 		}
-		if formal && r.stamp == "" {
+		if formal {
 			if f := funds[c]; f != nil {
 				x["main_net"] = f["net"]
 				if numberPresent(f["netRatio"]) {
@@ -190,23 +175,23 @@ func (t *tableFacts) attachMarket(dates []string, s tableRequest, rows []*securi
 					}
 					if v.HasFund {
 						x["seal_fund"] = v.Fund
-						if r.Amount > 0 {
+						if r.stamp == "" && r.Amount > 0 {
 							x["seal_amount_ratio"] = v.Fund / r.Amount * 100
 						}
-						if r.Cap != nil && *r.Cap > 0 {
+						if r.stamp == "" && r.Cap != nil && *r.Cap > 0 {
 							x["seal_mv_ratio"] = v.Fund / *r.Cap * 100
 						}
 					}
 				}
 			}
-		} else if !formal && r.Pool == "zt" && (!prev.incomplete || prev.rows[c].Lbc > 0) {
+		} else if r.Pool == "zt" && (!prev.incomplete || prev.rows[c].Lbc > 0) {
 			x["board_count"] = positiveCell(float64(r.Level))
 		}
 		if s.needs("promoted") {
 			if x["in_yzt"] == false || x["in_zt"] == false || !formal && t.banded[c] && r.Pool != "zt" {
 				x["promoted"] = false
 			} else if n, ok := x["board_count"].(float64); ok && prev.rows[c].Lbc > 0 {
-				x["promoted"] = n > float64(prev.rows[c].Lbc)
+				x["promoted"] = n == float64(prev.rows[c].Lbc+1)
 			}
 		}
 	}

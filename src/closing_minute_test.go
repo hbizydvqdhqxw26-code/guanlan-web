@@ -198,8 +198,8 @@ func TestBJCloseReplayPrefix(t *testing.T) {
 	if string(toJSON(earlier)) != original || netCalls.Load() != network {
 		t.Fatal("prefix changed or unexpected request")
 	}
-	if processKey(day, "14:45", 15) != "intraday-v12-20261211-15-14:45" || processKey(day, "15:00", 15) == "intraday-v12-20261211-15-15:00" {
-		t.Fatal("cache migration must only invalidate the changed window")
+	if processKey(day, "14:45", 15) != "intraday-v14-20261211-15-14:45" || processKey(day, "15:00", 15) != "intraday-v14-20261211-15-15:00" {
+		t.Fatal("all derived windows must invalidate pre-coverage highs")
 	}
 }
 

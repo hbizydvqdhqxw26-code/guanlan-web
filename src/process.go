@@ -40,12 +40,36 @@ func limitPrices(row []any) (up, down float64) {
 	return up, down
 }
 
-func priceState(close, high, up, down float64) (known, touched, atUp, atDown bool) {
-	if !(down > 0 && close >= down && close <= up) || high > up {
-		return
+// Missing high is not evidence against a hit. A confirmed hit survives a
+// missing current price, but "opened" needs a current price as well.
+type priceEvent struct{ upper, lower, touched, opened any }
+
+func (q quote) events(up, down float64, free bool) priceEvent {
+	if free {
+		return priceEvent{false, false, false, false}
 	}
-	atUp = close == up
-	return true, atUp || high == up, atUp, close == down
+	peak := max(q.seenHigh, q.High, q.Close)
+	if !(up > down && down > 0) || peak > up || q.Close > 0 && q.Close < down || q.High > 0 && q.High < down {
+		return priceEvent{}
+	}
+	var e priceEvent
+	if peak == up {
+		e.touched = true
+	} else if q.High > 0 && q.High >= max(q.Close, q.seenHigh) && !q.retained {
+		e.touched = false
+	}
+	if q.Close > 0 && !q.retained {
+		e.upper, e.lower = q.Close == up, q.Close == down
+		if e.touched != nil {
+			e.opened = e.touched == true && e.upper != true
+		}
+	}
+	return e
+}
+
+func priceEvents(close, high, up, down float64, free bool) (any, any, any, any) {
+	e := quote{Close: close, High: high}.events(up, down, free)
+	return e.upper, e.lower, e.touched, e.opened
 }
 
 // Resolve labels as of the preceding session. A listing without such a
@@ -83,10 +107,10 @@ func aShare(code string) bool {
 }
 
 type minutePoint struct {
-	Code                                                  string
-	Close, High, Amount                                   float64
-	Open, Low, Shares                                     float64
-	MissingAmount, MissingVolume, MissingOpen, MissingLow bool `json:",omitempty"`
+	Code                                                               string
+	Close, High, Amount                                                float64
+	Open, Low, Shares                                                  float64
+	MissingAmount, MissingVolume, MissingOpen, MissingLow, MissingHigh bool `json:",omitempty"`
 }
 type processResult struct {
 	Date                                         string
@@ -109,10 +133,10 @@ func sessionKeys(step int, through string) []string {
 }
 
 type minuteState struct {
-	ref, up, down, high, amount                           float64
-	open, low, shares, last                               float64
-	missingAmount, missingVolume, missingOpen, missingLow bool
-	prior                                                 int
+	ref, up, down, high, amount                                              float64
+	open, low, shares, last                                                  float64
+	missingAmount, missingVolume, missingOpen, missingLow, missingHigh, free bool
+	prior                                                                    int
 }
 
 const observationStep = 15
@@ -143,12 +167,8 @@ var prefix struct {
 }
 
 func processKey(day, through string, step int) string {
-	// Earlier snapshots and their raw 15-minute batches have not changed.
-	version := 12
-	if step == observationStep && through == "15:00" {
-		version = 13
-	}
-	return fmt.Sprintf("intraday-v%d-%s-%d-%s", version, day, step, through)
+	// v14 carries separate evidence of a high and its interval coverage.
+	return fmt.Sprintf("intraday-v14-%s-%d-%s", day, step, through)
 }
 
 func rebuild(day, prev, through string, step int, live bool) (processResult, error) {
@@ -219,6 +239,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 		if q := state[str(row[0])]; q != nil {
 			q.ref, _ = reference(nil, false, u.refs[str(row[0])])
 			q.up, q.down = limitPrices(row)
+			q.free = unbounded(row)
 		}
 	}
 	if len(codes) == 0 || len(slots) == 0 {
@@ -485,16 +506,18 @@ func (b minutePoint) zero() bool {
 }
 
 func (q *minuteState) resume(pt minutePoint) {
+	q.missingHigh = pt.MissingHigh
 	q.amount, q.high, q.open, q.low, q.shares, q.last = pt.Amount, pt.High, pt.Open, pt.Low, pt.Shares, pt.Close
 	q.missingAmount, q.missingVolume, q.missingOpen, q.missingLow = pt.MissingAmount, pt.MissingVolume, pt.MissingOpen, pt.MissingLow
 }
 
 func (q *minuteState) point(code string) minutePoint {
 	return minutePoint{Code: code, Close: q.last, High: q.high, Open: q.open, Low: q.low, Amount: q.amount, Shares: q.shares,
-		MissingAmount: q.missingAmount, MissingVolume: q.missingVolume, MissingOpen: q.missingOpen, MissingLow: q.missingLow}
+		MissingHigh: q.missingHigh, MissingAmount: q.missingAmount, MissingVolume: q.missingVolume, MissingOpen: q.missingOpen, MissingLow: q.missingLow}
 }
 
 func (q *minuteState) gap() {
+	q.missingHigh = true
 	q.missingVolume, q.missingAmount, q.missingLow = true, true, true
 	q.amount, q.shares, q.low = 0, 0, 0
 	if q.open == 0 {
@@ -523,7 +546,10 @@ func (q *minuteState) accumulate(b minutePoint) {
 	if b.Close > 0 {
 		q.last = b.Close
 	}
-	q.high = max(q.high, b.High, b.Close)
+	if b.MissingHigh || b.High <= 0 || b.High < max(b.Close, b.Open) {
+		q.missingHigh = true
+	}
+	q.high = max(q.high, b.High, b.Close, b.Open)
 	q.missingAmount = q.missingAmount || b.MissingAmount || b.Amount <= 0
 	if q.missingAmount {
 		q.amount = 0
@@ -538,9 +564,18 @@ func (q *minuteState) accumulate(b minutePoint) {
 	}
 }
 
+func (p minutePoint) prices() quote {
+	q := quote{Code: p.Code, Close: p.Close, Open: p.Open, Low: p.Low, seenHigh: p.High, Amount: p.Amount}
+	if !p.MissingHigh {
+		q.High = p.High
+	}
+	return q
+}
+
 func processMinute(key string, g map[string]minutePoint, state map[string]*minuteState, prior int) obj {
 	var rows []quote
 	var sum float64
+	knownTouch := 0
 	denom, touch, atUp, atDown, yCount, yUp, high, candidates := 0, 0, 0, 0, 0, 0, 0, 0
 	for c, q := range state {
 		b, ok := g[c]
@@ -560,24 +595,29 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 			sum += row.Pct
 			yCount++
 		}
-		banded, touched, upper, lower := priceState(b.Close, q.high, q.up, q.down)
-		if !banded {
+		prices := q.point(c).prices()
+		prices.retained = !ok
+		e := prices.events(q.up, q.down, q.free)
+		if q.free || e.upper == nil {
 			continue
 		}
 		denom++
-		if touched {
+		if e.touched != nil {
+			knownTouch++
+		}
+		if e.touched == true {
 			touch++
 		}
-		if upper {
+		if e.upper == true {
 			atUp++
 			high = max(high, q.prior+1)
 		}
-		if lower {
+		if e.lower == true {
 			atDown++
 		}
 		if q.prior > 0 {
 			candidates++
-			if upper {
+			if e.upper == true {
 				yUp++
 			}
 		}
@@ -590,8 +630,14 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 	if denom > 0 {
 		r["atUp"] = atUp
 		r["atDown"] = atDown
-		r["touched"] = touch
-		r["offHigh"] = touch - atUp
+		r["touchSample"] = knownTouch
+		if knownTouch < denom {
+			r["sampleOnly"] = true
+		}
+		if knownTouch > 0 {
+			r["touched"] = touch
+			r["offHigh"] = touch - atUp
+		}
 		if touch > 0 {
 			r["atLimitPct"] = round(100*float64(atUp)/float64(touch), 2)
 		}

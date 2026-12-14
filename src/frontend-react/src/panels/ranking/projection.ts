@@ -44,6 +44,10 @@ export function rankRows(rows: Row[], order: Order, fall: boolean) {
   const key = fall ? 'fromHigh' : keys[order.field]
   const direction = fall || order.ascending ? 1 : -1
   return rows.sort((a, b) => {
+    if (a.updated === false || b.updated === false) {
+      if (a.updated !== b.updated) return a.updated === false ? 1 : -1
+      return a.code.localeCompare(b.code)
+    }
     const x = a[key], y = b[key]
     const validX = Number.isFinite(x), validY = Number.isFinite(y)
     if (validX !== validY) return validX ? -1 : 1

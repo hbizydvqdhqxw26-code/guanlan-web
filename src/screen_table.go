@@ -470,6 +470,23 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 		for _, field := range spec.fields {
 			r[field] = h.row.value(field)
 		}
+		// Filtering and ordering above only saw the current sample. Overlay
+		// the dated observation for display after selection and pagination.
+		if last, ok := point.carried[h.row.Code]; ok && last.Close > 0 && h.row.suspended != true {
+			for _, field := range spec.fields {
+				switch field {
+				case "price":
+					r[field] = last.Close
+				case "change_pct":
+					if !last.NoPct {
+						r[field] = last.Pct
+					}
+				}
+			}
+			last.describeClose(point.date, r)
+		} else if h.row.observedAt != "" {
+			h.row.describeClose(point.date, r)
+		}
 		if out["supplemented"] == true {
 			r["priceSource"], r["tradeTime"] = h.row.value("priceSource"), h.row.value("tradeTime")
 		}

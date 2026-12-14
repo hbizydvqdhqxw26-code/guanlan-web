@@ -125,6 +125,10 @@ export interface Stock {
   outcome?: 'advanced' | 'red' | 'flat' | 'green' | 'limitDown'
 }
 export interface Mood {
+  poolError?: string
+  priorError?: string
+  heightCount?: number
+  knownHeight?: number
   stIncomplete?: boolean
   zt?: Stock[]
   zb?: Stock[]
@@ -135,6 +139,8 @@ export interface Mood {
   zbCount?: number
   dtCount?: number
   yztCount?: number
+  premiumBase?: number
+  promotionBase?: number
   seal?: number
   atLimitPct?: number
   height?: number

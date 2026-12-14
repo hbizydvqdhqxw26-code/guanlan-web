@@ -165,9 +165,9 @@ func TestTableLiveVersion(t *testing.T) {
 		newer.at = iso(day) + " 11:00:02.000"
 		newer.rows = slices.Clone(f.rows)
 		newer.rows[0].Close = 205
-		old, state, part := stream.frames, stream.state, stream.partial
-		defer func() { stream.frames, stream.state, stream.partial = old, state, part }()
-		stream.frames, stream.state, stream.partial = []*frame{&newer, f}, obj{"date": day}, nil
+		old, state := stream.frames, stream.state
+		defer func() { stream.frames, stream.state = old, state }()
+		stream.frames, stream.state = []*frame{&newer, f}, obj{"date": day}
 		beforeReads, beforeAPI := datasetReads.snapshot()["rt_k"], apiAttempts.snapshot()["rt_k"]
 		pin := "asof=" + url.QueryEscape(f.at)
 		v := queryTable(t, pin)

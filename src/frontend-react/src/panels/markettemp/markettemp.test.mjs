@@ -63,6 +63,12 @@ const sh = 'sh000001'
 const sz = 'sz399001'
 const priorDay = '2026-11-05'
 const currentDay = '2026-11-06'
+const tickOnly = marketTrendResult({
+  indices: [{code: sh, date: currentDay, price: 4001.23, change_pct: 0, points: []}],
+  amount: {today_date: currentDay, today: [{time: '15:00', cum: null}], today_total: 0, last_time: '15:00'},
+}, null).data
+eq([tickOnly.indices[0].price, tickOnly.indices[0].changePct], [4001.23, 0], '点位和零涨幅不依赖分钟')
+eq([tickOnly.amount.lastTime, tickOnly.amount.todayTotal], [null, null], '空格子不提供量能截止时间')
 const old = marketTrendResult({
   indices: [trendIndex(sh, priorDay), trendIndex(sz, priorDay)],
   amount: {today_date: priorDay, today: [{time: '10:30', cum: 120}], today_total: 120},

@@ -170,7 +170,7 @@ func panelMetrics(c obj) obj {
 // stay in the snapshot. The amount pair is computed by the same pulse path.
 func panelTrend(v obj) (obj, error) {
 	d, prev, end := str(v["date"]), str(v["previous"]), str(v["cutoff"])
-	current := v["live"] == true && d == today()
+	current := d == today() && v["replay"] != true
 	var pair obj
 	var pairErr error
 	ix := v["indices"].([]obj)
@@ -180,7 +180,7 @@ func panelTrend(v obj) (obj, error) {
 		jobs = append(jobs, func() {
 			c := str(x["code"])
 			data, _ := minuteIndex(c, d, end, current)
-			pc := indexReference(x, prev, current)
+			pc := indexReference(x, prev)
 			ps := []obj{}
 			for _, k := range sessionKeys(1, end) {
 				r := data[k]
@@ -197,7 +197,7 @@ func panelTrend(v obj) (obj, error) {
 	}
 	parallel(jobs...)
 	if pairErr != nil {
-		return nil, pairErr
+		pair = obj{"rows": []obj{}}
 	}
 	a := obj{"today_date": iso(d), "prev_date": iso(prev), "provider": "沪深指数累计"}
 	var ta, ya []obj

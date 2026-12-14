@@ -497,7 +497,7 @@ func (s tableRequest) history(dates []string, point *deskObservation, rows []*se
 				fx = append(fx, f)
 			}
 		}
-		key := fmt.Sprintf("scan:%x", sha256.Sum256(toJSON([]any{book.key(), w.day, w.anchor, point.until, point.at, codes, ids, fx})))
+		key := fmt.Sprintf("scan:%s:%x", w.day, sha256.Sum256(toJSON([]any{book.key(), w.day, w.anchor, point.until, point.at, codes, ids, fx})))
 		data, err = memo(key, postTTL(w.day, 10*time.Minute), evaluate)
 	}
 	for _, r := range rows {

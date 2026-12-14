@@ -152,7 +152,7 @@ func TestIndependentQuotes1a(t *testing.T) {
 		rows[1][3] = 9.
 		tables["daily"] = table{Items: append(rows, []any{"600000.SH"})}
 		data, cv, err := observedDaily(day)
-		if err != nil || len(data.Items) != 1 || data.Items[0][0] != "300750.SZ" || cv.Invalid != 2 || cv.err() == nil {
+		if err != nil || len(data.Items) != 2 || data.Items[0][0] != "300750.SZ" || data.Items[1][3] != nil || data.Items[1][5] != 11. || cv.Invalid != 2 || cv.err() == nil {
 			t.Fatalf("invalid daily: %v %v", cv, err)
 		}
 	})

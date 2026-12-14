@@ -22,13 +22,14 @@ type poolSet struct {
 	ReasonError, PoolError, PriorError string
 	decided                            map[string]bool
 	Missing                            []string
-	Prior                              []poolRow
 	Estimated                          bool
 }
 
+const poolFields = "trade_date,ts_code,name,pct_chg,turnover_ratio,fd_amount,first_time,last_time,open_times,limit_times,limit"
+
 func limitList(day string) (map[string][]poolRow, error) {
 	return memo("limits"+day, postTTL(day, 30*time.Minute), func() (map[string][]poolRow, error) {
-		v, e := ts("limit_list_d", params{"trade_date": day}, "trade_date,ts_code,name,pct_chg,turnover_ratio,fd_amount,first_time,last_time,open_times,limit_times,limit", ttl(day))
+		v, e := ts("limit_list_d", params{"trade_date": day}, poolFields, ttl(day))
 		if e != nil {
 			return nil, e
 		}
@@ -62,7 +63,15 @@ func limitList(day string) (map[string][]poolRow, error) {
 		if len(v.Items) == skipped {
 			return nil, fmt.Errorf("%s 暂无可用正式池记录", day)
 		}
-		if skipped > 0 {
+		if skipped > 0 || v.Has_more {
+			for k, list := range rows {
+				if len(list) == 0 {
+					delete(rows, k)
+				}
+			}
+			if v.Has_more {
+				return rows, fmt.Errorf("正式池记录不全")
+			}
 			return rows, fmt.Errorf("正式池跳过 %d 条异常记录", skipped)
 		}
 		return rows, nil
@@ -112,25 +121,21 @@ func pools(day string) poolSet {
 				}
 			}
 		}
-		if len(raw.Items) > 0 {
-			changes := map[string]float64{}
-			p.decided = map[string]bool{}
-			for _, r := range raw.Items {
-				code := str(r[0])
-				if ref, _ := reference(r[6], false, u.refs[code]); ref > 0 {
-					changes[code] = pct(num(r[5]), ref)
-				} else {
-					p.decided[code] = true
-				}
+
+		changes := map[string]float64{}
+		for _, r := range raw.Items {
+			code := str(r[0])
+			if ref, _ := reference(r[6], false, u.refs[code]); ref > 0 {
+				changes[code] = pct(num(r[5]), ref)
 			}
-			for _, list := range p.Rows {
-				for i, r := range list {
-					change, ok := changes[full(r.C)]
-					list[i].Zdp, list[i].NoPct = change, !ok
-				}
-			}
-			attachPrior(&p, previous["zt"], changes)
 		}
+		for _, list := range p.Rows {
+			for i, r := range list {
+				change, ok := changes[full(r.C)]
+				list[i].Zdp, list[i].NoPct = change, !ok
+			}
+		}
+		attachPrior(&p, previous["zt"], changes)
 		markMissing(&p)
 		return p, nil
 	})
@@ -140,12 +145,11 @@ func attachPrior(p *poolSet, prev []poolRow, pct map[string]float64) {
 	if prev == nil {
 		return
 	}
-	p.Prior = prev
+
 	p.Rows["yzt"] = []poolRow{}
 	for _, r := range prev {
-		if change, ok := pct[full(r.C)]; ok || p.decided[full(r.C)] {
-			p.Rows["yzt"] = append(p.Rows["yzt"], poolRow{NoPct: !ok, C: r.C, N: r.N, Ylbc: r.Lbc, Zdp: change, Fbt: r.Fbt})
-		}
+		change, ok := pct[full(r.C)]
+		p.Rows["yzt"] = append(p.Rows["yzt"], poolRow{NoPct: !ok, C: r.C, N: r.N, Ylbc: r.Lbc, Zdp: change, Fbt: r.Fbt})
 	}
 }
 func markMissing(p *poolSet) {
@@ -170,7 +174,7 @@ func sentiment(day string) obj {
 	return poolSummary(day, pools(day))
 }
 func poolSummary(day string, p poolSet) obj {
-	out := obj{"date": day, "source": "Tushare 涨跌停池 · 同花顺涨停原因 · 昨涨停取当日有成交样本", "missing": p.Missing, "reasonError": p.ReasonError}
+	out := obj{"date": day, "source": "Tushare 涨跌停池 · 同花顺涨停原因 · 昨板取前日名单，溢价取可比样本", "missing": p.Missing, "reasonError": p.ReasonError}
 	if p.PriorError != "" {
 		out["sampleOnly"], out["priorError"] = true, p.PriorError
 	}
@@ -224,6 +228,24 @@ func poolSummary(day string, p poolSet) obj {
 		}
 	}
 	deriveFeedback(out, p)
+	if rows := p.Rows["zt"]; len(rows) > 0 {
+		known := 0
+		for _, r := range rows {
+			if r.Lbc > 0 {
+				known++
+			}
+		}
+		if known < len(rows) || p.PoolError != "" {
+			out["heightCount"] = known
+			if known > 0 {
+				out["knownHeight"] = top
+			}
+			delete(out, "height")
+			for _, rung := range out["rungs"].([]obj) {
+				rung["broken"] = false
+			}
+		}
+	}
 	for _, key := range []string{"zt", "yzt"} {
 		rows, _ := out[key].([]obj)
 		for _, row := range rows {

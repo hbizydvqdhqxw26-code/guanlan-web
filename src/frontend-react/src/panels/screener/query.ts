@@ -6,6 +6,8 @@ export type Security = {
   name: string | null
   priceSource?: string | null
   tradeTime?: string | null
+  sourceTime?: string | null
+  updated?: boolean
 } & Partial<Record<Field, number | boolean | string | null>>
 
 export interface Result {

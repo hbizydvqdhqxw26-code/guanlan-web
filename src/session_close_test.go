@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net/http"
 	"net/url"
 	"testing"
 	"testing/synctest"
@@ -109,9 +110,9 @@ func TestCloseConsumptionBySymbol(t *testing.T) {
 			{Code: b, stamp: "14:56:59", Close: 20, Prev: 20, Open: 20, High: 20, Low: 19, Vol: 10, Amount: 20000},
 		}}
 		f.stats = summarize(f.rows)
-		old, state, part := stream.frames, stream.state, stream.partial
-		defer func() { stream.frames, stream.state, stream.partial = old, state, part }()
-		stream.frames, stream.state, stream.partial = []*frame{f}, session(days), nil
+		old, state := stream.frames, stream.state
+		defer func() { stream.frames, stream.state = old, state }()
+		stream.frames, stream.state = []*frame{f}, session(days)
 		daily := [][]any{{a, day, 10., 11., 9., 11., 9., nil, 20., 21.}, {b, day, 20., 21., 19., 21., 20., nil, 20., 41.}}
 		for _, n := range []int{0, 1, 2} {
 			memo("identities:"+day, time.Minute, func() (*universe, error) { return u, nil })
@@ -132,7 +133,7 @@ func TestCloseConsumptionBySymbol(t *testing.T) {
 				t.Error("snapshot availability", n)
 			}
 			v, e := observe(days, day, nil)
-			if e != nil || v["sampleOnly"] != (n == 1) || v["live"] != (n == 0) || n > 0 && v["market"].(obj)["traded"] != n || v["closeStatus"].(obj)["moneyflow"] != nil || v["emotion"].(obj)["ztCount"] != 0 {
+			if e != nil || v["live"] != partial || partial && v["market"].(obj)["traded"] != f.stats["traded"] || n > 0 && v["officialMarket"].(obj)["traded"] != n || n == 2 && v["market"].(obj)["traded"] != 2 || v["closeStatus"].(obj)["moneyflow"] != nil || v["emotion"].(obj)["ztCount"] != 0 {
 				t.Fatal("market", n, e, v)
 			}
 			funds, e := workQuery(days, day, url.Values{"view": {"flow"}})
@@ -187,14 +188,14 @@ func TestCloseConsumptionBySymbol(t *testing.T) {
 					t.Error("daily fallback", err, be, bars)
 				}
 			}
-			// Stop at the first operation of loadQuotes. A premature skip
-			// would lose the failure, and a late retry would report it again.
-			delete(mem, "names"+day)
-			memo("names"+day, time.Minute, func() (directory, error) { return directory{}, errors.New("controlled fetch failed") })
+			// Even a complete daily file cannot end the independent closing poll.
+			oldClient := client
+			client = &http.Client{Transport: identityTables{}}
 			writer := quoteFeed{changed: make(chan struct{}), frames: []*frame{f}}
 			writer.step()
+			client = oldClient
 			state, _ := writer.status()
-			if (state["error"] == "controlled fetch failed") != partial || state["stage"] != "已收盘" {
+			if state["error"] == nil || state["indexError"] == nil || state["stockError"] == nil || state["stage"] != "已收盘" {
 				t.Error("close poll", n, state)
 			}
 			time.Sleep(61 * time.Second)

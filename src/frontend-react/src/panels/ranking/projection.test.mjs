@@ -41,3 +41,12 @@ test('资金按净额方向排，异动按日内回落深度排', () => {
   assert.equal(rankRows([...rows], { ...order, ascending: false }, false)[0].code, 'B')
   assert.equal(rankRows([...rows], order, true)[0].code, 'B')
 })
+
+test('本轮未更新的个股保留原价，升降序均排在本轮样本之后', () => {
+  const rows = [{code: 'a', close: 99, updated: false}, {code: 'b', close: 2}, {code: 'c', close: 3, updated: true}]
+  for (const ascending of [true, false]) {
+    const sorted = rankRows([...rows], {field: 'price', ascending}, false)
+    assert.equal(sorted.at(-1), rows[0])
+    assert.equal(sorted[0].code, ascending ? 'b' : 'c')
+  }
+})

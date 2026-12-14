@@ -372,10 +372,16 @@ func (c chartWindow) indexedBars(out *chartSeries, b *historyBook) (map[string]f
 		}
 		out.bars = append(out.bars, in)
 	}
-	if c.anchor == c.day && dateID(c.day) > b.last() {
+	if c.anchor == c.day && (dateID(c.day) > b.last() || c.day == today()) {
 		if r := dailyRecord(c.day, c.code); r != nil {
-			out.bars = append(out.bars, rawChartBar(r, false))
-			missing++
+			bar := rawChartBar(r, false)
+			if i := len(out.bars) - 1; i >= 0 && out.bars[i].Date == bar.Date {
+				bar.Turnover = out.bars[i].Turnover
+				out.bars[i] = bar
+			} else {
+				out.bars = append(out.bars, bar)
+				missing++
+			}
 		}
 	}
 	if c.adjust != "none" && (c.anchor != c.day || dateID(c.day) > b.last()) {

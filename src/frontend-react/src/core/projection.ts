@@ -13,7 +13,9 @@ function useResearchPoint(name: string) {
   const { snapshot, point, blind } = useScene()
   const { date, until, asof } = point
   const key = snapshot.data || (name === 'trend' && until && !blind) ? 'web:' + name + ':' + JSON.stringify({ date, until, live: !!asof }) : null
-  return { key, point, minute: asof ? snapshot.data?.cutoff : undefined }
+  const minute = asof ? snapshot.data?.cutoff : undefined
+  const version = name === 'trend' && minute ? JSON.stringify([minute, snapshot.data?.indices]) : minute
+  return { key, point, minute: version }
 }
 
 export function useCycle(active = true) {
@@ -46,12 +48,12 @@ export function useMarket(point: Point, blind: boolean, current: boolean) {
     () => 0,
     180000,
   )
-  const stamp = snapshot.data?.live ? snapshot.data.at : undefined
+  const stamp = snapshot.data?.live && snapshot.data.phase !== '已收盘' ? snapshot.data.at : undefined
   // A published quote can precede /observe. Market aggregates still refer to
   // their own completed snapshot, while individual panels share the notice.
   const live = current && !blind && !point.until
-  const latest = live && notice?.date === point.date && notice.preferLive ? notice : undefined
-  const asof = live ? latest?.sampleAt ?? latest?.at ?? stamp : undefined
+  const latest = live && notice?.date === point.date ? notice : undefined
+  const asof = live && latest?.preferLive !== false ? latest?.at ?? stamp : undefined
   return {
     snapshot, point: { ...point, asof: stamp }, notice: latest,
     streamStatus: live ? notice : undefined, setNotice, symbolPoint: { ...point, asof },
@@ -61,7 +63,7 @@ export function useMarket(point: Point, blind: boolean, current: boolean) {
 export function usePulse(): FeedState<IntradayPulseWire> {
   const { snapshot } = useScene()
   const { key, point, minute } = useResearchPoint('pulse')
-  const live = snapshot.data?.live
+  const live = snapshot.data?.live || !!snapshot.data?.observed?.length
   const process = useVersionedFeed<Process>(
     live ? null : key, minute,
     async () => ({ data: await backend().pulse(point) }),

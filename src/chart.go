@@ -86,7 +86,7 @@ func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, er
 		if !c.live {
 			return c, fmt.Errorf("历史观察不接受实时快照")
 		}
-		f, e := frameAt(p.Get("asof"))
+		f, e := stream.read(p.Get("asof"))
 		if e != nil {
 			// A cold quote feed cannot invalidate completed sessions. Never
 			// substitute a different frame for an explicitly pinned version.
@@ -103,6 +103,10 @@ func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, er
 				return c, err
 			}
 		}
+	}
+	// An older stock tick must not cut off independent historical minutes.
+	if c.period == "1" && closingObservation(day, p) {
+		c.until = "15:00"
 	}
 	if p.Has("until") || c.live {
 		c.anchor = c.previous
@@ -140,8 +144,12 @@ func checkPrices(b *studies.BarInput) {
 			*p = math.NaN()
 		}
 	}
-	if b.RawLow > b.RawHigh || b.RawOpen < b.RawLow || b.RawOpen > b.RawHigh || b.RawClose < b.RawLow || b.RawClose > b.RawHigh {
-		b.RawOpen, b.RawHigh, b.RawLow, b.RawClose = math.NaN(), math.NaN(), math.NaN(), math.NaN()
+	badHigh, badLow := invalidExtremes(b.RawOpen, b.RawHigh, b.RawLow, b.RawClose)
+	if badHigh {
+		b.RawHigh = math.NaN()
+	}
+	if badLow {
+		b.RawLow = math.NaN()
 	}
 }
 
@@ -361,18 +369,35 @@ func (c chartWindow) minutes() (chartSeries, error) {
 	out := chartSeries{source: "Tushare " + feed, adjust: "none"}
 	end, limit := c.day, c.until
 	directDay := c.live || (c.anchor != c.day && daySequence(c.day, c.until))
+	// The wider chart range may lag the selected symbol's one-day feed.
+	var selected table
+	var official bool
+	if !c.index && step == 1 && c.day == today() && c.until == "15:00" && (c.live || c.anchor == c.day) {
+		selected = observedMinutes(c.day, c.code, false, table{})
+		r := minuteRequest(c.day, c.code, false)
+		if t, ok := settledTable(r.name, r.p, r.fields); ok {
+			selected, official = t, true
+		}
+	}
 	if directDay {
 		end = c.anchor
 		limit = "15:00"
 	}
 	p := params{"ts_code": c.code, "freq": c.period + "min", "start_date": iso(shift(c.day, -days)) + " 09:30:00", "end_date": iso(end) + " " + minuteEnd(feed, c.code, c.period, limit) + ":00"}
 	raw, e := chartTable(feed, p, chartMinuteFields, end)
-	if e != nil && !strings.Contains(e.Error(), "暂无记录") {
+	if e != nil && len(selected.Items) == 0 && !strings.Contains(e.Error(), "暂无记录") {
 		return out, e
 	}
 	raw, out.rawTimes = regularMinutes(feed, c.code, c.period, raw)
 	rows := slices.Clone(raw.Items)
-	if directDay {
+	if len(selected.Items) > 0 && (official || directDay || !slices.ContainsFunc(rows, func(r []any) bool { return strings.HasPrefix(str(r[1]), iso(c.day)) })) {
+		rows = slices.DeleteFunc(rows, func(r []any) bool { return strings.HasPrefix(str(r[1]), iso(c.day)) })
+		selected, out.rawTimes = regularMinutes(feed, c.code, c.period, selected)
+		rows = append(rows, selected.Items...)
+		if !official {
+			out.source += " + rt_min_daily · 最后观察"
+		}
+	} else if directDay {
 		api := "rt_min"
 		if c.index {
 			api = "rt_idx_min"
@@ -397,6 +422,9 @@ func (c chartWindow) minutes() (chartSeries, error) {
 				out.note += "实时序列缺失，使用已发布分钟。"
 			}
 		} else {
+			if c.live && step == 1 && !c.index {
+				observedMinutes(c.day, c.code, false, t)
+			}
 			out.source += " + " + api + "_daily"
 		}
 		rows = append(rows, t.Items...)
@@ -629,8 +657,15 @@ func (c chartWindow) legacyBars(out *chartSeries, feed string) (map[string]float
 			basic, _ = chartTable("daily_basic", p, "ts_code,trade_date,turnover_rate", end)
 		}
 	})
+	var closingRow []any
+	if !c.index && c.day == end && end == today() {
+		closingRow = dailyRecord(end, c.code)
+	}
 	if e != nil {
-		return nil, 0, e
+		if closingRow == nil || !strings.Contains(e.Error(), "暂无记录") {
+			return nil, 0, e
+		}
+		out.note += "区间日线未到，使用已发布的当日收盘。"
 	}
 	fac, turn := map[string]float64{}, map[string]float64{}
 	if ae == nil {
@@ -651,11 +686,9 @@ func (c chartWindow) legacyBars(out *chartSeries, feed string) (map[string]float
 		}
 	}
 	rows := slices.Clone(raw.Items)
-	if !c.index && c.day == end && end == today() && !slices.ContainsFunc(rows, func(r []any) bool { return r[1] == end }) {
-		// The day cross-section can arrive before the per-code range.
-		if r := dailyRecord(end, c.code); r != nil {
-			rows = append(rows, r)
-		}
+	if closingRow != nil {
+		rows = slices.DeleteFunc(rows, func(row []any) bool { return row[1] == end })
+		rows = append(rows, closingRow)
 	}
 	slices.SortFunc(rows, func(a, b []any) int { return cmp.Compare(str(a[1]), str(b[1])) })
 	prev := ""

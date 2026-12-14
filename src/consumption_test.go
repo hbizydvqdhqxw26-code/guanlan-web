@@ -194,7 +194,7 @@ func TestIndependentRollingFields(t *testing.T) {
 	}
 }
 
-func TestPartialQuoteDoesNotPublishMarket(t *testing.T) {
+func TestPartialQuotePublishesOnlyKnownSample(t *testing.T) {
 	const day = "20261211"
 	const c = "300750.SZ"
 	at := time.Date(2026, 12, 11, 11, 0, 5, 0, sh)
@@ -213,8 +213,8 @@ func TestPartialQuoteDoesNotPublishMarket(t *testing.T) {
 	f.depth = map[string]l1{c: {Time: str(row[2])}}
 	f.enrich(nil, table{})
 	q := quoteFeed{changed: make(chan struct{})}
-	q.finish(f, v.err(), obj{"date": day}, time.Second)
-	if q.version != 0 || len(q.frames) != 0 || q.partial == nil || q.partial.dayBar(c)["close"] != 204. || q.partial.stats["total"] != 0 || q.partial.stats["sampleOnly"] != true {
+	q.finish(f, nil, obj{"date": day}, time.Second)
+	if q.version != 1 || len(q.frames) != 1 || q.frames[0] != f || f.dayBar(c)["close"] != 204. || f.stats["total"] != 0 || f.stats["sampleOnly"] != true {
 		t.Fatal("lost stock or falsely complete")
 	}
 	kept = table{}

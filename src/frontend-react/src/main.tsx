@@ -32,7 +32,7 @@ import { wakeActiveFeeds } from './core/feed'
 import { queryClient } from './core/queryClient'
 import { Members, type Sample } from './views/Members'
 
-import { FeedNotice, CurrentSession } from './core/FeedNotice'
+import { FeedNotice, CurrentSession, wakeClosingFeeds } from './core/FeedNotice'
 function Workspace() {
   return (
     <>
@@ -114,13 +114,12 @@ function App() {
         error('')
         if (
           calendar?.date === c.date &&
-          (c.phase === '已收盘' || calendar.preferLive !== c.preferLive || calendar.stage !== c.stage || JSON.stringify(calendar.closeStatus) !== JSON.stringify(c.closeStatus)) &&
+          (calendar.phase !== c.phase || calendar.preferLive !== c.preferLive || calendar.stage !== c.stage || JSON.stringify(calendar.closeStatus) !== JSON.stringify(c.closeStatus)) &&
           !selected.until &&
           (!selected.date || selected.date === c.date)
         ) {
-          wakeActiveFeeds((key) => key.startsWith('web:observe:') ||
-            (c.phase === '已收盘' && (key.startsWith('web:desk:') || key.startsWith('web:screen:') || key.startsWith('web:chart:') || key.startsWith('web:cycle:') || key.startsWith('web:pulse:')) &&
-             !key.includes('"until":"') && !key.includes('"asof":"')))
+          if (c.phase === '已收盘') wakeClosingFeeds()
+          else wakeActiveFeeds((key) => key.startsWith('web:observe:'))
         }
       } catch (e) {
         if (!disposed) error(String(e))
@@ -245,7 +244,7 @@ function App() {
       {!cursor && point.until && (
         <ReplaySlider key={point.date} slots={slots} until={point.until} onCommit={(time) => change(point.date, time)} />
       )}
-      <CurrentSession.Provider value={!!calendar.preferLive && point.date === calendar.date && !point.until}>
+      <CurrentSession.Provider value={(!!calendar.preferLive || calendar.phase === '已收盘') && point.date === calendar.date && !point.until}>
         <Market key={version} point={point} change={(d) => change(d)} calendarError={err} />
       </CurrentSession.Provider>
     </div>
