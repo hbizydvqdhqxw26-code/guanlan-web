@@ -18,7 +18,11 @@ async function run() {
   const p = await b.newPage(options)
   const selector = (name) => p.locator('[data-panel="' + name + '"]').first()
   const pause = (ms) => p.waitForTimeout(ms)
-  const tab = (name) => p.locator('header').first().getByText(name, { exact: true }).first().click()
+  let layout = 0
+  const tab = (name) => {
+    layout++
+    return p.locator('header').first().getByText(name, { exact: true }).first().click()
+  }
   const shot = async (name) => {
     await p.mouse.move(5, 3)
     await pause(400)
@@ -70,7 +74,7 @@ async function run() {
   p.on('request', (r) => {
     const u = new URL(r.url())
     if (u.origin !== url) errors.push(r.url())
-    if (u.pathname.startsWith('/api/')) details.requests.push({ t: Date.now() - start, url: u.pathname + u.search })
+    if (u.pathname.startsWith('/api/')) details.requests.push({ layout, t: Date.now() - start, url: u.pathname + u.search })
   })
   p.setDefaultTimeout(30000)
   try {
@@ -95,14 +99,14 @@ async function run() {
       console.log('layout', orig.items, moved.items, resized.items)
       assert.notEqual(orig.items[0].x, moved.items[0].x)
       assert.ok(moved.items[0].h !== resized.items[0].h || moved.items[0].w !== resized.items[0].w)
-      await add('dayk')
       await p.keyboard.press('Control+k')
       await p.keyboard.type('300750')
       await p
         .getByRole('button', { name: /300750.SZ.*宁德时代/ })
         .first()
         .click()
-      await waitText(selector('日 K'), '832 根')
+      await add('dayk')
+      await waitText(selector('日 K'), '420 根')
       await persist()
       details.layout = await saved()
       assert.equal(details.layout.items.length, 2)
@@ -114,7 +118,7 @@ async function run() {
       assert.notEqual(details.pid, ref.pid)
       details.layout = await saved()
       assert.deepEqual(details.layout, ref.layout)
-      await waitText(selector('日 K'), '832 根')
+      await waitText(selector('日 K'), '420 根')
       await waitText(selector('分时'), '241 点')
       await shot('restore')
     } else {
@@ -183,10 +187,17 @@ async function run() {
       await shot('drawdown')
       await p.keyboard.press('Escape')
       await tab('个股行情')
-      await waitText(k, '832 根')
-      const first = details.requests.map((r) => r.url)
-      assert.equal(new Set(first).size, first.length)
-      details.throughLayoutSwitches = first.length
+      await waitText(k, '420 根')
+      // Market panels release their readers on unmount. Watch, desk and
+      // chart queries must stay shared across the entire sequence of tabs.
+      const keys = details.requests.map(({ layout, url }) =>
+        /^\/api\/(trend|cycle|pulse)\?/.test(url) ? layout + ':' + url : url,
+      )
+      assert.equal(new Set(keys).size, keys.length)
+      const reads = (route) => keys.filter((url) => url.startsWith(route)).length
+      assert.equal(reads('/api/watch?'), 1)
+      assert.equal(reads('/api/screen?'), (await api('watch?list=1')).codes.length ? 1 : 0)
+      details.throughLayoutSwitches = keys.length
       await p.locator('[aria-label="收起组件库"]').click()
       await max('板块成分股')
       const series = async (label, cap) => {
@@ -211,7 +222,8 @@ async function run() {
       await series('叠加', 30)
       await ct.getByText('表格', { exact: true }).click()
       await back()
-      const board = bd.locator('tbody tr').first()
+      // Use the dated battery and CATL fixtures irrespective of market ranking.
+      const board = bd.locator('tr[data-row-code="BK1033"]')
       const bk = await board.getAttribute('data-row-code')
       await board.click()
       await waitText(ct, bk)
@@ -219,7 +231,7 @@ async function run() {
       await waitText(m, '成分股分时')
       details.board = bk
       await shot('board')
-      const row = ct.locator('tbody tr').first(),
+      const row = ct.locator('tbody tr').filter({ has: p.locator('[data-superchart-name="宁德时代"]') }),
         stock = await row.locator('td').first().getAttribute('data-superchart-name')
       await row.click()
       await waitText(k, 'Tushare daily')
@@ -247,6 +259,7 @@ async function run() {
         } finally {
           await row.click({ button: 'right' })
           await p.getByRole('menu').getByText('移出自选').click()
+          await p.getByRole('dialog', { name: '移出全部自选' }).getByText('确认移除').click()
           await pause(500)
           assert.deepEqual((await api('watch?list=1')).codes || [], orig)
         }
@@ -259,14 +272,16 @@ async function run() {
       await p.getByLabel('关闭浮窗').click()
       await require('./replay_controls.cjs').setObservation(p, '11:00')
       await waitText(ct, '2026-12-10 成分')
-      await waitText(k, '仅至上个收盘日 2026-12-10')
+      await waitText(k, '末柱未完成')
+      await waitText(k, '2026-12-11')
       await waitText(m, '11:00')
       assert.ok(!(await m.innerText()).includes('最新 15:00'))
       await shot('cutoff')
       await p.locator('[aria-label="交易日"]').waitFor()
       await p.selectOption('[aria-label=交易日]', '20261208')
       await waitText(ct, '2026-12-07 成分')
-      await waitText(k, '仅至上个收盘日 2026-12-07')
+      await waitText(k, '末柱未完成')
+      await waitText(k, '2026-12-08')
       await waitText(m, '2026-12-08')
       assert.equal(await p.locator('[aria-label=观察时点]').getAttribute('aria-valuetext'), '11:00')
       await shot('switch')

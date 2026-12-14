@@ -138,6 +138,7 @@ test('股票筛选 · 拒绝过期、换版、重复、漏行或页内顺序变�
   t.mock.method(globalThis, 'fetch', async () => packet)
   for (const patch of [
     { asof: 'later' },
+    { listHash: 'changed-off-page' },
     { unknown: 0 },
     { rows: shown.rows },
     { rows: [...response.rows].reverse() },

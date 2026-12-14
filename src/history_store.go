@@ -316,7 +316,7 @@ func (b *historyBook) points(code string, lo, hi uint32) ([]dailyPoint, error) {
 	}
 	return out, nil
 }
-func atomicHistoryFile(path string, data []byte) error {
+func writeAtomicFile(path string, data []byte) error {
 	f, e := os.CreateTemp(filepath.Dir(path), "stage-")
 	if e != nil {
 		return e

@@ -56,21 +56,43 @@ export function useSymbol(panel: PanelInstance) {
   return useStore(app, (s) => panelSymbol(panel, s))
 }
 export const useStocks = (active = true) => useDesk<{ rows: Quote[] }>('stocks', {}, active)
+export type WatchGroup = { id: string; name: string; codes: string[] }
+export type WatchSpec = { id: string; name: string; screen: import('../panels/screener/model').Settings }
+export type WatchBook = {
+  version: number
+  codes: string[]
+  added: Record<string, string>
+  groups: WatchGroup[]
+  plans: WatchSpec[]
+  boards: WatchSpec[]
+}
+export type WatchChange = {
+  op: 'create' | 'add' | 'remove' | 'move' | 'save' | 'delete' | 'rename'
+  id?: string
+  name?: string
+  kind?: 'group' | 'plan' | 'board'
+  position?: number
+  codes?: string[]
+  screen?: WatchSpec['screen']
+}
+const watchKey = 'web:desk:watchlist'
 export function useWatch(active = true) {
-  const key = 'web:desk:watchlist'
-  const feed = useFeed<{ codes: string[] }>(
-    active ? key : null,
-    async () => ({ data: await get<{ codes: string[] }>('watch', { list: '1' }) }),
+  const feed = useFeed<WatchBook>(
+    active ? watchKey : null,
+    async () => ({ data: await get<WatchBook>('watch', { list: '1' }) }),
     () => 0,
   )
-  const has = (code: string) => feed.data?.codes?.includes(tsCode(code))
-  async function toggle(code: string) {
-    const res = await fetch('/api/watch?code=' + encodeURIComponent(tsCode(code)), {
+  const has = (code: string) => feed.data?.codes.includes(tsCode(code))
+  async function commit(change: WatchChange) {
+    if (!feed.data) throw new Error('请等待自选载入')
+    const res = await fetch('/api/watch', {
       method: 'POST',
-      headers: { 'X-Guanlan': 'watch' },
+      headers: { 'X-Guanlan': 'watch', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...change, version: feed.data.version }),
     })
+    if (res.ok || res.status === 409) refreshFeed(watchKey)
     if (!res.ok) throw new Error((await res.text()) || res.statusText)
-    refreshFeed(key)
+    return (await res.json()) as WatchBook
   }
-  return { ...feed, has, toggle }
+  return { ...feed, has, commit }
 }

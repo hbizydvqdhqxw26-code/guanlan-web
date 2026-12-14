@@ -282,8 +282,9 @@ export function refreshAllFeeds(): void {
 }
 
 /** 交易时段切换后让 observer 重算定时轮询；当前请求与退避不受影响。 */
-export function rescheduleFeeds(): void {
-  feeds.forEach(e => {
+export function rescheduleFeeds(key?: string): void {
+  feeds.forEach((e, id) => {
+    if (key && key !== id) return
     if (e.stop && e.observer) e.observer.setOptions(e.observer.options)
   })
 }

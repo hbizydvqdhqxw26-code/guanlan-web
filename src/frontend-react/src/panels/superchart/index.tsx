@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo } from 'react'
+import {BulkWatchlistPicker, EditDialog} from '../watchlist/Actions'
+import { useLayoutEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { chartSelection, type Target } from './open'
 import { SuperchartShowroomView } from '../superchartShowroom/SuperchartShowroomView'
@@ -132,7 +133,9 @@ export function ChartView({ sel, panel, maximized }: ChartProps) {
     { id: 'intraday', label: '分时', render: () => <Minute {...selected} /> },
     { id: 'book', label: '盘口', render: () => <Book code={sel.code} /> },
   ]
+  const [star,setStar]=useState<{code:string;remove:boolean}>()
   const chart = (
+    <>
     <SuperchartShowroomView
       key={blind ? 'blind' : 'market'}
       embedded
@@ -147,7 +150,7 @@ export function ChartView({ sel, panel, maximized }: ChartProps) {
       universe={list}
       starredCodes={starred}
       onToggleStar={(code) =>
-        blind ? showToast('盲训中已隔离自选') : void watch.toggle(code).catch((e) => showToast(String(e)))
+        blind ? showToast('盲训中已隔离自选') : setStar({code:tsCode(code),remove:!!watch.has(code)})
       }
       onChangeSymbol={select}
       onOpenStockContext={select}
@@ -156,6 +159,8 @@ export function ChartView({ sel, panel, maximized }: ChartProps) {
       defaultTopWidgetId="watchlist"
       defaultBottomWidgetId="overview"
     />
+    {star&&!blind&&(star.remove?<EditDialog edit={{title:'移出全部自选',note:'同时解除所有固定分组关系。',change:{op:'remove',codes:[star.code],name:star.code}}} close={()=>setStar(undefined)}/>:<BulkWatchlistPicker pick={{codes:[star.code],title:'加入自选 · '+star.code}} close={()=>setStar(undefined)}/>)}
+    </>
   )
   if (panel) return chart
   return (

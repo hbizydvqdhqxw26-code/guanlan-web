@@ -18,6 +18,7 @@ export interface Result {
   asOf?: string
   scopeCount: number
   count: number
+  listHash?: string
   unknown: number
   excluded: string[]
   limit: number
@@ -75,6 +76,7 @@ export function partialMessage(data: Result) {
 
 // Pin the list to the *rendered* response, even if the next publication has arrived.
 export async function chartList(args: Args, shown: Result) {
+  if (shown.error) throw new Error(shown.error)
   const rows = await completeRows({ ...args, fields: 'code,name' }, shown)
   if (shown.rows.some((r, i) => r.code !== rows[shown.offset + i]?.code))
     throw new Error('筛选名单已变化，请刷新筛选结果后重试')
@@ -103,7 +105,7 @@ export async function distribution(args: Args, field: Field) {
   }
 }
 
-async function completeRows(args: Args, shown: Result, first?: Result) {
+export async function completeRows(args: Args, shown: Result, first?: Result) {
   const list: Security[] = []
   const codes = new Set<string>()
   const changed = '筛选名单已变化，请刷新筛选结果后重试'
@@ -129,7 +131,8 @@ async function completeRows(args: Args, shown: Result, first?: Result) {
       page.replay !== shown.replay ||
       page.count !== shown.count ||
       page.scopeCount !== shown.scopeCount ||
-      page.unknown !== shown.unknown
+      page.unknown !== shown.unknown ||
+      page.listHash !== shown.listHash
     )
       throw new Error(changed)
     for (const r of page.rows) {

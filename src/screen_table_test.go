@@ -170,6 +170,12 @@ func TestTableLiveVersion(t *testing.T) {
 		beforeReads, beforeAPI := datasetReads.snapshot()["rt_k"], apiAttempts.snapshot()["rt_k"]
 		pin := "asof=" + url.QueryEscape(f.at)
 		v := queryTable(t, pin)
+		roster := queryTable(t, pin+"&fields=code,name&minprice=204.5&offset=0&limit=6000")
+		quotes := queryTable(t, "asof="+url.QueryEscape(newer.at)+"&fields=code,price&codes="+a+","+b)
+		nextRoster := queryTable(t, "asof="+url.QueryEscape(newer.at)+"&fields=code,name&minprice=204.5&offset=0&limit=6000")
+		if roster["count"] != 0 || roster["unknown"] != 1 || nextRoster["count"] != 1 || nextRoster["unknown"] != 1 || quotes["rows"].([]obj)[0]["price"] != 205. || roster["listHash"] == nextRoster["listHash"] {
+			t.Fatal("member and quote observations", roster, nextRoster, quotes)
+		}
 		rs := v["rows"].([]obj)
 		if v["live"] != true || v["asof"] != f.at || v["cutoff"] != "11:00" || v["count"] != 3 {
 			t.Fatal(v)

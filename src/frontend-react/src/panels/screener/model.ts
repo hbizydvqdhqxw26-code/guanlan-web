@@ -143,6 +143,7 @@ export const units = {
 export const scopes = {
   all: '全部A股',
   watch: '当前自选',
+  group: '固定分组',
   codes: '指定代码',
   SH: '上交所',
   SZ: '深交所',
@@ -153,7 +154,7 @@ export const scopes = {
   industry: '行业板块',
   concept: '概念板块',
 }
-export type Scope = { kind: keyof typeof scopes; codes?: string[]; board?: string; name?: string }
+export type Scope = { kind: keyof typeof scopes; groupId?: string; codes?: string[]; board?: string; name?: string }
 export type Rule = {
   or?: boolean
   enabled?: boolean
@@ -200,6 +201,7 @@ export function scopeArgs(scope: Scope, watch?: string[]): Record<string, string
     case 'all':
       return {}
     case 'codes':
+    case 'group':
     case 'watch': {
       const codes = scope.kind === 'codes' ? scope.codes : watch
       return codes?.length ? { codes: [...new Set(codes)].sort().join(',') } : null

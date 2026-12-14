@@ -1,14 +1,9 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	studies "guanlanweb/studies"
-	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
-	"sync"
 	"time"
 )
 
@@ -92,50 +87,4 @@ func rollingFive(data [6]table, dates []string, refs [6]map[string]float64) map[
 		}
 	}
 	return out
-}
-
-var watchMu sync.Mutex
-
-func watchlist(toggle string) ([]string, error) {
-	watchMu.Lock()
-	defer watchMu.Unlock()
-	p := filepath.Join(dir, "watch.json")
-	codes := []string{}
-	b, e := os.ReadFile(p)
-	if e == nil {
-		if err := json.Unmarshal(b, &codes); err != nil {
-			return nil, err
-		}
-	} else if !os.IsNotExist(e) {
-		return nil, e
-	}
-	if toggle != "" {
-		if i := slices.Index(codes, toggle); i >= 0 {
-			codes = slices.Delete(codes, i, i+1)
-		} else {
-			codes = append(codes, toggle)
-		}
-		if e = os.WriteFile(p+".new", toJSON(codes), 0600); e != nil {
-			return nil, e
-		}
-		if e = os.Rename(p+".new", p); e != nil {
-			return nil, e
-		}
-	}
-	return codes, nil
-}
-func toggleWatch(w http.ResponseWriter, r *http.Request) {
-	webReads.add("watch.toggle")
-	code := r.URL.Query().Get("code")
-	if !validCode.MatchString(code) || r.Header.Get("X-Guanlan") != "watch" || r.Header.Get("Origin") != "http://"+r.Host {
-		http.Error(w, "invalid watch request", 403)
-		return
-	}
-	codes, e := watchlist(code)
-	if e != nil {
-		http.Error(w, e.Error(), 500)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(toJSON(obj{"codes": codes}))
 }

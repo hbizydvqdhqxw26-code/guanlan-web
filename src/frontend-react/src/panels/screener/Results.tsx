@@ -53,24 +53,28 @@ function cell(field: Field, value: Security[Field]) {
 interface Props {
   data: Result
   settings: Settings
-  edit: (field: Field) => void
+  edit?: (field: Field) => void
+  check?: { codes: Set<string>; toggle: (codes: string[], add: boolean) => void }
+  watch?: { added: Record<string, string>; members: number }
   selected?: string
   sort: (field: Field) => void
   select: (row: Security) => void
   menu: (row: Security, event: MouseEvent) => void
   move: (page: number) => void
 }
-export function Results({ data, settings, edit, selected, sort, select, menu, move }: Props) {
+export function Results({ data, settings, edit, selected, sort, select, menu, move, check, watch }: Props) {
   const { visible, order, sort: by, page } = settings
   const { count, rows, unknown, scopeCount, excluded } = data
   const pages = Math.max(1, Math.ceil(count / pageSize))
   const [viewport, measure] = useState(0)
   // Keep whole columns between the frozen identity and both scroll endpoints.
-  const identity = viewport < 440 ? 102 : 166
+  const compact = viewport < 440 || !!watch
+  const identity = watch ? 104 : (compact ? 102 : 166) + (check ? 20 : 0)
   const space = viewport - identity
-  const width = visible.reduce((n, f) => n + column(f, settings)[2], 0)
-  const widest = Math.max(...visible.map((f) => column(f, settings)[2]), 1)
-  const slot = width > space ? Math.max(widest, space / Math.max(1, Math.floor(space / widest))) : 0
+  const size = (f: Field) => (watch ? Math.max(68, column(f, settings)[2] - 18) : column(f, settings)[2])
+  const width = visible.reduce((n, f) => n + size(f), 0)
+  const widest = Math.max(...visible.map(size), 1)
+  const slot = !watch && width > space ? Math.max(widest, space / Math.max(1, Math.floor(space / widest))) : 0
   const missing = visible.filter((f) => rows.length && rows.every((r) => r[f] == null))
   const notes = [
     excluded.length ? '已排除 ' + excluded.length + ' 只' : '',
@@ -80,7 +84,7 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
     .join(' · ')
   const time = iso(data.date) + ' ' + (data.asOf ?? data.cutoff)
   function filterButton(f: Field) {
-    if (!filterable(f)) return null
+    if (!edit || !filterable(f)) return null
     const rule = settings.rules.find((r) => r.field === f)
     return (
       <button
@@ -127,22 +131,38 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
                 : '没有匹配证券，请调整条件或搜索词'}
         </div>
       ) : (
-        <ScrollArea onWidthChange={measure} className={identity === 102 ? 'screen-scroll compact' : 'screen-scroll'}>
+        <ScrollArea
+          onWidthChange={measure}
+          className={(compact ? 'screen-scroll compact' : 'screen-scroll') + (check ? ' checked-grid' : '')}
+        >
           <table
-            aria-label="筛选结果"
+            aria-label={watch ? '自选证券' : '筛选结果'}
             className="tbl screen-table"
             style={{ minWidth: identity + (slot ? slot * visible.length : width) }}
           >
             <colgroup>
               <col style={{ width: identity }} />
               {visible.map((f) => (
-                <col key={f} style={{ width: slot || column(f, settings)[2] }} />
+                <col key={f} style={{ width: slot || size(f) }} />
               ))}
             </colgroup>
             <thead>
               <tr>
                 <th>
                   <div className="flex items-center justify-between">
+                    {check && (
+                      <input
+                        type="checkbox"
+                        aria-label="勾选本页"
+                        checked={rows.every((r) => check.codes.has(r.code))}
+                        onChange={(e) =>
+                          check.toggle(
+                            rows.map((r) => r.code),
+                            e.target.checked,
+                          )
+                        }
+                      />
+                    )}
                     {heading('name')}
                     {heading('code')}
                   </div>
@@ -169,9 +189,28 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
                   onContextMenu={(e) => menu(row, e)}
                 >
                   <td title={[row.name, row.code, row.priceSource, row.tradeTime].filter(Boolean).join(' · ')}>
-                    <div className="screen-id">
-                      <span className="truncate font-medium">{row.name || '—'}</span>
-                      <span className="num text-[11px] text-faint">{normalizeCode(row.code).slice(2)}</span>
+                    <div className="flex items-center gap-1.5">
+                      {check && (
+                        <input
+                          type="checkbox"
+                          aria-label={'勾选' + row.code}
+                          checked={check.codes.has(row.code)}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => check.toggle([row.code], e.target.checked)}
+                        />
+                      )}
+                      <div
+                        className="screen-id min-w-0 flex-1"
+                        title={
+                          watch
+                            ? '加入自选 · ' +
+                              (watch.added[row.code] ? new Date(watch.added[row.code]).toLocaleString('zh-CN') : '—')
+                            : undefined
+                        }
+                      >
+                        <span className="truncate font-medium">{row.name || '—'}</span>
+                        <span className="num text-[11px] text-faint">{normalizeCode(row.code).slice(2)}</span>
+                      </div>
                     </div>
                   </td>
                   {visible.map((f) => {
@@ -207,17 +246,23 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
           {data.replay ? ' 回放' : data.live ? ' 实时' : ''}
           {data.history?.forming ? ' · 含当前柱' : ''}
         </span>
-        <span className="flex gap-3">
+        {watch ? (
           <span>
-            范围 <b>{scopeCount}</b>
+            显示 {count} / {watch.members}
           </span>
-          <span>
-            命中 <b className="text-accent">{count}</b>
+        ) : (
+          <span className="flex gap-3">
+            <span>
+              范围 <b>{scopeCount}</b>
+            </span>
+            <span>
+              命中 <b className="text-accent">{count}</b>
+            </span>
+            <span title="缺少计算条件所需的读数">
+              未知 <b>{unknown}</b>
+            </span>
           </span>
-          <span title="缺少计算条件所需的读数">
-            未知 <b>{unknown}</b>
-          </span>
-        </span>
+        )}
         <span className="num ml-auto flex items-center gap-1">
           <button
             className="ib disabled:opacity-30"

@@ -1,5 +1,5 @@
 import { Conditions } from './Conditions'
-import { useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Columns3, SlidersHorizontal, ChevronUp, Search, X } from 'lucide-react'
 import { SelectMenu } from '../../ui/SelectMenu'
 import type { PanelInstance } from '../../core/appState'
@@ -13,6 +13,8 @@ export function Toolbar({
   panel,
   asof,
   watch,
+  groups: watchGroups,
+  actions,
   active,
   pick,
   settings: s,
@@ -20,6 +22,8 @@ export function Toolbar({
 }: {
   panel: PanelInstance
   watch?: string[]
+  groups: { name: string; id: string }[]
+  actions: ReactNode
   asof?: string
   active: Field | null
   pick: (field: Field | null) => void
@@ -32,17 +36,21 @@ export function Toolbar({
   }))
   const [editor, edit] = useState<Editor | null>(null)
   const [text, set] = useState(s.q)
+  useEffect(() => set(s.q), [s.q])
   const close = () => edit(null)
   function apply(patch: Partial<Settings>) {
     update(patch)
     close()
   }
   const preset = groups.find((x) => presets[x.value].join() === s.visible.join())
-  const options = (Object.keys(scopes) as Scope['kind'][]).map((value) => ({
-    value,
-    label: scopes[value],
-    badge: ['concept', 'industry', 'codes'].includes(value) ? '…' : undefined,
-  }))
+  const options = (Object.keys(scopes) as Scope['kind'][])
+    .filter((x) => x !== 'group')
+    .map((value) => ({
+      value: String(value),
+      label: scopes[value],
+      badge: ['concept', 'industry', 'codes'].includes(value) ? '…' : undefined,
+    }))
+  for (const g of watchGroups) options.push({ value: 'group:' + g.id, label: g.name, badge: '分组' })
   const direction = s.order === 'desc' ? '降序' : '升序'
   const Icon = s.order === 'desc' ? ArrowDownWideNarrow : ArrowUpNarrowWide
   const scope = (value: Scope) => apply({ scope: value })
@@ -55,9 +63,15 @@ export function Toolbar({
             ariaLabel="证券范围"
             variant="outline"
             options={options}
-            value={s.scope.kind}
+            className="max-w-36"
+            placeholder="分组不存在"
+            value={s.scope.kind === 'group' ? 'group:' + s.scope.groupId : s.scope.kind}
             onChange={(kind) =>
-              kind === 'industry' || kind === 'concept' || kind === 'codes' ? edit(kind) : scope({ kind })
+              kind === 'industry' || kind === 'concept' || kind === 'codes'
+                ? edit(kind)
+                : kind.startsWith('group:')
+                  ? scope({ kind: 'group', groupId: kind.slice(6) })
+                  : scope({ kind: kind as Scope['kind'] })
             }
           />
           {detail && (
@@ -145,6 +159,7 @@ export function Toolbar({
             <span>{direction}</span>
           </button>
         </div>
+        {actions}
       </div>
       {s.q && text !== s.q && <span className="truncate px-3 text-xs text-muted">当前搜索 · {s.q}</span>}
       <Conditions settings={s} active={active} pick={pick} watch={watch} asof={asof} patch={update} />

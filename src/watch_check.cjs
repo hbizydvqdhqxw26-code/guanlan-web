@@ -1,0 +1,366 @@
+// Writes test lists. Run only against a fresh, isolated copy of the market assets.
+const assert = require('node:assert/strict'),
+  fs = require('node:fs'),
+  path = require('node:path')
+const { chromium } = require(process.env.PW || 'playwright')
+const base = process.env.WEB_LIVE
+assert.equal(process.env.WATCH_TEST_COPY, 'yes')
+assert.match(base, /^http:\/\/127\.0\.0\.1:17963$/)
+const out = path.join(__dirname, process.env.P0_OUTPUT || '../output/verify/watch')
+fs.mkdirSync(out, { recursive: true })
+;(async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true })
+  const p = await browser.newPage({ viewport: { width: 1610, height: 1040 }, locale: 'zh-CN' })
+  p.setDefaultTimeout(8500)
+  const errors = [],
+    requests = [],
+    writes = []
+  p.on('pageerror', (e) => errors.push(e.message))
+  p.on('console', (m) => {
+    if (['warning', 'error'].includes(m.type())) errors.push(m.text().slice(0, 140))
+  })
+  p.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().includes('/api/watch')) writes.push(r.postDataJSON())
+  })
+  p.on('response', async (r) => {
+    const u = new URL(r.url()),
+      q = u.searchParams
+    if (!r.ok() && r.status() >= 400) console.log('HTTP', r.status(), r.url().slice(0, 155))
+    if (u.pathname !== '/api/screen' || q.get('view') !== 'table') return
+    const data = await r.json().catch(() => null)
+    if (!data) return
+    requests.push({
+      at: q.get('until'),
+      codes: q.get('codes')?.split(',').length,
+      fields: q.get('fields'),
+      fx: !!q.get('formulas'),
+      ms: Math.round(r.request().timing().responseEnd),
+      count: data.count,
+      unknown: data.unknown,
+      reuse: data.history?.preparation,
+      hit: data.history?.resultHit,
+    })
+  })
+  const pause = (n) => p.waitForTimeout(n)
+  const api = async (route) => (await p.request.get(base + '/api/' + route)).json()
+  const book = () => api('watch?list=1')
+  const label = (el, name) => el.getByLabel(name, { exact: true })
+  const click = (el, name) => label(el, name).click()
+  const txt = (el, name) => el.getByText(name, { exact: true }).first()
+  const panel = (name) => p.locator('[data-panel="' + name + '"]')
+  const a = panel('股票筛选').last(),
+    w = panel('自选').first(),
+    w2 = panel('自选').nth(1)
+  const rows = (el) => el.locator('tbody tr')
+  const ready = async (el) => {
+    await pause(220)
+    await el.locator('.screen-foot').waitFor({ timeout: 35000 })
+  }
+  const shot = async (name, el) => {
+    await p.mouse.move(1, 1)
+    await pause(220)
+    await (el || p).screenshot({ path: path.join(out, name + '.png') })
+  }
+  const alongside = async (left, right) => {
+    const from = await right.locator('.drag-handle').first().boundingBox(),
+      to = await left.boundingBox()
+    await p.mouse.move(from.x + 118, from.y + 17)
+    await p.mouse.down()
+    await p.mouse.move(to.x + to.width + 126, to.y + 17, { steps: 22 })
+    await p.mouse.up()
+    await pause(500)
+    const newPos = await right.boundingBox()
+    assert.ok(newPos.x >= to.x + to.width - 2 && Math.abs(newPos.y - to.y) < 10, JSON.stringify({ newPos, to }))
+  }
+  const add = (type) => p.locator('[data-lib-type="' + type + '"]').click()
+  const actions = p.locator('.list-actions').last()
+  const menu = async (el, trigger, item) => {
+    await click(el, trigger)
+    await actions.getByRole('button', { name: item }).first().click()
+  }
+  const modal = p.getByRole('dialog').last()
+  const confirm = async (name) => {
+    if (name) await label(modal, '名称').fill(name)
+    await txt(modal, '保存').click()
+    await pause(450)
+  }
+  const put = async (name, takeShot = false) => {
+    const q = label(modal, '目标分组')
+    await q.fill(name)
+    if (takeShot) await shot('picker')
+    await q.press('Enter')
+    await pause(460)
+  }
+  const fx = async (name, or = false) => {
+    if (!(await label(a, '搜索条件').count())) await click(a, '添加条件')
+    if (await label(a, '查找其他条件').count()) await click(a, '查找其他条件')
+    await label(a, '搜索条件').fill(name)
+    await click(a, '选择' + name)
+    await txt(a, '应用公式').click()
+    await ready(a)
+    if (or) {
+      await click(a, '切换' + name + (name === '底确认' ? '(5)' : '(1)') + '连接方式')
+      await ready(a)
+    }
+  }
+  const close = async () => {
+    await click(p, '关闭浮窗')
+    await pause(320)
+  }
+  const list = async (el, name) => {
+    await menu(el, '切换自选名单', name)
+    await ready(el)
+  }
+  const maximize = async (el, name) => {
+    await el.locator('header').first().hover()
+    await click(el, '放大' + name)
+    await p.locator('[data-maximized]').waitFor()
+    await pause(380)
+  }
+  const restore = async () => {
+    await label(p, '还原').first().click()
+    await pause(390)
+  }
+  const foot = (el) => el.locator('.screen-foot').innerText()
+  const memberCalls = () => requests.filter((r) => r.fx && r.fields === 'code,name')
+  const init = await book()
+  try {
+    assert.equal(init.version, 0)
+    await p.goto(base + '/?date=20261211')
+    await panel('大盘温度').first().waitFor()
+    await click(p, '新建布局')
+    await add('screener')
+    await ready(a)
+    await maximize(a, '股票筛选')
+    await fx('MACD 金叉')
+    await fx('底确认', true)
+    await fx('箱体突破', true)
+    await click(a, '收起条件')
+    assert.match(await foot(a), /范围 5583\s+命中 401\s+未知 89/)
+    console.log('401', await foot(a))
+    await shot('combo', a)
+    await menu(a, '处理筛选结果', '全部命中存入分组')
+    await put('收盘组合', true)
+    const fixed = (await book()).groups[0].codes
+    assert.equal(fixed.length, 401)
+    assert.equal(writes.length, 1)
+    if (process.env.WATCH_BASELINE)
+      assert.deepEqual(
+        fixed,
+        JSON.parse(fs.readFileSync(process.env.WATCH_BASELINE)).rows.map((r) => r.code),
+      )
+    await rows(a).first().locator('input').check()
+    await click(a, '下一页')
+    await ready(a)
+    await rows(a).first().locator('input').check()
+    await menu(a, '处理筛选结果', '勾选证券加入分组')
+    await put('重点观察')
+    assert.deepEqual((await book()).groups[1].codes, [fixed[0], fixed[80]])
+    await menu(a, '筛选方案', '保存当前方案')
+    await confirm('组合研究')
+    await menu(a, '筛选方案', '保存为动态板块')
+    await confirm('三信号')
+    console.log('saved', (await book()).version)
+    await menu(a, '筛选方案', '组合研究')
+    await ready(a)
+    await menu(a, '筛选方案', '另存为方案')
+    await confirm('研究副本')
+    await click(a, '筛选方案')
+    await click(actions, '改名研究副本')
+    await confirm('备选')
+    await click(a, '筛选方案')
+    await click(actions, '删除备选')
+    await txt(modal, '确认移除').click()
+    await pause(430)
+    assert.equal((await book()).plans.length, 1)
+    await menu(a, '处理筛选结果', '用全部命中继续筛选')
+    await ready(a)
+    assert.match(await foot(a), /范围 401/)
+    await restore()
+    await click(p, '新建布局')
+    await add('watchlist')
+    await ready(w)
+    await list(w, '收盘组合')
+    await shot('regular', w)
+    await click(w, '自选字段设置')
+    await txt(modal, '近期表现').first().click()
+    await txt(modal, '应用字段').click()
+    await ready(w)
+    await rows(w).last().click()
+    await p.keyboard.press('ArrowDown')
+    await pause(300)
+    assert.match(await foot(w), /2 \/ 6/)
+    await rows(w).first().click({ button: 'right' })
+    await txt(p.getByRole('menu'), '超级图表').click()
+    const pos = p.locator('[data-chart-position]')
+    await pos.waitFor()
+    assert.equal(await pos.innerText(), '81 / 401')
+    await p.keyboard.press('ArrowUp')
+    await pause(500)
+    assert.equal(await pos.innerText(), '80 / 401')
+    await txt(p, '返回工作台').click()
+    await ready(w)
+    await maximize(w, '自选')
+    await shot('wide', w)
+    await restore()
+    await add('watchlist')
+    await ready(w2)
+    await alongside(w, w2)
+    const before = memberCalls().length
+    await list(w, '三信号')
+    await list(w2, '三信号')
+    await click(w, '刷新成员')
+    await pause(400)
+    assert.equal(memberCalls().length - before, 1)
+    console.log('shared', memberCalls().slice(-1))
+    assert.match(await w.locator('.watch-stamp').innerText(), /成员 401/)
+    await shot('twin')
+    await click(p, '切换主题')
+    await list(w2, '重点观察')
+    await shot('light')
+    await p.setViewportSize({ width: 1080, height: 900 })
+    await shot('narrow', w)
+    await p.setViewportSize({ width: 1610, height: 1040 })
+    await pause(500)
+    await txt(w, '编辑条件').click()
+    await ready(a)
+    await click(a, '停用底确认(5)条件')
+    await ready(a)
+    const expected = Number((await foot(a)).match(/命中\s+(\d+)/)[1])
+    console.log('after edit', expected)
+    assert.ok(expected > 0 && expected !== 401)
+    await menu(a, '筛选方案', '更新动态板块')
+    await confirm()
+    await close()
+    await w
+      .locator('.watch-stamp')
+      .filter({ hasText: '成员 ' + expected + ' ' })
+      .waitFor()
+    assert.deepEqual((await book()).groups[0].codes, fixed)
+    assert.notEqual((await book()).plans[0].screen.rules[1].enabled, false)
+    await shot('updated')
+    await menu(w, '名单操作', '固化实际成员为分组')
+    await put('盘后留存')
+    assert.equal((await book()).groups[2].codes.length, expected)
+    await list(w, '收盘组合')
+    await menu(w, '名单操作', '从名单继续筛选')
+    await ready(a)
+    assert.match(await foot(a), /范围 401/)
+    await fx('站上均线')
+    await click(a, '收起条件')
+    await rows(a).first().click()
+    await p.keyboard.press('ArrowDown')
+    await pause(550)
+    await shot('research')
+    console.log('narrowed', await foot(a))
+    await menu(a, '处理筛选结果', '全部命中存入分组')
+    await put('均线上方')
+    await close()
+    await list(w, '三信号')
+    await require('./replay_controls.cjs').setObservation(p, '11:00')
+    await w.locator('.watch-stamp').filter({ hasText: '11:00' }).waitFor({ timeout: 45000 })
+    await ready(w)
+    await shot('replay')
+    console.log('replay', await w.locator('.watch-stamp').innerText())
+    await require('./replay_controls.cjs').setObservation(p, '')
+    await ready(w)
+    assert.match(await w.locator('.watch-stamp').innerText(), new RegExp('成员 ' + expected + ' '))
+    await list(w2, '收盘组合')
+    await click(w2, '添加自选')
+    await label(modal, '批量证券代码').fill('300750.SZ 000001.SZ 300750.SZ')
+    await put('粘贴测试')
+    assert.deepEqual((await book()).groups.at(-1).codes, ['300750.SZ', '000001.SZ'])
+    await rows(w2).first().click({ button: 'right' })
+    await txt(p.getByRole('menu'), '移出当前分组').click()
+    await txt(modal, '确认移除').click()
+    await pause(450)
+    const after = await book()
+    assert.equal(after.groups.at(-1).codes.length, 1)
+    assert.ok(after.codes.includes('000001.SZ') && after.codes.includes('300750.SZ'))
+    await menu(w2, '名单操作', '删除分组')
+    await txt(modal, '确认移除').click()
+    await pause(480)
+    assert.deepEqual((await book()).codes, after.codes)
+    await list(w2, '收盘组合')
+    await menu(w2, '名单操作', '下移分组')
+    await pause(360)
+    assert.equal((await book()).groups[1].name, '收盘组合')
+    await menu(w2, '名单操作', '上移分组')
+    await pause(350)
+    const download = p.waitForEvent('download')
+    await menu(w2, '名单操作', '导出全部代码')
+    assert.equal(
+      fs
+        .readFileSync(await (await download).path(), 'utf8')
+        .trim()
+        .split(/\r?\n/).length,
+      401,
+    )
+    await menu(w2, '名单操作', '从名单继续筛选')
+    await ready(a)
+    await menu(a, '筛选方案', '组合研究')
+    await ready(a)
+    await menu(a, '筛选方案', '保存为动态板块')
+    await confirm('完整信号')
+    await close()
+    await list(w2, '完整信号')
+    assert.match(await w2.locator('.watch-stamp').innerText(), /成员 401/)
+    await shot('two-boards')
+    await click(p, '新建布局')
+    await add('watchlist')
+    await ready(w)
+    await list(w, '收盘组合')
+    await rows(w).first().click()
+    await add('superchart')
+    await panel('超级图表').locator('canvas').first().waitFor()
+    await alongside(w, panel('超级图表'))
+    for (const el of [w, panel('超级图表')]) {
+      const b = await el.boundingBox()
+      await p.mouse.move(b.x + b.width - 5, b.y + b.height - 5)
+      await p.mouse.down()
+      await p.mouse.move(b.x + b.width - 5, b.y + b.height + 380, { steps: 20 })
+      await p.mouse.up()
+      await pause(340)
+    }
+    await pause(650)
+    await shot('alongside')
+    await rows(w).nth(1).click()
+    await pause(600)
+    await shot('alongside-next')
+    const code = (await rows(w).nth(1).getAttribute('data-row-code')).slice(0, 6)
+    assert.ok((await panel('超级图表').innerText()).includes(code))
+    await click(p, '新建布局')
+    await add('watchlist')
+    await ready(w)
+    await click(w, '添加自选')
+    await label(modal, '搜索添加证券').fill('000001')
+    await modal.getByRole('button', { name: /平安银行/ }).click()
+    await put('全局移除验证')
+    await rows(w).first().click({ button: 'right' })
+    await txt(p.getByRole('menu'), '加入固定分组…').click()
+    await put('单股加入')
+    assert.equal((await book()).groups.at(-1).codes.length, 1)
+    await list(w, '单股加入')
+    await rows(w).first().click({ button: 'right' })
+    await txt(p.getByRole('menu'), '移出自选').click()
+    await txt(modal, '确认移除').click()
+    await pause(480)
+    const removed = await book()
+    assert.equal(removed.groups.at(-1).codes.length, 0)
+    assert.equal(removed.groups.at(-2).codes.length, 0)
+    assert.ok(!removed.codes.includes('000001.SZ'))
+    assert.deepEqual(removed.groups[0].codes, fixed)
+    assert.deepEqual(errors, [])
+    console.log('succeeded', requests.length, writes.length)
+  } catch (e) {
+    console.log(e.stack.slice(0, 1100), errors.slice(0, 4))
+    await shot('watch-error')
+    process.exitCode = 1
+  } finally {
+    fs.writeFileSync(
+      path.join(out, 'watch-check.json'),
+      JSON.stringify({ requests, writes: writes.map((c) => [c.op, c.kind, c.codes?.length]), errors }, null, 2),
+    )
+    await browser.close()
+  }
+})()

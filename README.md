@@ -44,7 +44,7 @@
 | 保留常用界面 | 在「布局中心」选预设或新建布局。拖标题移动组件，右键设置联动组，`Ctrl+S` 保存 |
 | 检查收盘结果 | 行情栏显示市场覆盖，四池和资金的来源与覆盖随各自的数据返回 |
 
-浏览器布局按浏览器配置和站点保存。自选名单在 `output/data/watch.json`，自定义指标在 `output/data/chart-indicators.json`。这些文件按需生成。迁移前先备份，清理缓存时不要整目录删除。
+浏览器布局按浏览器配置和站点保存。自选、分组、筛选方案与动态板块定义保存在 `output/data/watchlists.json`。首次变更前沿用 `output/data/watch.json` 旧名单，变更后保留旧文件作为迁移依据，自定义指标在 `output/data/chart-indicators.json`。这些文件按需生成。迁移前先备份，清理缓存时不要整目录删除。
 
 ## AI 查询指南
 
@@ -164,6 +164,7 @@ $chart.bars[-1] | Format-List day, close, rawClose, unfinished
 构建后在 `src` 运行 `go vet ./...` 和 `go test -count=1 ./...`，在 `src/frontend-react` 运行 `npm.cmd test`。真实 Chrome 检查需要 Chrome 和 Playwright，`WEB_LIVE` 指向正在验收的服务，`PW` 可指定 Playwright 包路径。涉及修改自选、重启或清缓存的测试只在明确授权的验收环境执行。
 
 - 从根目录运行 `node src/feed_check.cjs` 核对历史板块和快照状态。更多入口见 [工作台](src/workbench.cjs) 和 [超级图表](src/superchart.cjs) 的浏览器检查脚本。`workbench.cjs` 的交互测试会临时修改自选，需与日常看盘隔离。
+- [自选闭环](src/watch_check.cjs) 仅在隔离副本的空名单上运行。设 `WEB_LIVE=http://127.0.0.1:17963` 和 `WATCH_TEST_COPY=yes`，可通过 `WATCH_BASELINE` 指向组合查询基准 JSON。按同一目录重启隔离进程后运行 [受控刷新](src/watch_live_check.cjs)，该脚本用真实收盘与回放结果注入版本和故障。
 - 开发时，`observe`、`cycle`、`pulse` 可加 `panels=1` 获取面板数据。`trend` 查询指数与成交进度，`watch list=1` 只读自选，`indicators` 查看指标目录。即使界面尚未打开，CLI 也使用同一服务。
 
 [工作台操作与验证](docs/交易工作台验收.md) · [超级图表](docs/超级图表验收.md) · [时点和计算](docs/超级图表时点与计算验收.md) · [实时验收](docs/实时链路验收.md) · [字段缺失回归](src/consumption_test.go)

@@ -367,7 +367,7 @@ func prepareHistory(input []historySource) (obj, error) {
 	}
 	seg.Revision = sources[0].Revision
 	idx.Segments = append(idx.Segments, seg)
-	if e = atomicHistoryFile(filepath.Join(root, "index.json"), toJSON(idx)); e != nil {
+	if e = writeAtomicFile(filepath.Join(root, "index.json"), toJSON(idx)); e != nil {
 		return nil, e
 	}
 	result["codes"], result["days"], result["rows"], result["conflicts"] = len(rows), len(idx.Calendar), seg.Rows, seg.Conflicts
@@ -430,5 +430,5 @@ func publishSegment(root string, rows map[string][]dailyPoint, sources []history
 	if e = os.Rename(tmp.Name(), path); e != nil {
 		return seg, e
 	}
-	return seg, atomicHistoryFile(path+".json", meta)
+	return seg, writeAtomicFile(path+".json", meta)
 }

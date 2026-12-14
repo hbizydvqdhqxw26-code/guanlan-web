@@ -1,0 +1,239 @@
+.watchlists {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  container: watchlists / inline-size;
+}
+.watchlists aside {
+  width: 144px;
+  flex: none;
+  overflow: auto;
+  padding: 5px;
+  border-right: 1px solid var(--line);
+  scrollbar-width: thin;
+}
+.watch-body {
+  min-width: 0;
+  flex: 1;
+}
+.watch-bar,
+.watch-stamp,
+.list-input,
+.list-choice,
+.list-heading,
+.list-actions button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.watch-bar {
+  padding: 3px 6px 5px;
+  gap: 2px;
+  white-space: nowrap;
+}
+.watch-bar .screen-search {
+  min-width: 46px;
+  max-width: 280px;
+}
+.watch-bar .screen-tool,
+.watch-bar .screen-add {
+  padding: 0 5px;
+}
+.watch-bar [aria-label='切换自选名单'] {
+  max-width: 35%;
+  color: var(--fg);
+}
+.watch-bar svg,
+.list-choice svg {
+  flex: none;
+}
+.watch-stamp {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--muted);
+  padding: 0 10px 4px;
+  gap: 2px;
+}
+.watch-stamp button {
+  color: var(--accent);
+  flex: none;
+}
+.watch-stamp span {
+  min-width: 0;
+  flex: 1;
+  text-wrap: balance;
+}
+.watch-body .screen-table.tbl td,
+.watch-body .screen-table.tbl th {
+  padding-inline: 7px;
+}
+.watch-body .screen-table.tbl .screen-id {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  padding-block: 2px;
+  line-height: 15px;
+}
+.watch-body .screen-table.tbl .screen-id span {
+  max-width: 100%;
+}
+.watch-body .screen-scroll {
+  scroll-padding-left: 104px;
+}
+.watch-body .screen-table th:first-child > div {
+  justify-content: flex-start;
+  gap: 12px;
+}
+.watch-body .screen-table td:first-child {
+  background: var(--panel);
+}
+.watch-body .screen-foot > span:first-child::before {
+  content: '行情 ';
+}
+.watch-body .screen-foot {
+  gap: 0 9px;
+  padding: 3px 8px;
+}
+.list-actions {
+  width: min(94vw, 236px);
+  max-height: min(440px, 75vh);
+  border-radius: 10px;
+  padding: 5px;
+  color: var(--fg);
+  background: var(--float, var(--panel));
+  overflow: auto;
+  box-shadow: var(--shadow-float);
+  border: 1px solid var(--line);
+  scrollbar-width: thin;
+}
+.list-actions small,
+.list-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 18px;
+  padding: 6px 7px 4px;
+  overflow-wrap: anywhere;
+}
+.list-heading {
+  border-top: 1px solid var(--line-soft);
+  margin-top: 5px;
+}
+.list-heading button {
+  padding: 2px;
+  color: var(--accent);
+}
+.list-choice,
+.list-actions button {
+  border-radius: 6px;
+  padding: 7px 8px;
+  font-weight: 450;
+  text-align: left;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+.list-choice,
+.list-actions > button {
+  width: 100%;
+}
+.list-actions button svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.list-actions button:disabled {
+  opacity: 0.4;
+}
+.list-actions button:not(:disabled):hover,
+.list-choice:hover,
+.list-heading button:hover {
+  background: var(--hover);
+}
+.list-choice[aria-pressed='true'] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  font-weight: 600;
+}
+.list-choice i {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  background: var(--accent);
+  border-radius: 50%;
+  margin-inline: 3px;
+}
+.list-choice i.board-dot {
+  border-radius: 1px;
+  transform: rotate(45deg);
+  background: var(--muted);
+}
+.list-input {
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  padding: 0 8px;
+  color: var(--muted);
+}
+.list-input input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  outline: none;
+  color: var(--fg);
+}
+.list-input:focus-within {
+  border-color: var(--accent);
+}
+.screen-id span {
+  max-width: 100%;
+}
+.screen-table input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+@container watchlists (width < 710px) {
+  .watchlists aside,
+  .watch-bar .watch-fold {
+    display: none;
+  }
+}
+@container screener (width < 600px) {
+  .watch-bar .watch-filter,
+  .watch-bar button > span {
+    display: none;
+  }
+  .watch-bar .screen-tool,
+  .watch-bar .screen-add {
+    padding: 0 4px;
+  }
+  .watch-bar [aria-label='切换自选名单'] {
+    max-width: 40%;
+  }
+  .list-transfers {
+    margin-left: auto;
+  }
+}
+@container screener (width < 330px) {
+  .watch-bar {
+    padding-inline: 3px;
+  }
+  .watch-bar .screen-search {
+    min-width: 28px;
+    padding-inline: 5px;
+    gap: 0;
+  }
+  .watch-bar .screen-search svg {
+    display: none;
+  }
+}
+
+.screen-scroll.checked-grid {
+  scroll-padding-left: 186px;
+}
+.screen-scroll.compact.checked-grid {
+  scroll-padding-left: 122px;
+}

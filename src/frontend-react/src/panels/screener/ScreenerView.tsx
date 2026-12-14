@@ -12,6 +12,8 @@ import { AddToWatchMenu, type AddToWatchTarget } from '../ranking/AddToWatchMenu
 import { openChart } from '../superchart/open'
 import { chartList, partialMessage, requestPage, type Security } from './query'
 import { defaults, pageArgs, scanActive, pageSize, type Field, type Settings } from './model'
+import { Transfers, type Source } from './Transfers'
+import { scopeCodes } from '../watchlist/members'
 import { Results } from './Results'
 import { Toolbar } from './Toolbar'
 import './screener.css'
@@ -19,16 +21,19 @@ import './screener.css'
 export function ScreenerView({ panel }: PanelProps) {
   const s = (panel.params?.screen as Settings | undefined) ?? defaults
   const { point: current, snapshot } = useScene()
-  const manual = scanActive(s) && !!current.asof
+  const [selection, setSelection] = useState({ key: '', codes: new Set<string>() })
+  const manual = (scanActive(s) || selection.codes.size > 0) && !!current.asof
   const [pinned, pin] = useState<typeof current>()
   const point = manual && pinned?.date === current.date && pinned?.asof ? pinned : current
   useLayoutEffect(() => {
-    pin(manual ? current : undefined)
+    pin((previous) => (manual ? (previous?.date === current.date && previous.asof ? previous : current) : undefined))
   }, [manual, current.date])
-  const watch = useWatch(s.scope.kind === 'watch')
+  const watch = useWatch()
+  const grouped = s.scope.kind === 'group'
+  const codes = scopeCodes(s.scope, watch.data?.groups ?? [], watch.data?.codes)
   const symbol = useSymbol(panel)
   const selected = symbol && tsCode(symbol.code)
-  const params = pageArgs(s, watch.data?.codes)
+  const params = pageArgs(s, codes)
   const args = { ...params, ...point }
   const key =
     params && snapshot.data
@@ -52,6 +57,36 @@ export function ScreenerView({ panel }: PanelProps) {
     (data) => data.asof,
   )
   const data = feed.data
+  const selectionKey = JSON.stringify([
+    { ...params, offset: undefined, fields: undefined },
+    point.date,
+    point.until,
+    data?.asof,
+    data?.listHash,
+  ])
+  const checked = selection.key === selectionKey ? selection.codes : new Set<string>()
+  useLayoutEffect(() => {
+    if (data && selection.codes.size && selection.key !== selectionKey) setSelection({ key: '', codes: new Set() })
+  }, [data, selectionKey])
+  function toggle(codes: string[], add: boolean) {
+    const next = new Set(checked)
+    for (const code of codes) {
+      if (add) next.add(code)
+      else next.delete(code)
+    }
+    if (next.size && data?.asof && !manual) pin({ ...current, asof: data.asof })
+    setSelection({ key: selectionKey, codes: next })
+  }
+  function replace(screen: Settings, source?: Source) {
+    pick(null)
+    pin(current)
+    setSelection({ key: '', codes: new Set() })
+    pending.current = null
+    void execute('panel.setParams', {
+      panelId: panel.id,
+      params: { screen: { ...screen, page: 0 }, screenSource: source ?? null },
+    })
+  }
   const box = useRef<HTMLDivElement>(null)
   const pending = useRef<{ page: number; delta: number } | null>(null)
   const [active, pick] = useState<Field | null>(null)
@@ -62,6 +97,7 @@ export function ScreenerView({ panel }: PanelProps) {
 
   function update(patch: Partial<Settings>) {
     if (patch.page == null) pending.current = null
+    if (patch.page == null && !patch.visible) setSelection({ key: '', codes: new Set() })
     const page = patch.visible ? s.page : 0
     void execute('panel.setParams', { panelId: panel.id, params: { screen: { ...s, page, ...patch } } })
   }
@@ -152,7 +188,15 @@ export function ScreenerView({ panel }: PanelProps) {
     })
   }
   const results = !params ? (
-    <PanelEmpty>{s.scope.kind === 'watch' ? '自选名单为空' : '代码集合为空，请指定证券'}</PanelEmpty>
+    <PanelEmpty>
+      {grouped
+        ? codes
+          ? '固定分组为空'
+          : '固定分组不存在，请重新选择范围'
+        : s.scope.kind === 'watch'
+          ? '自选名单为空'
+          : '代码集合为空，请指定证券'}
+    </PanelEmpty>
   ) : (
     <FeedGate
       feed={feed}
@@ -164,6 +208,7 @@ export function ScreenerView({ panel }: PanelProps) {
     >
       {(value) => (
         <Results
+          check={{ codes: checked, toggle }}
           data={value}
           settings={s}
           edit={pick}
@@ -188,18 +233,36 @@ export function ScreenerView({ panel }: PanelProps) {
         settings={s}
         panel={panel}
         update={update}
-        watch={watch.data?.codes}
+        watch={codes}
+        groups={watch.data?.groups ?? []}
+        actions={
+          <Transfers
+            settings={s}
+            shown={feed.quality === 'error' || data?.error ? null : data}
+            args={args}
+            selected={checked}
+            clear={() => toggle([...checked], false)}
+            source={panel.params?.screenSource as Source | undefined}
+            replace={replace}
+          />
+        }
       />
       {manual && (
         <div className="px-3 pb-1 text-xs text-muted">
-          日 K 筛选 · 锁定 {point.asof}{' '}
-          <button className="text-accent" onClick={() => pin(current)}>
+          {scanActive(s) ? '日 K 筛选' : '勾选名单'} · 锁定 {point.asof}{' '}
+          <button
+            className="text-accent"
+            onClick={() => {
+              setSelection({ key: '', codes: new Set() })
+              pin(current)
+            }}
+          >
             更新到最新截面
           </button>
         </div>
       )}
       {message && <PanelError>{message}</PanelError>}
-      {s.scope.kind === 'watch' ? (
+      {grouped || s.scope.kind === 'watch' ? (
         <FeedGate feed={watch} loading="正在读取自选…">
           {() => results}
         </FeedGate>

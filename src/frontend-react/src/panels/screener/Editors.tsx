@@ -20,6 +20,7 @@ export function FieldEditor({
   apply,
 }: Edit<Field[]> & { settings: Settings; visible: Field[] }) {
   const [selected, set] = useState(visible)
+  const [query, find] = useState('')
   const remove = (field: Field) => set(selected.filter((f) => f !== field))
   function move(index: number, by: number) {
     const next = [...selected]
@@ -57,32 +58,44 @@ export function FieldEditor({
         ))}
       </div>
       <div className="grid gap-5 text-xs sm:grid-cols-[minmax(0,1fr)_210px]">
-        <div className="space-y-3">
+        <div className="max-h-[50vh] space-y-3 overflow-auto">
+          <input
+            className="field sticky top-0 z-10 w-full px-2 py-1.5"
+            aria-label="搜索字段"
+            placeholder="搜索字段名或标识"
+            value={query}
+            onChange={(e) => find(e.target.value)}
+          />
           {Object.entries({
             ...categories,
             ...(settings.formulas?.length ? { 公式: settings.formulas.map((x) => x.id) as Field[] } : {}),
-          }).map(([group, items]) => (
-            <div key={group}>
-              <h4 className="mb-1 text-[11px] font-medium text-muted">{group}</h4>
-              <div className="grid grid-cols-3 gap-x-1 md:grid-cols-4">
-                {items.map((f) => {
-                  const fixed = f === 'name' || f === 'code'
-                  return (
-                    <label className="flex items-center gap-1.5 rounded-ctl py-1.5 hover:bg-hover" key={f}>
-                      <input
-                        className="accent-accent"
-                        type="checkbox"
-                        disabled={fixed}
-                        checked={fixed || selected.includes(f)}
-                        onChange={(e) => (e.target.checked ? set([...selected, f]) : remove(f))}
-                      />
-                      {column(f, settings)[0]}
-                    </label>
-                  )
-                })}
+          }).map(([group, items]) => {
+            const matched = items.filter((f) =>
+              (group + column(f, settings)[0] + f).toLowerCase().includes(query.trim().toLowerCase()),
+            )
+            return !matched.length ? null : (
+              <div key={group}>
+                <h4 className="mb-1 text-[11px] font-medium text-muted">{group}</h4>
+                <div className="grid grid-cols-3 gap-x-1 md:grid-cols-4">
+                  {matched.map((f) => {
+                    const fixed = f === 'name' || f === 'code'
+                    return (
+                      <label className="flex items-center gap-1.5 rounded-ctl py-1.5 hover:bg-hover" key={f}>
+                        <input
+                          className="accent-accent"
+                          type="checkbox"
+                          disabled={fixed}
+                          checked={fixed || selected.includes(f)}
+                          onChange={(e) => (e.target.checked ? set([...selected, f]) : remove(f))}
+                        />
+                        {column(f, settings)[0]}
+                      </label>
+                    )
+                  })}
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
         <div className="rounded-panel bg-tile p-2">
           <div className="flex justify-between px-1 py-1 text-muted">

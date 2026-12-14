@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"hash/crc32"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +31,33 @@ func TestChartChrome(t *testing.T) {
 	}
 }
 
+// Shadow just one typed value for the lifetime of a Chrome case. The
+// original book, checked segment bytes and the on-disk index stay intact.
+func chartMissingValue(t *testing.T, code, day string, field int) bool {
+	t.Helper()
+	b, err := openHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !b.covered(day) {
+		return false
+	}
+	p := emptyPoint(dateID(day))
+	p.Flags = 1 << field
+	raw := make([]byte, recordBytes)
+	p.encode(raw)
+	block := seriesBlock{Count: 1, First: p.Day, Last: p.Day, CRC: crc32.ChecksumIEEE(raw)}
+	seg := &historySegment{Rows: 1, ByCode: map[string][]seriesBlock{code: {block}}}
+	shadow := *b
+	shadow.files = append(slices.Clone(b.files), historyFile{historySegment: seg, small: raw})
+	shadow.generation += ":missing:" + day
+	openBooks.Lock()
+	openBooks.book = &shadow
+	openBooks.Unlock()
+	t.Cleanup(func() { openBooks.Lock(); openBooks.book = b; openBooks.Unlock() })
+	return true
+}
+
 func runChartChrome(t *testing.T, mode string) {
 	const code, day, prev = "300750.SZ", "20261211", "20261210"
 	// Alter provider inputs in an isolated memory cache, never files on disk.
@@ -50,6 +78,9 @@ func runChartChrome(t *testing.T, mode string) {
 		k := "chart-table:stk_mins" + string(toJSON(p)) + chartMinuteFields
 		delete(mem, k)
 		memo(k, time.Minute, func() (table, error) { return rows, nil })
+		if chartMissingValue(t, code, "20261202", histClose) {
+			break
+		}
 		q := params{"ts_code": code, "start_date": firstHistoryDay(prev), "end_date": prev}
 		raw, err := ts("daily", q, dailyFields, ttl(prev))
 		if err != nil {
@@ -66,6 +97,17 @@ func runChartChrome(t *testing.T, mode string) {
 	case "reference":
 		memo("bands"+day, time.Minute, func() (table, error) { return table{}, nil })
 	case "factor", "unchanged":
+		b, err := openHistory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.covered(prev) {
+			memo("scan-factors:"+day, time.Minute, func() (table, error) { return table{}, nil })
+			if mode == "factor" {
+				chartMissingValue(t, code, prev, histFactor)
+			}
+			break
+		}
 		p := params{"ts_code": code, "start_date": firstHistoryDay(prev), "end_date": day}
 		const fields = "ts_code,trade_date,adj_factor"
 		a, err := ts("adj_factor", p, fields, ttl(day))

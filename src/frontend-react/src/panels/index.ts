@@ -9,6 +9,7 @@ import { ZtPoolView } from './pool/ZtPoolView'
 import { BoardView } from './board/BoardView'
 import { ConstituentsView } from './constituents/ConstituentsView'
 import { RankingView } from './ranking/RankingView'
+import { WatchlistView } from './watchlist/WatchlistView'
 import { ScreenerView } from './screener/ScreenerView'
 import { MinuteView, DayKView } from './Charts'
 function add(type: string, title: string, group: PanelDef['group'], View: PanelDef['View'], description: string) {
@@ -36,7 +37,7 @@ add('board', '板块排行', '板块与连板', BoardView, '行业与概念关�
 add('constituents', '板块成分股', '板块与连板', ConstituentsView, '同组涨跌、分时及走势叠加')
 add('ladder', '连板天梯', '板块与连板', LadderView, '多日连板矩阵')
 add('ztPool', '四池', '板块与连板', ZtPoolView, '涨停、炸板、跌停与昨日涨停')
-add('watchlist', '自选', '行情', RankingView, '本机自选股行情')
+add('watchlist', '自选', '行情', WatchlistView, '全部自选、固定分组与动态板块')
 add('ranking', '行情排行', '行情', RankingView, '按现价、涨幅、换手、量比、成交额或流通市值排序')
 add('screener', '股票筛选', '行情', ScreenerView, '按证券范围和量价条件筛选，自选列并连续切股')
 add('anomaly', '异动观察', '行情', RankingView, '相对日内最高价回落至少 5%')

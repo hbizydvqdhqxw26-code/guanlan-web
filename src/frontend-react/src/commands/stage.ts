@@ -133,7 +133,9 @@ defineCommand({
     return `打开展台「${title?.trim() || 'AI 展台'}」`
   },
   run(p) {
-    return openStageWith(p)
+    const result = openStageWith(p)
+    if (p.cells.some(cell => cell.type === 'screener')) growStageFor({w: 1260, h: 800})
+    return result
   },
   // 撤销只还原展台本身（命令不入操作记录，这里是给批处理/脚本直调用的对称口）
   undo({prev, prevUndo}: {prev: Stage | null; prevUndo: StageUndoEntry[]}) {

@@ -24,7 +24,6 @@ const positions = new WeakMap<PanelProps['panel'], { keyword: string; page: numb
 
 export function RankingView({ panel }: PanelProps) {
   const ranking = panel.type === 'ranking',
-    watch = panel.type === 'watchlist',
     flow = panel.type === 'fundflow',
     fall = panel.type === 'anomaly'
   const symbol = useSymbol(panel),
@@ -51,7 +50,7 @@ export function RankingView({ panel }: PanelProps) {
   const options = useMemo(() => stockFields(data?.rows ?? []).filter((x) => ranking || x.value !== 'volume_ratio_rt'), [data, ranking])
   const preferredField = ranking ? panel.params?.field : localOrder.field
   const preferredAsc = ranking ? panel.params?.asc : localOrder.ascending
-  const order = ranking || watch ? stockOrder(options, preferredField, preferredAsc) : localOrder
+  const order = ranking ? stockOrder(options, preferredField, preferredAsc) : localOrder
   const { field, ascending } = order
   const supported = useMemo(() => {
     if (flow) return ['name', 'price', 'change_pct', 'main_net', 'main_net_pct']
@@ -59,21 +58,19 @@ export function RankingView({ panel }: PanelProps) {
     if (!ranking) return ['name', ...keys.filter((key) => key !== 'float_mv')]
     return ['name', ...keys, ...(data?.rows.some((r) => r.industry) ? ['industry'] : [])]
   }, [flow, ranking, options, data])
-  const codes = watch ? saved.data?.codes : undefined
   const rows = useMemo(() => {
     const keyword = q.toUpperCase()
     const filtered = (data?.rows ?? []).filter(
       (r) =>
-        (!watch || codes?.includes(tsCode(r.code))) &&
         (!fall || (r.fromHigh != null && r.fromHigh <= -5)) &&
         (r.name.toUpperCase().includes(keyword) || r.code.includes(keyword)),
     )
     return rankRows(filtered, { field, ascending }, fall)
-  }, [data, watch, codes, fall, q, field, ascending])
+  }, [data, fall, q, field, ascending])
   const current = Math.min(page, Math.max(0, Math.ceil(rows.length / PAGE_SIZE) - 1))
   const start = current * PAGE_SIZE
 
-  const ready = !!data && (!watch || !!saved.data)
+  const ready = !!data
   useLayoutEffect(() => {
     const port = table.current?.parentElement
     if (!port) return
@@ -101,7 +98,7 @@ export function RankingView({ panel }: PanelProps) {
     else if (bottom > end) port.scrollTop += bottom - end
   }, [symbol?.code, current])
 
-  if (!data || (watch && !saved.data)) return <PanelEmpty>{feed.error || saved.error || '正在读取行情…'}</PanelEmpty>
+  if (!data) return <PanelEmpty>{feed.error || saved.error || '正在读取行情…'}</PanelEmpty>
   const list = rows.slice(start, start + PAGE_SIZE).map((r) => ({
     ...r,
     code: normalizeCode(r.code),
@@ -200,11 +197,11 @@ export function RankingView({ panel }: PanelProps) {
         order={fall || !field ? undefined : {
           ...order, onChange: flow ? undefined : (key) => changeOrder(key, field === key && !ascending),
         }}
-        emptyText={watch ? '暂无匹配的自选行情 · 右键股票加入自选' : '无符合条件的股票'}
+        emptyText={'无符合条件的股票'}
         onSelect={select}
         onRowContextMenu={(r, e) => {
           e.preventDefault()
-          const origin = watch ? '自选' : flow ? '资金流向' : fall ? '异动观察' : '行情排行'
+          const origin = flow ? '资金流向' : fall ? '异动观察' : '行情排行'
           show({ ...r, list: rows, origin, x: e.clientX, y: e.clientY })
         }}
         decorateRow={(r) => ({
@@ -212,7 +209,7 @@ export function RankingView({ panel }: PanelProps) {
             (r.deltaPct == null ? '' : ' · 较 '+data.compareFrom+' 涨幅变化 '+r.deltaPct+'pp · 相对变化 '+r.deltaRelative+'pp · 增量 '+fmtMoney(r.deltaAmount??null)),
           beforeName: fall ? (
             <b className="num text-down">{r.fromHigh}%</b>
-          ) : !watch && saved.has(r.code) ? (
+          ) : saved.has(r.code) ? (
             '★ '
           ) : null,
         })}
@@ -223,9 +220,7 @@ export function RankingView({ panel }: PanelProps) {
             ? iso(data.anchor) + ' 主力净额 · 前100'
             : fall
               ? '相对日内最高价'
-              : watch
-                ? '自选 ' + (saved.data?.codes?.length ?? 0) + ' · 仅列有行情标的'
-                : data.compareFrom ? '悬停看相对变化 · 基准 '+data.compareFrom : '右键打开行情或加入自选'
+              : data.compareFrom ? '悬停看相对变化 · 基准 '+data.compareFrom : '右键打开行情或加入自选'
         }
         right={
           <span className="mr-2 flex items-center gap-1">

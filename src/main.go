@@ -68,6 +68,9 @@ func query(route string, p url.Values) (any, error) {
 	if route == "screen" && p.Get("view") == "conditions" {
 		return tableConditions(), nil
 	}
+	if route == "watch" && p.Get("list") == "1" {
+		return watchTransaction(nil)
+	}
 	if route == "stats" {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
@@ -212,9 +215,6 @@ func query(route string, p url.Values) (any, error) {
 		codes, e := watchlist("")
 		if e != nil {
 			return nil, e
-		}
-		if p.Get("list") == "1" {
-			return obj{"codes": codes}, nil
 		}
 		d, e := closingQuotes(day)
 		if e != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"fmt"
 	studies "guanlanweb/studies"
 	"net/url"
@@ -455,6 +456,12 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	slices.SortFunc(hits, func(a, b hit) int {
 		return cmp.Or(compareTableValue(a.key, b.key, spec.asc), cmp.Compare(a.row.Code, b.row.Code))
 	})
+	// 回取完整名单需要核对页外的成员和顺序，特别是没有实时版本号的收盘过渡。
+	digest := sha256.New()
+	for _, h := range hits {
+		digest.Write([]byte(h.row.Code + "\n"))
+	}
+	out["listHash"] = fmt.Sprintf("%x", digest.Sum(nil))
 	start := min(len(hits), spec.offset)
 	page := hits[start:min(len(hits), start+spec.limit)]
 	rows := make([]obj, 0, len(page))
