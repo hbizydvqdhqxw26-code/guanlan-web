@@ -52,7 +52,7 @@ func TestPulseBounds(t *testing.T) {
 			}
 		}
 	}
-	if validEnd("11:15", "11:00") || validEnd("12:00", "15:00") || len(sessionKeys(15, "15:00")) != 17 || len(sessionKeys(1, "11:00")) != 91 {
+	if validEnd("11:15", "11:00") || !validEnd("12:00", "15:00") || !validEnd("10:53", "11:30") || validEnd("09:29", "15:00") || len(sessionKeys(15, "15:00")) != 17 || len(sessionKeys(1, "11:00")) != 91 {
 		t.Error("错误的回放时点")
 	}
 	f := &frame{date: "20261211"}

@@ -120,11 +120,22 @@ const observationStep = 15
 var errNoReplay = errors.New("缺少全市场分钟")
 
 func validEnd(key, through string) bool {
-	return slices.Contains(sessionKeys(observationStep, through), key)
+	_, err := time.Parse("15:04", key)
+	return err == nil && len(key) == 5 && key >= "09:30" && key <= "15:00" && key <= through
+}
+
+// A cutoff is a ceiling, even during a pause. Native bar labels have
+// their own cadence; the last completed market interval may be earlier.
+func replayCeiling(day string) string {
+	at := now()
+	if day == at.Format("20060102") {
+		return min("15:00", at.Format("15:04"))
+	}
+	return "15:00"
 }
 func batchSize(slots int) int { return min(1000, 7900/slots) }
 
-// Keep only the last completed in-session prefix. Starting with an empty
+// Reuse the last complete set of historical intervals. Starting with an empty
 // prefix always works, and historical replays never consume a later prefix.
 var prefix struct {
 	sync.Mutex
@@ -141,6 +152,11 @@ func processKey(day, through string, step int) string {
 }
 
 func rebuild(day, prev, through string, step int, live bool) (processResult, error) {
+	keys := sessionKeys(step, through)
+	if len(keys) == 0 {
+		return processResult{}, errNoReplay
+	}
+	through = keys[len(keys)-1]
 	period := time.Duration(0)
 	if day == today() {
 		period = 5 * time.Minute
@@ -299,45 +315,62 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow, 
 	if step == observationStep && through == "15:00" {
 		result.mergeBJClose(codes, grid[through], u.suspended)
 	}
-	if len(slots) == 1 {
-		result.Previous = base.Last
+	// Only actual intervals produce observations. A missing bar makes
+	// cumulative fields unknown, but does not erase a preceding price.
+	lastSeen := map[string]string{}
+	for _, x := range base.Last {
+		lastSeen[x.Code] = base.Through
 	}
-	for pos, timeKey := range slots {
-		for _, code := range codes {
-			if _, ok := grid[timeKey][code]; !ok && !u.suspended[code] {
-				state[code].gap()
-				result.Partial = true
+	result.Last = base.Last
+	result.Previous = base.Previous
+	for _, timeKey := range slots {
+		g := grid[timeKey]
+		received := len(g)
+		missing := false
+		for _, c := range codes {
+			if _, ok := g[c]; ok {
+				lastSeen[c] = timeKey
+			} else if !u.suspended[c] {
+				state[c].gap()
+				missing = true
 			}
+		}
+		result.Partial = result.Partial || missing
+		if received == 0 {
+			continue
 		}
 		size := len(prior)
 		if prior == nil {
 			size = -1
 		}
-		r := processMinute(timeKey, grid[timeKey], state, size)
-		if pos == len(slots)-2 {
-			for _, c := range codes {
-				x, ok := grid[timeKey][c]
-				if !ok {
-					continue
-				}
-				result.Previous = append(result.Previous, state[c].point(x.Code))
-			}
-		}
-		if r != nil {
-			if len(grid[timeKey]) < len(codes) || timeKey == "15:00" && result.Partial {
-				r["sampleOnly"], r["expected"] = true, len(codes)
-			}
-			result.Rows = append(result.Rows, r)
-		}
-	}
-	for _, code := range codes {
-		point, ok := grid[through][code]
-		if !ok {
+		r := processMinute(timeKey, g, state, size)
+		if r == nil {
 			continue
 		}
-		result.Last = append(result.Last, state[code].point(point.Code))
+		expected := len(codes) - len(u.suspended)
+		if result.Partial {
+			r["sampleOnly"], r["expected"] = true, expected
+		}
+		result.Rows = append(result.Rows, r)
+		result.Previous, result.Last = result.Last, make([]minutePoint, 0, len(codes))
+		for _, c := range codes {
+			if lastSeen[c] != "" {
+				result.Last = append(result.Last, state[c].point(c))
+			}
+		}
 	}
-	result.Returned = len(result.Last)
+	result.Returned = len(grid[through])
+	if len(result.Rows) > 0 {
+		end := str(result.Rows[len(result.Rows)-1]["time"])
+		for c, k := range lastSeen {
+			if k < end && state[c].last > 0 {
+				if result.RawTimes == nil {
+					result.RawTimes = map[string]string{}
+				}
+				result.RawTimes[c] = iso(day) + " " + k + ":00"
+			}
+		}
+	}
 	if len(result.Rows) == 0 {
 		empty, failed := 0, 0
 		for _, e := range errs {
@@ -509,9 +542,11 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 	var rows []quote
 	var sum float64
 	denom, touch, atUp, atDown, yCount, yUp, high, candidates := 0, 0, 0, 0, 0, 0, 0, 0
-	for c, b := range g {
-		q := state[c]
-		q.accumulate(b)
+	for c, q := range state {
+		b, ok := g[c]
+		if ok {
+			q.accumulate(b)
+		}
 		b.Close = q.last
 		if q.amount <= 0 && !q.missingAmount || b.Close <= 0 {
 			continue

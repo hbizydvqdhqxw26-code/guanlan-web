@@ -10,17 +10,10 @@ import (
 func tradingMinute(m int) bool { return m >= 570 && m <= 690 || m >= 780 && m <= 900 }
 func minuteLabel(m int) string { return fmt.Sprintf("%02d:%02d", m/60, m%60) }
 
-const quoteAgeSeconds = 75
-
-func freshTime(day, clock string, at time.Time) bool {
-	t, e := time.ParseInLocation(time.DateTime, iso(day)+" "+clock, sh)
-	return e == nil && at.Sub(t) >= -5*time.Second && at.Sub(t) <= quoteAgeSeconds*time.Second
-}
-
 // Fact selection does not set the observation mode. A replay still has
 // no live frame, and the day sequence must be cut before any aggregation.
 func daySequence(day, until string) bool {
-	return day == today() && until != "" && until < "15:00" && until <= cutoff(day, now())
+	return day == today() && until != "" && until < "15:00" && until <= replayCeiling(day)
 }
 
 // The day feed only accepts one instrument. Use it for selected indices
@@ -42,7 +35,7 @@ func currentBars(api, code, day, until, freq string, live bool) (table, error) {
 		return table{}, e
 	}
 	var tail func() (table, error)
-	if live && closedSlot(iso(day)+" "+until+":00", int(number(freq))) {
+	if live && sessionPhase(now(), day, true) == "盘中" && closedSlot(iso(day)+" "+until+":00", int(number(freq))) {
 		tail = func() (table, error) { return ts(api, p, fields, 20*time.Second) }
 	}
 	return clipDayBars(t, code, day, until, freq, tail)
@@ -82,7 +75,7 @@ func clipDayBars(t table, code, day, until, freq string, tail func() (table, err
 			return table{}, e
 		}
 	}
-	if last < until && tail != nil && day == today() && until == cutoff(day, now()) {
+	if last < until && tail != nil {
 		if tail, e := tail(); e == nil && len(tail.Items) == 1 && len(tail.Items[0]) == 9 {
 			if stamp := str(tail.Items[0][2]); len(stamp) == 19 && stamp[11:16] > last {
 				_ = appendBar(tail.Items[0])
@@ -236,7 +229,7 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 	out["source"] = "stk_mins × stk_limit · 含 ST"
 	if current {
 		out["observed"] = v["observed"]
-		out["source"] = "rt_k 截面观察 · 每分钟保留最新截面，非分钟末价 · 触板按日内最高价推算"
+		out["source"] = "rt_k 截面观察 · 实际采样时点，非分钟末价 · 触板按日内最高价推算"
 		delete(out, "step")
 	}
 	if !current {
@@ -263,8 +256,9 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 	}
 	if amount, ok := v["turnover"].(obj); ok {
 		x := maps.Clone(amount)
-		key := str(x["time"])
-		x["yesterday"] = pairAmount(sh1[key], sz1[key])
+		if a, b := str(x["shAt"]), str(x["szAt"]); len(a) >= 5 && len(b) >= 5 {
+			x["yesterday"] = pairAmount(sh1[a[:5]], sz1[b[:5]])
+		}
 		x["change"] = amountChange(x["today"], x["yesterday"])
 		out["currentAmount"] = x
 	}

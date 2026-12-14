@@ -113,7 +113,7 @@ func TestTableUniverse(t *testing.T) {
 			t.Fatal(args, v)
 		}
 	}
-	for _, args := range []string{"minindustry=2", "minamount=NaN", "fields=alpha", "sort=bad", "order=other", "is_st=2", "offset=-1", "limit=0", "asof=expired", "until=11:01", "minprice=1&minprice=2"} {
+	for _, args := range []string{"minindustry=2", "minamount=NaN", "fields=alpha", "sort=bad", "order=other", "is_st=2", "offset=-1", "limit=0", "asof=expired", "until=15:01", "minprice=1&minprice=2"} {
 		p, _ := url.ParseQuery("view=table&" + args)
 		if _, e := query("screen", p); e == nil {
 			t.Error("accepted", args)
@@ -158,8 +158,8 @@ func TestTableLiveVersion(t *testing.T) {
 		f.shares = readEquity(day, table{Items: [][]any{{a, day, nil, 80.}, {b, day, 120., nil}, {c, shift(day, -1), 100., 90.}}}).rows
 		f.st = map[string]bool{b: true}
 		f.applyLiveFacts(directory{Names: u.names})
-		f.sample = &sample{median: 1, rows: map[string]tick{a: {sec: 39601, pct: 2, amount: 2040000}}}
-		f.base = &sample{median: 0.25, rows: map[string]tick{a: {sec: 39301, pct: 1, amount: 2000000}}}
+		f.sample = &sample{clock: "11:00:01", median: 1, rows: map[string]tick{a: {pct: 2, amount: 2040000}}}
+		f.base = &sample{clock: "10:55:01", median: 0.25, rows: map[string]tick{a: {pct: 1, amount: 2000000}}}
 		newer := *f
 		newer.at = iso(day) + " 11:00:02.000"
 		newer.rows = slices.Clone(f.rows)

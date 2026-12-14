@@ -86,8 +86,14 @@ func TestDeskAsOf(t *testing.T) {
 		}
 		t.Logf("%s morning points=%d last=%v candles=%d last=%s", code, len(minutes), minutes[90]["close"], len(daily), daily[len(daily)-1]["date"])
 	}
-	if _, e := workQuery(dates, dates[0], url.Values{"view": {"stocks"}, "until": {"11:01"}}); e == nil {
-		t.Fatal("unsupported instant")
+	before := apiAttempts.snapshot()["stk_mins"]
+	later, e := workQuery(dates, dates[0], url.Values{"view": {"stocks"}, "until": {"11:01"}})
+	if e != nil || later["cutoff"] != "11:01" || later["asOf"] != "11:00:00" || apiAttempts.snapshot()["stk_mins"] != before {
+		t.Fatal("replay should reuse the preceding completed interval", e, later["cutoff"], later["asOf"])
+	}
+	t.Log("cutoff", later["cutoff"], "observed through", later["asOf"], "extra market batches", apiAttempts.snapshot()["stk_mins"]-before)
+	if _, e := workQuery(dates, dates[0], url.Values{"view": {"stocks"}, "until": {"11:60"}}); e == nil {
+		t.Fatal("invalid clock")
 	}
 	if _, e := workQuery(dates, dates[0], url.Values{"view": {"stocks"}, "until": {"11:00"}, "asof": {"bad"}}); e == nil {
 		t.Fatal("mixed frames")

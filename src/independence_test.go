@@ -146,12 +146,12 @@ func TestHistoryWithoutPools(t *testing.T) {
 
 func TestBoardAmountRollback(t *testing.T) {
 	set := map[string]bool{"000001.SZ": true, "300750.SZ": true}
-	f := frame{base: &sample{rows: map[string]tick{}}, sample: &sample{rows: map[string]tick{}}}
+	f := frame{base: &sample{clock: "10:00:00", rows: map[string]tick{}}, sample: &sample{clock: "10:05:00", rows: map[string]tick{}}}
 	for code := range set {
-		f.base.rows[code] = tick{sec: 36000, amount: 100}
+		f.base.rows[code] = tick{amount: 100}
 	}
-	f.sample.rows["000001.SZ"] = tick{sec: 36300, amount: 50}
-	f.sample.rows["300750.SZ"] = tick{sec: 36300, amount: 200}
+	f.sample.rows["000001.SZ"] = tick{amount: 50}
+	f.sample.rows["300750.SZ"] = tick{amount: 200}
 	if prices, amounts := f.sameWindow(set); !prices || amounts {
 		t.Fatal(prices, amounts)
 	}
@@ -196,7 +196,7 @@ func TestProcessKeepsPricesAcrossGap(t *testing.T) {
 		{"000001.SZ", "2026-12-11 10:00:00", 11., 11., 11., 11., 100., 1100.},
 	}}
 	got, err := marketProcess(day, "10:00", 15, tables["stk_limit"], nil, false, processResult{})
-	if err != nil || !got.Partial || got.BarCount != 5 || len(got.Rows) != 3 || got.Rows[1]["total"] != 1 || got.Rows[2]["up"] != 2 || len(got.Last) != 2 || !got.Last[1].MissingAmount || got.Last[0].Amount != 3100 {
+	if err != nil || !got.Partial || got.BarCount != 5 || len(got.Rows) != 3 || got.Rows[1]["received"] != 1 || got.Rows[1]["sampleOnly"] != true || got.Rows[1]["total"] != 2 || got.Rows[2]["up"] != 2 || len(got.Last) != 2 || !got.Last[1].MissingAmount || got.Last[0].Amount != 3100 {
 		t.Fatal(got, err)
 	}
 }

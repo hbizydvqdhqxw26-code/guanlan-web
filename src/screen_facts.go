@@ -23,9 +23,9 @@ func tableBool(id string) bool {
 func scanSummary(id string) string {
 	switch id {
 	case "delta_pct":
-		return "共享截面相对可比基准的涨幅变化（实时约 5 分钟，回放 15 分钟），单位为百分点。"
+		return "共享截面相对可比基准的涨幅变化（实时取同一时段至少五分钟前的最近基准，回放取同段上一个观察点），单位为百分点。"
 	case "delta_amount":
-		return "共享截面与可比基准之间的成交额增量（实时约 5 分钟，回放 15 分钟），单位为元。"
+		return "共享截面与可比基准之间的成交额增量（实时取同一时段至少五分钟前的最近基准，回放取同段上一个观察点），单位为元。"
 	case "relative":
 		return "当前涨幅减去同一截面市场涨幅中位数，单位为百分点。"
 	case "delta_relative":

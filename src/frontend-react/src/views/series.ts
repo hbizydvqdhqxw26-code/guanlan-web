@@ -16,9 +16,9 @@ const MORNING = 120
 
 /** "HH:MM"（或带日期的 "YYYY-MM-DD HH:MM[:SS]"）→ 连续竞价已走分钟 0–240；认不出或在开盘前为 null。 */
 export function sessionX(time: string | null | undefined): number | null {
-  const m = /(\d{1,2}):(\d{2})(?::\d{2})?\s*$/.exec(String(time ?? '').trim())
+  const m = /(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/.exec(String(time ?? '').trim())
   if (!m) return null
-  const t = Number(m[1]) * 60 + Number(m[2])
+  const t = Number(m[1]) * 60 + Number(m[2]) + Number(m[3] ?? 0) / 60
   const open = 9 * 60 + 30
   const noon = 11 * 60 + 30
   const pm = 13 * 60

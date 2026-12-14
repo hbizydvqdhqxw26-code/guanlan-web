@@ -82,7 +82,7 @@ export function ratioSlots(today: readonly (number | null)[], prev: readonly (nu
   })
 }
 
-/** 5 分钟留存的涨跌中位数 → 分钟槽位（其余槽位 null，画线时连起来）。 */
+/** 将实际观察值映射到指数图的分钟槽位，同槽显示最后一次观察。 */
 export function medianSlots(rows: readonly {time: string; median: number | null}[] | null | undefined, slotOf: (t: string) => number | undefined, n: number): (number | null)[] {
   const out: (number | null)[] = Array.from({length: n}, () => null)
   for (const r of rows ?? []) {

@@ -75,7 +75,11 @@ func (p *deskObservation) volumePace(dates []string) volumePace {
 		}
 		return meanLots(days, window, mapping), err
 	})
-	return volumePace{mean, elapsedMinutes(p.until)}
+	clock := p.until
+	if p.replay && p.end != "" {
+		clock = p.end
+	}
+	return volumePace{mean, elapsedMinutes(clock)}
 }
 
 // Use the raw volume even if that row has no valid reference, OHLC or valuation.

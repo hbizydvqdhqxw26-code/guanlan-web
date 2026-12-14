@@ -187,11 +187,11 @@ func indexAmount(t table, day string) obj {
 			b = r
 		}
 	}
-	if a == nil || b == nil || str(a[1])[:16] != str(b[1])[:16] {
+	if a == nil || b == nil {
 		return nil
 	}
-	hhmm := str(a[1])[11:16]
-	if hhmm < "09:30" || hhmm > "15:00" || hhmm > "11:30" && hhmm < "13:01" {
+	hhmm := max(str(a[1])[11:16], str(b[1])[11:16])
+	if hhmm < "09:25" {
 		return nil
 	}
 	return obj{"time": hhmm, "shAt": str(a[1])[11:], "szAt": str(b[1])[11:], "today": round(num(a[4])+num(b[4]), 0)}
@@ -408,7 +408,7 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		if e != nil {
 			return nil, e
 		}
-		if len(a.Last) == 0 {
+		if len(a.Last) == 0 || len(a.Rows) == 0 {
 			return nil, fmt.Errorf("%s %w · stk_mins 截止点为空", until, errNoReplay)
 		}
 		t, _ := priceBands(day)
@@ -419,12 +419,17 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		prior, priorErr := limitList(prev)
 		u = u.withBands(t)
 		names := priorNames(prev)
-		f := &frame{identity: u, date: day, total: a.Requested, replay: true, start: "09:30:00", end: until + ":00", at: iso(day) + " " + until + ":00"}
+		through := str(a.Rows[len(a.Rows)-1]["time"])
+		f := &frame{identity: u, date: day, total: a.Requested, replay: true, start: str(a.Rows[0]["time"]) + ":00", end: through + ":00", at: iso(day) + " " + through + ":00"}
 		for _, x := range a.Last {
 			if x.Amount <= 0 && !x.MissingAmount || x.Close <= 0 {
 				continue
 			}
 			q := quote{Code: x.Code, Name: names[x.Code], Close: x.Close, High: x.High, Open: x.Open, Low: x.Low, Amount: x.Amount, rawMinute: a.RawTimes[x.Code]}
+			if q.rawMinute != "" && q.rawMinute < f.at {
+				// An earlier interval is the extent of known bars, not a trade timestamp.
+				q.barThrough, q.rawMinute = q.rawMinute, ""
+			}
 			if !x.MissingVolume && x.Shares > 0 {
 				q.Shares, q.Vol = x.Shares, studies.Hands(x.Shares)
 				q.VWAP, _ = studies.TradeAverage(q.Amount, q.Shares)
@@ -436,7 +441,7 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		if priorErr != nil && prior != nil {
 			f.sent["sampleOnly"], f.sent["priorError"] = true, priorErr.Error()
 		}
-		if len(f.rows) < len(u.listed)-len(u.suspended) || u.directoryIncomplete || u.suspensionUnknown || until == "15:00" && a.Partial {
+		if len(f.rows) < len(u.listed)-len(u.suspended) || u.directoryIncomplete || u.suspensionUnknown || a.Partial {
 			f.stats["sampleOnly"] = true
 			f.stats["coverage"] = coverage{Listed: len(u.listed), Expected: len(u.listed) - len(u.suspended), Suspended: len(u.suspended), Returned: a.Returned, Valid: len(f.rows), DirectoryIncomplete: u.directoryIncomplete, SuspensionUnknown: u.suspensionUnknown, State: "partial"}
 			f.sent["sampleOnly"] = true
@@ -444,11 +449,11 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		f.sample = takeSample(f)
 		if n := len(a.Rows); n > 1 && len(a.Previous) > 0 {
 			k := str(a.Rows[n-2]["time"]) + ":00"
-			if clockSec(f.end)-clockSec(k) == 900 {
+			if k < f.end && sameSession(k, f.end) {
 				f.base = &sample{k, num(a.Rows[n-2]["median"]), map[string]tick{}}
 				for _, b := range a.Previous {
 					if ref, _ := reference(nil, false, u.refs[b.Code]); (b.Amount > 0 || b.MissingAmount) && b.Close > 0 && ref > 0 {
-						f.base.rows[b.Code] = tick{sec: clockSec(k), pct: pct(b.Close, ref), amount: b.Amount}
+						f.base.rows[b.Code] = tick{pct: pct(b.Close, ref), amount: b.Amount}
 					}
 				}
 			}
@@ -471,9 +476,15 @@ func replayIndices(day, prev, until string) []obj {
 			delete(x, "close")
 			delete(x, "pct")
 			rows, err := minuteIndex(str(x["code"]), day, until, false)
-			close := num(rows[until]["close"])
+			var key string
+			for k, r := range rows {
+				if k <= until && k > key && num(r["close"]) > 0 {
+					key = k
+				}
+			}
+			close := num(rows[key]["close"])
 			if err == nil && close > 0 {
-				x["close"], x["time"] = close, until
+				x["close"], x["time"] = close, key
 				if ref > 0 {
 					x["pct"] = pct(close, ref)
 				}
@@ -522,8 +533,8 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 	indexSource := "Tushare index_daily"
 	switch {
 	case replay:
-		if !validEnd(p.Get("until"), until) {
-			return nil, fmt.Errorf("请选择已结束的十五分钟时点")
+		if !validEnd(p.Get("until"), replayCeiling(day)) {
+			return nil, fmt.Errorf("观察截止时间无效或尚未到达")
 		}
 		until = p.Get("until")
 		phase, stage = "分钟回放", "分钟回放"
@@ -552,9 +563,6 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 		}
 		day = f.date
 		until = min(cutoff(day, now()), f.end[:5])
-		if until > "11:30" && until < "13:01" {
-			until = "11:30"
-		}
 		indexSource = "Tushare rt_idx_k"
 	default:
 		d, e := dayFor(day)
@@ -601,7 +609,7 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 				}
 			}
 		}
-		if covers(f.stats, "total") && x["pct"] != nil && f.stats["median"] != nil && (!live || strings.HasPrefix(str(x["time"]), f.end[:5])) {
+		if covers(f.stats, "total") && x["pct"] != nil && f.stats["median"] != nil && (!(replay || live) || sameSession(str(x["time"]), f.end)) {
 			x["gap"] = round(num(x["pct"])-num(f.stats["median"]), 2)
 			x["opposite"] = num(x["pct"])*num(f.stats["median"]) < 0
 		}
@@ -611,12 +619,6 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 	result := obj{"date": day, "live": live, "indexSource": indexSource, "replay": replay, "phase": phase, "cutoff": until, "estimated": live || replay, "sampleOnly": f.stats["sampleOnly"] == true, "previous": prev, "market": f.stats, "emotion": f.sent, "indices": index, "universe": f.total, "requested": now().Format(time.DateTime)}
 	result["stage"] = stage
 	if !replay && phase == "已收盘" && live {
-		if f.start < "15:00:00" {
-			result["sampleOnly"] = true
-			market := maps.Clone(f.stats)
-			market["sampleOnly"], market["beforeClose"] = true, true
-			result["market"] = market
-		}
 		// The last quote and the closing pools are independent observations.
 		if pools := sentimentSummary(day); len(pools["missing"].([]string)) < 4 {
 			result["emotion"] = pools
@@ -670,7 +672,7 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 		result["indices"] = trimmed
 	}
 	if replay {
-		result["at"], result["limitCoverage"] = f.at, f.limitCoverage
+		result["at"], result["limitCoverage"], result["end"] = f.at, f.limitCoverage, f.end
 	}
 	if live {
 		if f.turnover != nil {
@@ -679,7 +681,8 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 		result["start"], result["end"], result["at"], result["limitCoverage"] = f.start, f.end, f.at, f.limitCoverage
 		result["feed"] = feedStatus()
 		result["observed"] = f.observed
-		result["current"] = day == today() && sourceClock(day, iso(day)+" "+f.end, phase, now()) && (result["feed"].(obj)["sampleAt"] == f.at && result["feed"].(obj)["sampleReceived"] == true || result["feed"].(obj)["stale"] != true && result["feed"].(obj)["at"] == f.at)
+		status := result["feed"].(obj)
+		result["current"] = day == today() && status["at"] == f.at && status["stale"] != true
 	}
 	return result, nil
 }

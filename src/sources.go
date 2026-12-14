@@ -129,7 +129,7 @@ func cutoff(day string, at time.Time) string {
 		return "15:00"
 	}
 	hm := t.Format("15:04")
-	if hm > "11:30" && hm < "13:01" {
+	if hm > "11:30" && hm < "13:00" {
 		return "11:30"
 	}
 	return min("15:00", hm)
@@ -146,7 +146,7 @@ func session(dates []string) obj {
 	if snapshot {
 		closeDay = previousDay(dates, day)
 	}
-	return obj{"date": day, "days": dates, "phase": phase, "stage": tradingStage(t, open), "cutoff": cutoff(day, t), "preferLive": snapshot, "slots": sessionKeys(observationStep, "15:00"), "closeDate": closeDay, "requested": t.Format(time.DateTime)}
+	return obj{"date": day, "days": dates, "phase": phase, "stage": tradingStage(t, open), "cutoff": cutoff(day, t), "preferLive": snapshot, "slots": sessionKeys(1, "15:00"), "closeDate": closeDay, "requested": t.Format(time.DateTime)}
 }
 
 type security struct{ Name, Industry, Market, Spell, Listed, Status, Exchange, Delisted string }

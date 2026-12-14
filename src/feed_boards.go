@@ -77,15 +77,15 @@ func memberSets(day string) (memberships, error) {
 
 // Current and reference ranks use the same dated constituents. A gap in
 // coverage never creates fictitious turnover or a rank comparison.
-func (f *frame) comparable(a, b tick) bool {
-	if a.sec < 0 || b.sec < 0 {
-		return false
+func (f *frame) comparisonSeconds() int {
+	if f.base == nil || f.sample == nil || !sameSession(f.base.clock, f.sample.clock) {
+		return 0
 	}
-	delta := a.sec - b.sec
-	if f.replay {
-		return delta == 900
+	delta := clockSec(f.sample.clock) - clockSec(f.base.clock)
+	if !f.replay && delta < 300 {
+		return 0
 	}
-	return delta >= 300 && delta <= 360 && a.sec <= 15*3600
+	return max(0, delta)
 }
 func (f *frame) changes(c string, r obj) {
 	if f.sample == nil {
@@ -102,14 +102,14 @@ func (f *frame) changes(c string, r obj) {
 		return
 	}
 	b, ok := f.base.rows[c]
-	if !ok || !f.comparable(a, b) {
+	if !ok || f.comparisonSeconds() == 0 {
 		return
 	}
 	if !a.noPct && !b.noPct {
 		r["deltaPct"] = round(a.pct-b.pct, 3)
 		r["deltaRelative"] = round((a.pct-b.pct)-(f.sample.median-f.base.median), 3)
 	}
-	r["deltaSeconds"] = a.sec - b.sec
+	r["deltaSeconds"] = f.comparisonSeconds()
 	if a.amount >= b.amount && b.amount > 0 {
 		r["deltaAmount"] = round(a.amount-b.amount, 2)
 	}
@@ -241,11 +241,14 @@ func aggregateBoards(f *frame, anchor, group string) ([]obj, error) {
 }
 
 func (f *frame) sameWindow(set map[string]bool) (bool, bool) {
+	if f.comparisonSeconds() == 0 {
+		return false, false
+	}
 	prices, amounts := true, true
 	for code := range set {
 		current, nowOK := f.sample.rows[code]
 		base, baseOK := f.base.rows[code]
-		if nowOK != baseOK || nowOK && !f.comparable(current, base) {
+		if nowOK != baseOK {
 			return false, false
 		}
 		if !nowOK {

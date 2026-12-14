@@ -257,8 +257,7 @@ func validPrice(open, high, low, close any) bool {
 		(low == nil || num(low) <= num(close) && (open == nil || num(low) <= num(open)))
 }
 
-// sourceClock describes the freshness of the market frontier. Individual
-// accumulated trades remain facts even when the instrument has gone quiet.
+// Row identity is independent of how recently this instrument traded.
 func rowStamp(day, stamp, phase string, at time.Time) (string, bool) {
 	t, e := time.ParseInLocation(time.DateTime, stamp, sh)
 	if e != nil || len(stamp) != 19 || stamp[:10] != iso(day) || t.After(at) || (phase != "休市" && phase != "盘前" && day != at.In(sh).Format("20060102")) {
@@ -273,31 +272,14 @@ func rowStamp(day, stamp, phase string, at time.Time) (string, bool) {
 	return stamp, h >= "09:25:00" && (h <= "15:00:00" || phase == "已收盘" || phase == "休市" || phase == "盘前")
 }
 
+// A previous session is still visible while the afternoon feed is waiting.
+// An idle clock within a session is not a transport failure.
 func sourceClock(day, stamp, phase string, at time.Time) bool {
-	t, e := time.ParseInLocation(time.DateTime, stamp, sh)
-	if e != nil || len(stamp) != 19 || stamp[:10] != iso(day) || t.After(at) {
+	t, ok := rowStamp(day, stamp, phase, at)
+	if !ok {
 		return false
 	}
-	if phase != "休市" && phase != "盘前" && day != at.In(sh).Format("20060102") {
-		return false
-	}
-	h := stamp[11:]
-	// A valid last trade may stand until the next match. Check its age at
-	// the end of continuous trading, still rejecting old or future rows.
-	freshAtBoundary := func(boundary string) bool {
-		return clockSec(boundary)-clockSec(h) <= quoteAgeSeconds
-	}
-	switch phase {
-	case "盘中":
-		if tradingStage(at, true) == "收盘集合竞价" {
-			return freshAtBoundary("14:57:00")
-		}
-		return h >= "09:30:00" && (h <= "11:30:00" || h >= "13:00:00") && h <= "15:00:00" && freshTime(day, h, at)
-	case "午休":
-		return freshAtBoundary("11:30:00") && h < "11:31:00"
-	default:
-		return h >= "15:00:00"
-	}
+	return (phase != "盘中" && phase != "已收盘") || at.In(sh).Hour() < 13 || t[11:] >= "13:00:00"
 }
 
 // The row set, cumulative trades, usable bars and comparable prices have

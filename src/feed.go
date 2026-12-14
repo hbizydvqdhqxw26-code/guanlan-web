@@ -46,7 +46,6 @@ type l1 struct {
 	AskSize         any    `json:"askVolume1"`
 }
 type tick struct {
-	sec                   int
 	pct, amount           float64
 	up, limitKnown, noPct bool
 }
@@ -59,14 +58,7 @@ type sample struct {
 func takeSample(f *frame) *sample {
 	s := &sample{f.end, num(f.stats["median"]), make(map[string]tick, len(f.rows))}
 	for _, q := range f.rows {
-		sec := -1
-		if stamp := f.depth[q.Code].Time; len(stamp) == 19 && f.depth[q.Code].SourceTime == "" {
-			sec = clockSec(stamp[11:])
-		}
-		if f.replay {
-			sec = clockSec(f.end)
-		}
-		s.rows[q.Code] = tick{sec, q.Pct, q.Amount, q.Pool == "zt", f.banded[q.Code], q.NoPct}
+		s.rows[q.Code] = tick{q.Pct, q.Amount, q.Pool == "zt", f.banded[q.Code], q.NoPct}
 	}
 	return s
 }
@@ -189,6 +181,10 @@ func clockSec(s string) int {
 	}
 	return int(number(s[:2]))*3600 + int(number(s[3:5]))*60 + int(number(s[6:8]))
 }
+func sameSession(a, b string) bool {
+	return (a < "13:00") == (b < "13:00")
+}
+
 func (q *quoteFeed) keep(f *frame) {
 	if len(q.frames) > 0 && q.frames[0].date != f.date {
 		q.frames = nil
@@ -197,36 +193,30 @@ func (q *quoteFeed) keep(f *frame) {
 	}
 	s := takeSample(f)
 	f.sample = s
-	// Take one compact reference per minute. Never bridge lunch or a gap.
-	for len(q.window) > 0 && clockSec(s.clock)-clockSec(q.window[0].clock) > 360 {
+	// The comparison window belongs to two observed markets. A security's
+	// own last print need not move between them. Keep the closest actual
+	// reference at least five minutes back, never across the lunch break.
+	if len(q.window) > 0 && !sameSession(q.window[0].clock, s.clock) {
+		q.window = nil
+	}
+	for len(q.window) > 1 && clockSec(s.clock)-clockSec(q.window[1].clock) >= 300 {
 		q.window = q.window[1:]
 	}
-	for _, p := range q.window {
-		age := clockSec(s.clock) - clockSec(p.clock)
-		if age >= 300 && age <= 360 {
-			f.base = p
-		}
+	if len(q.window) > 0 && clockSec(s.clock)-clockSec(q.window[0].clock) >= 300 {
+		f.base = q.window[0]
 	}
 	if len(q.window) == 0 || q.window[len(q.window)-1].clock[:5] != s.clock[:5] {
 		q.window = append(q.window, s)
 	}
-	// Latest observed cross-section per minute, not the minute close.
-	point := obj{"time": s.clock, "source": "rt_k", "valid": len(f.rows), "total": f.stats["total"], "expected": f.coverage.Expected,
+	// Keep the source frontier and the actual observation separately.
+	point := obj{"time": s.clock, "sampledAt": f.at, "source": "rt_k", "valid": len(f.rows), "total": f.stats["total"], "expected": f.coverage.Expected,
 		"sampleOnly": f.stats["sampleOnly"] == true || f.coverage.Comparable < f.coverage.Valid,
 		"up":         f.stats["up"], "flat": f.stats["flat"], "down": f.stats["down"], "median": f.stats["median"], "amount": f.stats["amount"],
 		"bandTotal": f.limitCoverage, "atUp": f.sent["ztCount"], "atDown": f.sent["dtCount"], "offHigh": f.sent["zbCount"],
 		"atLimitPct": f.sent["atLimitPct"], "height": f.sent["height"], "promotion": f.sent["promotion"], "stIncomplete": f.sent["stIncomplete"]}
-	if n := len(q.tape); n > 0 && str(q.tape[n-1]["time"])[:5] == s.clock[:5] {
-		q.tape[n-1] = point
-	} else {
-		q.tape = append(q.tape, point)
-	}
-	if len(q.tape) > 242 {
-		q.tape = q.tape[1:]
-	}
-	// Freeze the slice at publication, including the last point. A request
-	// pinned to this version must never see a future revision of that point.
-	f.observed = slices.Clone(q.tape)
+	// Append-only daily aggregates. Earlier frames retain their own prefix.
+	q.tape = append(q.tape, point)
+	f.observed = q.tape[:len(q.tape):len(q.tape)]
 	f.published = time.Now().UnixMilli()
 	q.frames = append([]*frame{f}, q.frames[:min(5, len(q.frames))]...)
 	q.version++
@@ -411,10 +401,11 @@ func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
 		return nil, err
 	}
 	st := now()
-	// Do not let a fetch straddling 11:30 use the previous phase.
-	if phase == "盘中" && sessionPhase(st, day, true) == "午休" {
-		phase = "午休"
+	// Requests can complete after matching has paused.
+	if next := sessionPhase(st, day, true); phase == "盘中" && next != phase {
+		phase = next
 		meta["phase"], meta["stage"] = phase, tradingStage(st, true)
+		meta["preferLive"] = phase == "午休"
 	}
 	priorFrame, _ := latest()
 	usable := table{Fields: t.Fields}
@@ -514,14 +505,13 @@ func checkIndex(t table, day, phase string, at time.Time) (table, error) {
 		if len(row) != 5 {
 			continue
 		}
-		if phase == "午休" {
-			if effective, ok := rowStamp(day, str(row[1]), phase, at); ok && effective != str(row[1]) {
-				row = slices.Clone(row)
-				row[1] = effective
-			}
-		}
-		if !sourceClock(day, str(row[1]), phase, at) {
+		effective, ok := rowStamp(day, str(row[1]), phase, at)
+		if !ok {
 			continue
+		}
+		if effective != str(row[1]) {
+			row = slices.Clone(row)
+			row[1] = effective
 		}
 		code := str(row[0])
 		if _, exists := rows[code]; exists {
@@ -545,21 +535,25 @@ func direct(name string, p params, fields string) (table, error) {
 	datasetReads.add(name)
 	return request(name, p, fields)
 }
-func due(phase, day, end string, at time.Time) bool {
+
+// A break stops polling. A cold viewer can still read the most recent
+// snapshot once. On the transition to closed, check the auction result
+// once if daily data has not arrived. No target seconds or minute retries.
+func (q *quoteFeed) due(phase, day string, at time.Time) bool {
 	if day != at.In(sh).Format("20060102") {
 		return false
 	}
-	switch phase {
-	case "盘中":
+	if phase == "盘中" {
 		return true
-	case "午休":
-		// A single missing or inactive name must not keep the lunch poller running.
-		return end < "11:30:00" && at.In(sh).Format("15:04") == "11:30"
-	case "已收盘":
-		return end < "15:00:00"
 	}
-	return false
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	if q.state["phase"] == phase && q.state["date"] == day {
+		return false
+	}
+	return phase == "已收盘" || phase == "午休" && (len(q.frames) == 0 || q.frames[0].date != day)
 }
+
 func (q *quoteFeed) step() time.Duration {
 	start := now()
 	days, e := calendar()
@@ -571,34 +565,18 @@ func (q *quoteFeed) step() time.Duration {
 	phase := str(s["phase"])
 	day := days[0]
 	info["phase"], info["stage"], info["date"], info["preferLive"] = phase, s["stage"], day, s["preferLive"]
-	old, _ := q.read("")
-	end := ""
-	if old != nil && old.date == day {
-		end = old.end
-	}
-	// Acquire the session-end observation even if the closing file is late.
-	// A partial daily response cannot stand in for the missing end frame.
-	need := due(phase, day, end, start)
-	if phase == "午休" && end == "" && !need {
-		// A cold start during lunch still needs a first snapshot, once.
-		q.mu.RLock()
-		need = q.state["phase"] != "午休" || q.state["date"] != day
-		q.mu.RUnlock()
-	}
+	need := q.due(phase, day, start)
 	if need && phase == "已收盘" {
 		_, cv, err := observedDaily(day)
 		need = err != nil || cv.err() != nil
 	}
 	if need {
 		f, e := loadQuotes(day, previousDay(days, day), phase, info)
-		if e == nil && phase == "已收盘" && due(phase, day, f.end, start) {
-			e = fmt.Errorf("等待时段末快照，数据仅到 %s", f.end)
-		}
 		return q.finish(f, e, info, time.Since(start))
 	}
 	q.mu.Lock()
 	if q.state["stage"] != s["stage"] || q.state["phase"] != phase || q.state["preferLive"] != s["preferLive"] || q.state["date"] != day {
-		if phase == "午休" && q.state["error"] != nil {
+		if phase == "午休" && q.state["date"] == day && q.state["error"] != nil {
 			info["error"] = q.state["error"]
 		}
 		q.state = info

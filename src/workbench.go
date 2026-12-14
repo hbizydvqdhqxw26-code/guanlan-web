@@ -86,7 +86,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			return nil, fmt.Errorf("历史观察不能绑定实时版本")
 		}
 		if p.Has("until") {
-			if !slices.Contains(sessionKeys(1, until), p.Get("until")) {
+			if !validEnd(p.Get("until"), replayCeiling(day)) {
 				return nil, fmt.Errorf("无效历史观察时点")
 			}
 			until = p.Get("until")
@@ -345,6 +345,10 @@ type deskObservation struct {
 func (p *deskObservation) describePrice(q quote, row obj) {
 	if p.replay {
 		row["priceSource"] = "stk_mins"
+		row["barThrough"] = iso(p.date) + " " + p.end
+		if q.barThrough != "" {
+			row["barThrough"] = q.barThrough
+		}
 		if q.rawMinute != "" {
 			row["tradeTime"] = q.rawMinute
 		}
@@ -366,7 +370,7 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 	var formal poolSet
 	var err error
 	if p.Has("until") {
-		if stamp != "" || !validEnd(p.Get("until"), until) {
+		if stamp != "" || !validEnd(p.Get("until"), replayCeiling(day)) {
 			return nil, fmt.Errorf("截止时点无效")
 		}
 		until = p.Get("until")
@@ -388,9 +392,6 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 				return nil, fmt.Errorf("报价日不符")
 			}
 			until = min(until, f.end[:5])
-			if until > "11:30" && until < "13:01" {
-				until = "11:30"
-			}
 		}
 	} else if kind == "boards" || kind == "flow" || kind == "kline" {
 		f = &frame{date: day}

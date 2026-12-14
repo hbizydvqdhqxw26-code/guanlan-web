@@ -109,6 +109,7 @@ export function MarketAlerts() {
     <div className="num flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
       <span className="font-medium text-fg">
         {iso(s?.date || point.date)} {s ? (s.live ? s.end || s.cutoff : s.cutoff) : point.until}
+        {s?.replay && s.end && s.end.slice(0,5) !== s.cutoff && ' · 市场数据至 ' + s.end.slice(0,5)}
         {phase && ' · ' + phase}
         {!s && !snapshot.error && ' 读取交易日行情…'}
       </span>

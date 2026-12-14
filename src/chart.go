@@ -78,7 +78,7 @@ func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, er
 	}
 	c.live = symbolFeed(dates, day, code, p)
 	if p.Has("until") {
-		if p.Has("asof") || !slices.Contains(sessionKeys(1, c.until), p.Get("until")) {
+		if p.Has("asof") || !validEnd(p.Get("until"), replayCeiling(day)) {
 			return c, fmt.Errorf("无效回放时点")
 		}
 		c.until = p.Get("until")

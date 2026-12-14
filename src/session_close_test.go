@@ -32,7 +32,7 @@ func TestShanghaiStageAndObservation(t *testing.T) {
 			{"09:25:00", "等待连续竞价", "盘前", "19991231", "15:00", false},
 			{"09:30:00", "连续竞价", "盘中", "20000101", "09:30", true},
 			{"11:30:00", "午间休市", "午休", "20000101", "11:30", true},
-			{"13:00:00", "连续竞价", "盘中", "20000101", "11:30", true},
+			{"13:00:00", "连续竞价", "盘中", "20000101", "13:00", true},
 			{"14:57:00", "收盘集合竞价", "盘中", "20000101", "14:57", true},
 			{"15:00:00", "已收盘", "已收盘", "20000101", "15:00", false},
 		} {
@@ -47,7 +47,7 @@ func TestShanghaiStageAndObservation(t *testing.T) {
 			if s["stage"] != tc.stage || s["phase"] != tc.phase || s["date"] != tc.day || s["cutoff"] != tc.cut || s["preferLive"] != tc.live {
 				t.Error(tc, s)
 			}
-			if tc.phase == "盘中" && !due(str(s["phase"]), days[0], "", now()) {
+			if tc.phase == "盘中" && !stream.due(str(s["phase"]), days[0], now()) {
 				t.Error("refresh stopped", tc)
 			}
 		}
@@ -65,9 +65,9 @@ func TestQuoteClockDuringPauses(t *testing.T) {
 			clock, stamp string
 			ok           bool
 		}{
-			{"11:29:59", "11:25:00", false}, {"11:55:00", "11:29:58", true}, {"12:59:59", "11:30:00", true},
-			{"13:00:00", "11:30:00", false}, {"14:56:59", "14:53:00", false}, {"14:59:59", "14:56:58", true},
-			{"15:00:00", "14:56:58", false}, {"15:02:00", "15:00:02", true},
+			{"11:29:59", "11:25:00", true}, {"11:55:00", "11:29:58", true}, {"12:59:59", "11:30:00", true},
+			{"13:00:00", "11:30:00", false}, {"14:56:59", "14:53:00", true}, {"14:59:59", "14:56:58", true},
+			{"15:00:00", "14:56:58", true}, {"15:02:00", "15:00:02", true},
 		} {
 			at, _ := time.ParseInLocation(time.DateTime, "2000-01-01 "+tc.clock, sh)
 			time.Sleep(time.Until(at))
@@ -132,7 +132,7 @@ func TestCloseConsumptionBySymbol(t *testing.T) {
 				t.Error("snapshot availability", n)
 			}
 			v, e := observe(days, day, nil)
-			if e != nil || v["sampleOnly"] != partial || v["live"] != (n == 0) || n > 0 && v["market"].(obj)["traded"] != n || v["closeStatus"].(obj)["moneyflow"] != nil || v["emotion"].(obj)["ztCount"] != 0 {
+			if e != nil || v["sampleOnly"] != (n == 1) || v["live"] != (n == 0) || n > 0 && v["market"].(obj)["traded"] != n || v["closeStatus"].(obj)["moneyflow"] != nil || v["emotion"].(obj)["ztCount"] != 0 {
 				t.Fatal("market", n, e, v)
 			}
 			funds, e := workQuery(days, day, url.Values{"view": {"flow"}})

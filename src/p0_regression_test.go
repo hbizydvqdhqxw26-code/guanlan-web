@@ -78,9 +78,8 @@ func TestP0CoverageGate(t *testing.T) {
 		}
 		cv := u.check(v, phase, ts)
 		if fault == "stale" {
-			// Same-day accumulated prices remain valid. A stale market clock
-			// must still be reported, independently of which symbols traded.
-			if cv.Valid != len(rt.Items) || cv.BadTime != 0 || sourceClock(day, str(v.Items[1][2]), phase, ts) {
+			// Same-session stock observations do not expire by age.
+			if cv.Valid != len(rt.Items) || cv.BadTime != 0 || !sourceClock(day, str(v.Items[1][2]), phase, ts) {
 				t.Fatal("price coverage or source freshness", cv)
 			}
 			continue
@@ -174,14 +173,18 @@ func TestP0SourceWindow(t *testing.T) {
 		seconds int
 		amount  float64
 		valid   bool
-	}{{60, 600, false}, {299, 600, false}, {300, 600, true}, {360, 600, true}, {361, 600, false}, {300, 1, true}, {300, 0, true}, {-1, 600, false}} {
+	}{{60, 600, false}, {299, 600, false}, {300, 600, true}, {360, 600, true}, {361, 600, true}, {300, 1, true}, {300, 0, true}, {-1, 600, false}} {
 		a := next.sample.rows[c]
-		a.sec = next.base.rows[c].sec + tc.seconds
+		baseAt, _ := time.Parse(time.TimeOnly, next.base.clock)
+		next.sample.clock = baseAt.Add(time.Duration(tc.seconds) * time.Second).Format(time.TimeOnly)
 		a.amount = tc.amount
 		next.sample.rows[c] = a
 		row := obj{}
 		next.changes(c, row)
 		priceOK, amountOK := next.sameWindow(set)
+		if tc.valid && row["deltaSeconds"] != tc.seconds {
+			t.Fatal(row)
+		}
 		if priceOK != tc.valid || amountOK != (tc.valid && a.amount >= next.base.rows[c].amount) || (row["deltaPct"] != nil) != tc.valid || (row["deltaRelative"] != nil) != tc.valid || (row["deltaAmount"] != nil) != (tc.valid && a.amount >= next.base.rows[c].amount) {
 			t.Fatal(tc, row)
 		}

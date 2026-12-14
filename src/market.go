@@ -14,7 +14,7 @@ import (
 )
 
 type quote struct {
-	stamp, rawMinute, sourceTime                                 string
+	stamp, rawMinute, sourceTime, barThrough                     string
 	RefSource                                                    string
 	FirstDay, NoPct                                              bool
 	Ret5, Vol5                                                   *float64

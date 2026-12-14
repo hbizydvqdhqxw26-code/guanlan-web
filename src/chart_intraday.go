@@ -18,14 +18,11 @@ func (c *chartWindow) bindFrame(f *frame) error {
 	c.tick = quote{}
 	c.at = f.at
 	c.until = min(c.until, f.end[:5])
-	if c.until > "11:30" && c.until < "13:01" {
-		c.until = "11:30"
-	}
 	for _, q := range f.rows {
 		if q.Code != c.code {
 			continue
 		}
-		if len(q.stamp) != 8 || (q.stamp[:5] > c.until && c.until != "15:00") || q.stamp > f.end || q.stamp < "09:30:00" || (q.stamp > "11:30:00" && q.stamp < "13:00:00") {
+		if len(q.stamp) != 8 || q.stamp > f.end || q.stamp < "09:25:00" || (q.stamp > "11:30:00" && q.stamp < "13:00:00") {
 			break
 		}
 		if t, e := time.Parse(time.DateTime, iso(c.day)+" "+q.stamp); e != nil || (len(f.at) >= 19 && t.Format(time.DateTime) > f.at[:19]) {
@@ -37,7 +34,7 @@ func (c *chartWindow) bindFrame(f *frame) error {
 	if c.index {
 		for _, ix := range f.index {
 			stamp := str(ix["time"])
-			if ix["code"] == c.code && len(stamp) == 8 && stamp[:5] <= c.until && stamp <= f.end && stamp >= "09:30:00" && stamp <= "15:00:00" {
+			if ix["code"] == c.code && len(stamp) == 8 && stamp >= "09:25:00" && (len(f.at) < 19 || iso(c.day)+" "+stamp <= f.at[:19]) {
 				c.tick = quote{Code: c.code, stamp: stamp, Prev: num(ix["prev"]), Close: num(ix["close"])}
 			}
 		}
@@ -59,7 +56,7 @@ func (c chartWindow) developingBar() (studies.BarInput, string, error) {
 		if !(b.Amount > 0) {
 			b.Amount = math.NaN()
 		}
-		if len(q.stamp) != 8 || (q.stamp[:5] > c.until && c.until != "15:00") {
+		if len(q.stamp) != 8 {
 			return b, "", fmt.Errorf("缺少截止时点以内的有效报价")
 		}
 		checkPrices(&b)

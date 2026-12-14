@@ -73,10 +73,17 @@ func TestPublishAndRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		at, end string
 		due     bool
-	}{{"09:29:59", "", false}, {"09:30:00", "", true}, {"11:30:01", "11:29:58", true}, {"11:31:00", "11:30:00", false}, {"13:00:00", "11:30:00", true}, {"15:00:01", "14:59:59", true}, {"15:02:00", "15:00:00", false}} {
+	}{{"09:29:59", "", false}, {"09:30:00", "", true}, {"11:30:01", "11:29:58", false}, {"11:31:00", "11:30:00", false}, {"13:00:00", "11:30:00", true}, {"15:00:01", "14:59:59", true}, {"15:02:00", "15:00:00", false}} {
 		at, _ := time.ParseInLocation(time.DateTime, "2026-12-11 "+tc.at, sh)
 		d := sessionDate(at)
-		if due(sessionPhase(at, d, true), d, tc.end, at) != tc.due {
+		test := quoteFeed{state: obj{"date": d, "phase": "盘中"}}
+		if tc.end != "" {
+			test.frames = []*frame{{date: d, end: tc.end}}
+		}
+		if tc.at == "15:02:00" {
+			test.state["phase"] = "已收盘"
+		}
+		if test.due(sessionPhase(at, d, true), d, at) != tc.due {
 			t.Fatal(tc)
 		}
 	}
