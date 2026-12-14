@@ -43,9 +43,10 @@ export function useMembers(book: WatchBook, board: WatchSpec | undefined, automa
   return {
     ...feed,
     data: missing ? null : (feed.data ?? previous),
-    error: missing ? '来源分组不存在，请编辑条件' : feed.error,
+    error: missing ? '来源分组不存在，请编辑条件' : !snapshot.data ? snapshot.error : feed.error,
     refresh: () => {
       if (key) refreshActiveFeed(key)
+      else if (!missing && snapshot.error && snapshot.key) refreshActiveFeed(snapshot.key)
     },
   }
 }

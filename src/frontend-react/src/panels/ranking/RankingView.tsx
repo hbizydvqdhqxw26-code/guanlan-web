@@ -6,7 +6,7 @@ import { iso } from '../../core/backend'
 import { useScene } from '../../core/projection'
 import { usePanelContainerSize } from '../../core/panelBox'
 import type { PanelProps } from '../../core/panels'
-import { PanelFoot, PanelEmpty } from '../../canvas/PanelStates'
+import { PanelFoot, PanelEmpty, PanelStatusBar } from '../../canvas/PanelStates'
 import { normalizeCode, fmtMoney } from '../../lib/format'
 import { RankingTable } from './RankingTable'
 import { AddToWatchMenu, type AddToWatchTarget } from './AddToWatchMenu'
@@ -27,7 +27,7 @@ export function RankingView({ panel }: PanelProps) {
     flow = panel.type === 'fundflow',
     fall = panel.type === 'anomaly'
   const symbol = useSymbol(panel),
-    { pick } = useScene()
+    { pick, snapshot } = useScene()
   const { w } = usePanelContainerSize()
   const [initial] = useState(() => ranking ? positions.get(panel) : undefined)
   const [q, search] = useState(initial?.keyword ?? String(panel.params?.keyword ?? '')),
@@ -98,7 +98,7 @@ export function RankingView({ panel }: PanelProps) {
     else if (bottom > end) port.scrollTop += bottom - end
   }, [symbol?.code, current])
 
-  if (!data) return <PanelEmpty>{feed.error || saved.error || '正在读取行情…'}</PanelEmpty>
+  if (!data) return <PanelEmpty>{feed.error || snapshot.error || saved.error || '正在读取行情…'}</PanelEmpty>
   const list = rows.slice(start, start + PAGE_SIZE).map((r) => ({
     ...r,
     code: normalizeCode(r.code),
@@ -131,6 +131,11 @@ export function RankingView({ panel }: PanelProps) {
   }
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {feed.quality === 'error' && (
+        <PanelStatusBar tone="stale" asOf={feed.asOf} title={feed.error ?? undefined} compact>
+          {feed.error}
+        </PanelStatusBar>
+      )}
       <div className="desk-tools">
         {flow && data.anchor !== data.date && <b className="text-warn">{iso(data.anchor).slice(5)} 收盘</b>}
         {flow ? (

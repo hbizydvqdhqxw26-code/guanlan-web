@@ -27,6 +27,9 @@ export function useVersionedFeed<T>(
   const previous = useRef<{ key: string | null; version?: string }>({ key: null })
   useEffect(() => {
     const last = previous.current
+    // A remounted desk may inherit a pending request from the previous layout.
+    // Compare its returned version before deciding whether a new read is needed.
+    if (last.key !== key && version && versionOf && result.refreshing) return
     previous.current = { key, version }
     if (!key || (!version && !versionOf) || scheduled.has(key)) return
     if (last.key === key) {
@@ -37,6 +40,6 @@ export function useVersionedFeed<T>(
       scheduled.delete(key)
       wakeActiveFeeds((k) => k === key)
     })
-  }, [key, version])
+  }, [key, version, result.refreshing])
   return result
 }

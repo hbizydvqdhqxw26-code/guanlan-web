@@ -105,9 +105,11 @@ function Lists({
     q,
   }
   const params = pageArgs(s)
+  // The dated directory survives a missing market replay. Re-read when it recovers.
+  const replayGap = !!(point.until && !snapshot.data && snapshot.error)
   const key =
-    params && snapshot.data
-      ? 'web:desk:watch:' + JSON.stringify({ ...params, date: point.date, until: point.until, live: !!point.asof })
+    params && (snapshot.data || replayGap)
+      ? 'web:desk:watch:' + JSON.stringify({ ...params, date: point.date, until: point.until, replayGap, live: !!point.asof })
       : null
   const feed = useVersionedFeed(
     key,
@@ -115,7 +117,7 @@ function Lists({
     async () => {
       const args = { ...params, ...point, limit: '6000' }
       const first = await requestPage(args)
-      if (first.error) throw new Error(first.error)
+      if (first.error && !first.replay) throw new Error(first.error)
       const rows = await completeRows(args, first, first)
       return {
         data: { ...first, rows },

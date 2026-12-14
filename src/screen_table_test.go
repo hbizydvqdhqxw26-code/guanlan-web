@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/url"
 	"slices"
 	"testing"
@@ -304,5 +305,31 @@ func TestTableMissingTrades(t *testing.T) {
 	}
 	if v := queryTable(t, "suspended=false&fields=code"); v["unknown"] != 2 || v["count"] != 0 {
 		t.Fatal(v)
+	}
+}
+
+func TestTableReplayGapKeepsIdentities(t *testing.T) {
+	const day = "20261211"
+	identitySample(t, day)
+	dates := []string{day, "20261210", "20261209", "20261208", "20261207", "20261204"}
+	memo("calendar"+sessionDate(now()), time.Minute, func() ([]string, error) { return dates, nil })
+	memo("replay"+day+"11:00", time.Minute, func() (*frame, error) { return nil, errors.New("分钟覆盖不足，不汇总") })
+	const args = "until=11:00&fields=code,price,change_pct,amount,volume_ratio_rt"
+	before := datasetReads.snapshot()["daily"]
+	v := queryTable(t, args)
+	if v["count"] != 2 || v["error"] == nil || v["cutoff"] != "11:00" || v["replay"] != true {
+		t.Fatal(v)
+	}
+	for _, row := range v["rows"].([]obj) {
+		if row["code"] == "" || row["price"] != nil || row["change_pct"] != nil || row["amount"] != nil || row["volume_ratio_rt"] != nil {
+			t.Fatal(row)
+		}
+	}
+	v = queryTable(t, args+"&minprice=1")
+	if v["count"] != 0 || v["scopeCount"] != 2 || v["unknown"] != 2 {
+		t.Fatal(v)
+	}
+	if datasetReads.snapshot()["daily"] != before {
+		t.Fatal("缺少当期成交量时无需获取量比的日线基准")
 	}
 }

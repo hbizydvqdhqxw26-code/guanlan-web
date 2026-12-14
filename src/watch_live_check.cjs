@@ -130,6 +130,37 @@ const out = path.join(__dirname, process.env.P0_OUTPUT || '../output/verify/watc
     await refresh(4)
     await tick()
     assert.equal(calls.length, done)
+
+    // A desk survives a layout switch for 45 s. Finish the old HTTP read
+    // after returning to the layout, with no further publication to wake it.
+    const tab = await p.locator('[role="tablist"][aria-label="布局"] [aria-selected="true"]').first().innerText()
+    const first = p.waitForRequest((r) => new URL(r.url()).searchParams.get('view') === 'stocks')
+    const release = Promise.withResolvers()
+    const ranks = []
+    await p.route('**/api/desk?*', async (r) => {
+      const url = new URL(r.request().url())
+      const q = url.searchParams
+      if (q.get('view') !== 'stocks') return r.continue()
+      const at = q.get('asof')
+      ranks.push(at)
+      q.delete('asof')
+      if (at === time(4)) {
+        await release.promise
+      } else q.set('until', '11:00')
+      const data = await (await r.fetch({ url: String(url) })).json()
+      await r.fulfill({ json: { ...data, at } })
+    })
+    await p.locator('[data-lib-type="ranking"]').click()
+    await first
+    await p.getByLabel('新建布局', { exact: true }).click()
+    await refresh(5)
+    await p.getByRole('tab', { name: tab, exact: true }).click()
+    await p.locator('[data-panel="行情排行"]').waitFor()
+    release.resolve()
+    const top = p.locator('[data-panel="行情排行"] tbody tr').first()
+    await top.filter({ hasText: '398.05' }).waitFor()
+    await pause(350)
+    assert.deepEqual(ranks, [time(4), time(5)])
     assert.deepEqual(errors, [])
     console.log('passed', counts(), 'member requests, including errors, peak', peak, 'quotes', calls.length - counts())
   } catch (e) {

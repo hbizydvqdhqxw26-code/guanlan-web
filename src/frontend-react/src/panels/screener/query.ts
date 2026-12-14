@@ -63,14 +63,11 @@ export async function requestPage(args: Args) {
 
 export function partialMessage(data: Result) {
   if (data.error) return '行情暂不可用 · ' + data.error
-  if (data.historyError) return '历史序列未核全 · ' + data.historyError
-  if (data.history?.factorMissing) return data.history.factorMissing + ' 只复权因子不完整，相关读数留空'
-  if (data.poolError || data.priorPoolError || data.fundError)
-    return '正式名单或资金未核全 · ' + (data.poolError || data.priorPoolError || data.fundError)
-  if (data.supplemented) return '收盘过渡 · 含实时补充报价，悬停查看成交时间'
+  // Counts such as history.factorMissing describe the inputs before filtering.
+  // Missing fields are already represented by null cells and unknown predicates.
   if (data.directoryIncomplete) return '证券目录未核全'
-  if (data.sampleOnly || data.suspensionUnknown || data.stUnknown || data.shareError || data.basicError)
-    return '部分行情或身份资料未核全'
+  if (data.supplemented && data.rows.some((row) => row.priceSource === 'rt_k'))
+    return '收盘过渡 · 含实时补充报价，悬停查看成交时间'
   return null
 }
 
@@ -95,7 +92,7 @@ export async function distribution(args: Args, field: Field) {
     offset: '0',
   }
   const first = await requestPage(query)
-  if (first.error || first.historyError) throw new Error(first.error || first.historyError)
+  if (first.error) throw new Error(first.error)
   const rows = await completeRows(query, first, first)
   return {
     values: rows.map((r) => r[field]).filter((x): x is number => typeof x === 'number' && Number.isFinite(x)),
@@ -122,7 +119,7 @@ export async function completeRows(args: Args, shown: Result, first?: Result) {
             limit: '6000',
           })
     if (
-      page.error ||
+      page.error !== shown.error ||
       !page.rows.length ||
       page.live !== shown.live ||
       page.asof !== shown.asof ||

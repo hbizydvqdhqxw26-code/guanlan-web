@@ -35,13 +35,16 @@ export function ScreenerView({ panel }: PanelProps) {
   const selected = symbol && tsCode(symbol.code)
   const params = pageArgs(s, codes)
   const args = { ...params, ...point }
+  // The dated directory survives a missing market replay. Re-read when it recovers.
+  const replayGap = !!(point.until && !snapshot.data && snapshot.error)
   const key =
-    params && snapshot.data
+    params && (snapshot.data || replayGap)
       ? 'web:screen:' +
         JSON.stringify({
           ...params,
           date: point.date,
           until: point.until,
+          replayGap,
           live: !!point.asof,
           pinned: manual ? point.asof : undefined,
         })

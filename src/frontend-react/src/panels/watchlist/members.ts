@@ -26,16 +26,19 @@ export type MemberList = {
   asof?: string
   calculated: string
   partial?: string
+  sampleOnly?: boolean
 }
 
 // Only active board readers enter this queue. Identical observations join the
 // query before queuing, including a simultaneous manual and automatic refresh.
 let tail = Promise.resolve()
 export function members(params: ReturnType<typeof boardQuery>, point: Point) {
-  return queryClient.fetchQuery({
+  return queryClient.fetchQuery<MemberList>({
     queryKey: ['board-members', params, point],
     retry: false,
-    staleTime: Infinity,
+    // A partial close or replay can acquire more quotes. A formula with
+    // unknowns on a complete market does not warrant a second read.
+    staleTime: (query) => (!point.asof && query.state.data?.sampleOnly ? 0 : Infinity),
     gcTime: 300000,
     queryFn: () => {
       const run = tail.then(async (): Promise<MemberList> => {
@@ -48,8 +51,9 @@ export function members(params: ReturnType<typeof boardQuery>, point: Point) {
         if (!params) return { ...info, codes: [], unknown: 0 }
         const args = { ...params, ...point }
         const first = await requestPage(args)
-        const err = first.error || first.historyError || first.poolError || first.priorPoolError || first.fundError
-        if (err) throw new Error(err)
+        // Project the server's definitive matches. An unavailable OR branch
+        // does not invalidate the other branches or their hits.
+        if (first.error) throw new Error(first.error)
         const rows = await completeRows(args, first, first)
         return {
           date: first.date,
@@ -58,6 +62,7 @@ export function members(params: ReturnType<typeof boardQuery>, point: Point) {
           calculated: new Date().toISOString(),
           codes: rows.map((r) => r.code),
           unknown: first.unknown,
+          sampleOnly: first.sampleOnly,
           partial: first.directoryIncomplete ? '目录未核全' : undefined,
         }
       })
