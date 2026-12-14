@@ -16,7 +16,7 @@ import {
   ruleError,
   scopeArgs,
 } from './model.ts'
-import { chartList, requestPage } from './query.ts'
+import { chartList, partialMessage, requestPage } from './query.ts'
 
 test('股票筛选 · 普通字段与近期表现，列顺序独立于查询顺序，隐藏字段仍可筛选和排序', () => {
   const fields = Object.values(categories).flat()
@@ -216,6 +216,7 @@ test('分布按完整证券范围取数，跨批锁定版本，缺值不计入�
       unknown: 0,
       offset,
       limit: 2,
+      historyError: '部分证券历史输入缺失',
       rows: results.slice(offset, offset + 2),
     })
   })
@@ -250,4 +251,23 @@ test('实例公式只发送实际依赖，隐藏排序列保留公式与版本�
   const p = pageArgs({ ...s, sort: 'fx1' })
   assert.deepEqual(JSON.parse(p.formulas), [{ id: 'fx1', expr: 'ma(close,20)', kind: 'number' }])
   assert.ok(!p.fields.includes('fx1'))
+})
+
+test('筛选和自选只提示范围或本页行情问题，历史输入诊断不随名单进入图表', async (t) => {
+  const result = {
+    ...shown,
+    offset: 0, limit: 6000, count: 1, scopeCount: 5583, unknown: 87,
+    rows: [{ code: '000592.SZ', name: '平潭发展', price: 6.99, fx1: null, fx2: null, fx3: true }],
+    history: { factorMissing: 68 },
+    historyError: '历史输入缺口',
+    shareError: '股本缺失',
+    fundError: '资金未发布',
+    sampleOnly: true,
+  }
+  assert.equal(partialMessage(result), null)
+  assert.match(partialMessage({ ...result, error: '分钟覆盖不足' }), /行情暂不可用/)
+  assert.equal(partialMessage({ ...result, supplemented: true }), null)
+  assert.match(partialMessage({ ...result, supplemented: true, rows: [{ priceSource: 'rt_k' }] }), /补充报价/)
+  t.mock.method(globalThis, 'fetch', async () => respond(result))
+  assert.deepEqual(await chartList(args, result), [{ code: '000592.SZ', name: '平潭发展' }])
 })

@@ -73,14 +73,19 @@ test('无版本的回放可在补齐后手动重读，同期订阅共用请求�
       offset: 0, limit: 6000, rows, count: rows.length, unknown: calls === 1 ? 1 : 0,
       sampleOnly: calls === 1,
       history: { factorMissing: 68 },
+      historyError: '部分证券历史缺失',
+      poolError: '正式名单缺失',
+      fundError: '资金未发布',
       error: calls === 3 ? '分钟覆盖不足' : undefined,
     })
   })
   const partial = await members(params, point)
-  assert.ok(partial.partial)
+  assert.equal(partial.partial, undefined)
+  assert.equal(partial.sampleOnly, true)
   assert.equal(partial.unknown, 1)
   const [a, b] = await Promise.all([members(params, point), members(params, point)])
   assert.deepEqual(a.codes, ['300750.SZ'])
+  assert.equal(a.partial, undefined)
   assert.deepEqual(b, a)
   assert.deepEqual(await members(params, point), a)
   assert.equal(calls, 2)

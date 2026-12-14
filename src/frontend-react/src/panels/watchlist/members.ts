@@ -51,8 +51,9 @@ export function members(params: ReturnType<typeof boardQuery>, point: Point) {
         if (!params) return { ...info, codes: [], unknown: 0 }
         const args = { ...params, ...point }
         const first = await requestPage(args)
-        const err = first.error || first.historyError || first.poolError || first.priorPoolError || first.fundError
-        if (err) throw new Error(err)
+        // Project the server's definitive matches. An unavailable OR branch
+        // does not invalidate the other branches or their hits.
+        if (first.error) throw new Error(first.error)
         const rows = await completeRows(args, first, first)
         return {
           date: first.date,
@@ -62,13 +63,7 @@ export function members(params: ReturnType<typeof boardQuery>, point: Point) {
           codes: rows.map((r) => r.code),
           unknown: first.unknown,
           sampleOnly: first.sampleOnly,
-          partial: first.directoryIncomplete
-            ? '目录未核全'
-            : first.supplemented
-              ? '收盘过渡 · 含实时补充报价'
-              : first.sampleOnly
-                ? '行情仅覆盖部分证券'
-                : undefined,
+          partial: first.directoryIncomplete ? '目录未核全' : undefined,
         }
       })
       tail = run.then(
