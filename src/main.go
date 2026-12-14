@@ -33,6 +33,8 @@ var help = `观澜 Web • 本机行情研究
   sectors group=industry|concept|region|primary|detail  对应日板块及排序，screen board=BK1033.DC 查成分
   sectors group=theme  涨停原因分组，screen tag=人形机器人 精确匹配
   live 只看最新报价，不能指定日期
+  archive date=YYYYMMDD [id=研究截面编号 | asof=原始发布版本] 本地读取实际观察、已保存截面或近期帧，不访问行情源
+  archive save=1 date=YYYYMMDD [asof=版本 | until=11:00] [codes=...] fields=code,name,price,change_pct 使用证券表参数显式保存，默认最多6000行
   observe [date=YYYYMMDD | mode=live] [group=up|down|flat|above|all|bin.gt7] 快照名单须带 asof=返回的at
   desk view=stocks|boards|members|flow|minute|sparks|kline [date=YYYYMMDD] [until=11:00] [board=BK1033.DC] [code=300750.SZ]
   trend 同时获取指数分时和沪深成交进度
@@ -61,6 +63,9 @@ var assets embed.FS
 var validCode = regexp.MustCompile(`^[0-9]{6}\.(SH|SZ|BJ)$`)
 
 func query(route string, p url.Values) (any, error) {
+	if route == "archive" {
+		return archiveQuery(p)
+	}
 	tableView := route == "screen" && p.Get("view") == "table"
 	if p.Has("until") && !tableView && !slices.Contains([]string{"observe", "cycle", "pulse", "trend", "market", "indices", "sentiment", "minute", "desk", "chart", "stock"}, route) {
 		return nil, fmt.Errorf("该接口不支持截止时点")
@@ -151,7 +156,7 @@ func query(route string, p url.Values) (any, error) {
 				key = "emotion"
 			}
 			r := maps.Clone(v[key].(obj))
-			for _, k := range []string{"live", "replay", "cutoff", "phase", "stage", "feed", "closeStatus", "sampleOnly", "at", "start", "end", "requested"} {
+			for _, k := range []string{"observation", "live", "replay", "cutoff", "phase", "stage", "feed", "closeStatus", "sampleOnly", "at", "start", "end", "requested"} {
 				r[k] = v[k]
 			}
 			return r, nil
@@ -188,6 +193,9 @@ func query(route string, p url.Values) (any, error) {
 			return panelTrend(v)
 		}
 		q, err := pulse(v, i, p.Get("quick") == "1")
+		if err == nil && q["observation"] == nil {
+			q["observation"] = v["observation"]
+		}
 		if detail && err == nil {
 			points := []obj{}
 			for _, x := range q["rows"].([]obj) {
@@ -243,6 +251,7 @@ func query(route string, p url.Values) (any, error) {
 		}
 		if route == "market" {
 			s := maps.Clone(d.Summary)
+			s["observation"] = (&frame{date: day, received: d.received}).observation(false, d.Summary)
 			s["closeStatus"], _ = closing(day)
 			return s, nil
 		}
@@ -314,7 +323,13 @@ func api(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	v, e := query(path, p)
+	var v any
+	var e error
+	if path == "archive" && r.Method == http.MethodPost {
+		v, e = saveResearch(w, r)
+	} else {
+		v, e = query(path, p)
+	}
 	if e != nil {
 		w.WriteHeader(422)
 		body := obj{"error": e.Error()}
@@ -338,6 +353,7 @@ func serve() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/", api)
 	mux.HandleFunc("GET /api/versions", versions)
+	mux.HandleFunc("POST /api/archive", api)
 	mux.HandleFunc("POST /api/watch", toggleWatch)
 	mux.HandleFunc("POST /api/indicator", customAPI)
 	mux.Handle("GET /", http.FileServerFS(www))
@@ -361,6 +377,7 @@ func serve() error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	stream.archive = &tapeLog{}
 	go stream.run(ctx)
 	go stream.runMaintenance(ctx)
 	return s.Serve(ln)
@@ -403,7 +420,17 @@ func main() {
 	if route == "screen" && p.Get("view") == "table" && p.Has("formulas") {
 		c.Timeout = time.Hour
 	}
-	r, e := c.Get("http://" + addr + "/api/" + url.PathEscape(route) + "?" + p.Encode())
+	req, e := http.NewRequest(http.MethodGet, "http://"+addr+"/api/"+url.PathEscape(route)+"?"+p.Encode(), nil)
+	if e != nil {
+		log.Fatal(e)
+	}
+	if route == "archive" && p.Get("save") == "1" {
+		req.Method = http.MethodPost
+		req.Header.Set("X-Guanlan", "archive")
+		req.Header.Set("Origin", "http://"+addr)
+		c.Timeout = time.Hour
+	}
+	r, e := c.Do(req)
 	if e != nil {
 		log.Fatal("请先启动观澜。", e)
 	}

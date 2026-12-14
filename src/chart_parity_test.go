@@ -243,21 +243,21 @@ func TestRawMinuteIntegrity(t *testing.T) {
 	c := chartWindow{day: "20261211", until: "09:31", code: "300750.SZ"}
 	a := []any{c.code, "2026-12-11 09:30:00", 10., 10., 10., 10., 100., 1000.}
 	b := []any{c.code, "2026-12-11 09:31:00", 10., 12., 9., 11., 200., 2200.}
-	if v, e := c.aggregateMinutes(table{Items: [][]any{b, a}}); e != nil || v.RawOpen != 10 || v.RawClose != 11 || v.Volume != 3 || v.Amount != 3200 {
+	if v, e := c.aggregateMinutes(minuteFixtureTable(c.day, table{Items: [][]any{b, a}})); e != nil || v.RawOpen != 10 || v.RawClose != 11 || v.Volume != 3 || v.Amount != 3200 {
 		t.Fatal(v, e)
 	}
 	for _, row := range [][]any{a, b} {
-		got, err := c.aggregateMinutes(table{Items: [][]any{row}})
+		got, err := c.aggregateMinutes(minuteFixtureTable(c.day, table{Items: [][]any{row}}))
 		if err != nil || got.RawClose != row[5] || row[1] == a[1] && got.Volume != 1 || row[1] == b[1] && (finite(got.Volume) || finite(got.Amount)) {
 			t.Fatal("lost available minute", got, err)
 		}
 	}
 	zero := []any{c.code, "2026-12-11 09:30:00", 99., 99., 99., 99., 0., nil}
-	if got, err := c.aggregateMinutes(table{Items: [][]any{zero, b}}); err != nil || got.RawOpen != 10 || got.RawHigh != 12 || got.Volume != 2 || finite(got.Amount) {
+	if got, err := c.aggregateMinutes(minuteFixtureTable(c.day, table{Items: [][]any{zero, b}})); err != nil || got.RawOpen != 10 || got.RawHigh != 12 || got.Volume != 2 || finite(got.Amount) {
 		t.Fatal(got, err)
 	}
 	for _, items := range [][][]any{{zero}, {a, b, b}, {a, append([]any{c.code, "2026-12-11 09:32:00"}, b[2:]...)}} {
-		if _, e := c.aggregateMinutes(table{Items: items}); e == nil {
+		if _, e := c.aggregateMinutes(minuteFixtureTable(c.day, table{Items: items})); e == nil {
 			t.Fatal("accepted no trades, duplicate or future bars")
 		}
 	}

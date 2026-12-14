@@ -240,20 +240,22 @@ func TestDirectClosedQuotes(t *testing.T) {
 	}
 	q := quoteFeed{changed: make(chan struct{})}
 	var first *frame
+	var published uint64
 	for i := 0; i < 3; i++ {
 		meta := obj{"phase": s["phase"]}
 		st := time.Now()
-		f, e := loadQuotes(days[0], days[1], str(s["phase"]), meta)
+		f, e := q.collect(days[0], days[1], str(s["phase"]), meta)
 		if e != nil {
 			t.Fatal(e)
 		}
 		q.finish(f, nil, meta, time.Since(st))
 		if first == nil {
-			first = f
+			first, _ = q.read("")
+			published = q.version
 		}
 		t.Logf("cycle=%d rows=%d/%d status=%s", i, len(f.rows), f.total, toJSON(meta))
 	}
-	if q.version != 1 {
+	if q.version != published || len(q.tape) != 1 {
 		t.Fatal("changed closed tape", q.version)
 	}
 	before := netCalls.Load()

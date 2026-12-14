@@ -30,8 +30,8 @@ func TestScanBooleanAndHistoryBoundaries(t *testing.T) {
 	if s.matches(r) != studies.EvalHit {
 		t.Fatal("true OR false")
 	}
-	u, d, touch, open := priceEvents(9, 11, 11, 9, false)
-	if u != false || d != true || touch != true || open != true {
+	ev := (quote{Close: 9, High: 11}).events(11, 9, false)
+	if ev.upper != false || ev.lower != true || ev.touched != true || ev.opened != true {
 		t.Fatal("overlap lost")
 	}
 	partial := indexPool([]poolRow{{C: "000001"}}, true)

@@ -145,6 +145,7 @@ func deriveFeedback(s obj, p poolSet) {
 }
 
 type frame struct {
+	received                string
 	carried                 map[string]quote // Last individual observations absent from rows. Never sampled.
 	free                    map[string]bool
 	stockDigest, factDigest [32]byte
@@ -436,7 +437,7 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		u = u.withBands(t)
 		names := priorNames(prev)
 		through := str(a.Rows[len(a.Rows)-1]["time"])
-		f := &frame{identity: u, date: day, total: a.Requested, replay: true, start: str(a.Rows[0]["time"]) + ":00", end: through + ":00", at: iso(day) + " " + through + ":00"}
+		f := &frame{received: a.Received, identity: u, date: day, total: a.Requested, replay: true, start: str(a.Rows[0]["time"]) + ":00", end: through + ":00", at: iso(day) + " " + through + ":00"}
 		for _, x := range a.Last {
 			if x.Amount <= 0 && !x.MissingAmount || x.Close <= 0 {
 				continue
@@ -479,7 +480,6 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		f.stats["source"] = "Tushare stk_mins × stk_limit · 含 ST，简称取上日 bak_basic"
 		delete(f.stats, "above")
 		f.sent["source"] = "分钟末价格 × 当日限价 · 含 ST · 连板基数取昨日正式池（不含 ST）"
-		f.index = replayIndices(day, prev, until)
 		return f, nil
 	})
 }
@@ -542,6 +542,9 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 	until := cutoff(day, now())
 	replay := p.Has("until")
 	live := explicit || currentFeed(dates, day, p)
+	if p.Get("asof") != "" && (!live || replay) {
+		return nil, fmt.Errorf("原始发布版本请用 archive date=%s asof=版本 查询，历史重建另用 until", day)
+	}
 	settling := !explicit && closingObservation(day, p)
 	var last *frame
 	if settling {
@@ -594,7 +597,7 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 			stats["date"], stats["coverage"], stats["sampleOnly"], stats["error"] = day, cv, true, e.Error()
 			d = &dayData{Summary: stats}
 		}
-		f = &frame{date: day, rows: d.Rows, stats: d.Summary, sent: sentimentSummary(day), total: d.Summary["coverage"].(coverage).Listed}
+		f = &frame{received: d.received, date: day, rows: d.Rows, stats: d.Summary, sent: sentimentSummary(day), total: d.Summary["coverage"].(coverage).Listed}
 	}
 	if g := p.Get("group"); g != "" {
 		if live && !settling && p.Get("asof") != f.at {
@@ -607,14 +610,17 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 		if e != nil {
 			return nil, e
 		}
-		return obj{"date": day, "group": g, "cutoff": until, "rows": list, "at": f.at}, nil
+		return obj{"date": day, "group": g, "cutoff": until, "rows": list, "at": f.at, "observation": f.observation(live, list)}, nil
 	}
 	prev := previousDay(dates, day)
 	if prev == "" {
 		return nil, fmt.Errorf("缺上个交易日")
 	}
 	index := f.index
-	if settling || !live && !replay {
+	if replay {
+		// Stock-only screens, cohorts and research samples do not consume indices.
+		index = replayIndices(day, prev, until)
+	} else if settling || !live {
 		index = marketIndices(day)
 		if last != nil {
 			indexSource = "Tushare index_daily / rt_idx_k"
@@ -664,6 +670,14 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 	index = aligned
 	result := obj{"date": day, "live": live, "indexSource": indexSource, "replay": replay, "phase": phase, "cutoff": until, "estimated": live || replay, "sampleOnly": f.stats["sampleOnly"] == true, "previous": prev, "market": f.stats, "emotion": f.sent, "indices": index, "universe": f.total, "requested": now().Format(time.DateTime)}
 	result["stage"] = stage
+	result["observation"] = f.observation(live, []any{f.stats, f.sent, index})
+	if !live && !replay && day == today() && last == nil && stream.archive != nil {
+		if points, _, err := readTape(day, true); err != nil {
+			result["archiveError"] = err.Error()
+		} else if len(points) > 0 {
+			result["observed"], result["lastObservation"] = points, points[len(points)-1]["version"]
+		}
+	}
 	var official *dayData
 	if settling {
 		if last != nil {
@@ -790,12 +804,16 @@ func closingQuotes(day string) (*dayData, error) {
 	if err != nil {
 		d = &dayData{Summary: obj{"sampleOnly": true, "error": err.Error()}, ByCode: map[string]int{}}
 	}
-	out := &dayData{identity: d.identity, Rows: slices.Clip(d.Rows), ByCode: maps.Clone(d.ByCode), Summary: d.Summary, Pools: d.Pools}
+	out := &dayData{received: d.received, identity: d.identity, Rows: slices.Clip(d.Rows), ByCode: maps.Clone(d.ByCode), Summary: d.Summary, Pools: d.Pools}
 	if f, _ := latest(); f != nil && f.date == day && !f.replay {
-		out.observedAt = f.at
 		for _, q := range f.displayRows() {
 			if _, ok := out.ByCode[q.Code]; ok || q.stamp == "" {
 				continue
+			}
+			out.observedAt = f.at
+			out.received = max(d.received, f.received)
+			if len(d.Rows) == 0 {
+				out.observedEnd = f.end
 			}
 			out.ByCode[q.Code] = len(out.Rows)
 			out.Rows = append(out.Rows, q)

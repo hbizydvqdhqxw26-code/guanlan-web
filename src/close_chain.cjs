@@ -23,7 +23,8 @@ const shuffled=order==='true'
   return web
  }
  const times=['14:59','15:00','15:02','15:10','15:15','15:20','15:30','15:40','16:00','16:10','16:15']
- const original=await page.evaluate(()=>performance.timeOrigin)
+ let captured
+const original=await page.evaluate(()=>performance.timeOrigin)
  for (let k=0;k<times.length;k++) {
   const time=times[k]
   if(k>0){
@@ -37,7 +38,15 @@ const shuffled=order==='true'
   const pinned=tab.asof?{asof:tab.asof}:{}
   const members=await request('desk',{view:'members',board:'BK1033.DC',...pinned})
   const watch=await request('screen',{view:'table',fields:'code,price,change_pct,amount',codes:'300750.SZ',...pinned})
-  const ranked=tab.rows.find(r=>r.code==='300750.SZ')
+  if(k===0){
+  captured=JSON.parse(execFileSync(exe,['archive','save=1','date='+obs.date,'asof='+tab.asof,'codes=300750.SZ','fields=code,name,price,change_pct'],{encoding:'utf8'}))
+  assert.equal(captured.count,1)
+  assert.equal(captured.observation.version,tab.asof)
+  assert.equal(captured.observation.kind,'original')
+  assert.equal(captured.observation.marketAt,'2026-12-14 14:59:00')
+  assert.equal(captured.observation.acquiredAt,'2026-12-14 14:59:20.000')
+}
+const ranked=tab.rows.find(r=>r.code==='300750.SZ')
   for(const row of [members.packet.data.rows[0],watch.rows[0]]){
    assert.deepEqual([row.code,row.price,row.change_pct,row.amount],[ranked.code,ranked.close,ranked.pct,ranked.amount],time)
   }
@@ -138,6 +147,31 @@ const shuffled=order==='true'
   assert.equal(await page.evaluate(()=>performance.timeOrigin),original)
   console.log(time,'CLI HTTP Chrome',a,b,index,line,avg,sent.premiumBase)
  }
- assert.deepEqual(errors,[])
+ const saved=await request('archive',{date:captured.date,id:captured.id})
+assert.equal(saved.rows[0].price,202)
+const tape=await request('archive',{date:captured.date})
+assert(tape.rows.length && tape.rows[0].acquiredAt && tape.rows[0].marketAt)
+await page.getByRole('button',{name:'观察归档'}).click()
+const dialog=page.getByRole('dialog')
+await dialog.getByText(tape.rows[0].version,{exact:true}).first().waitFor()
+await dialog.getByLabel('留存内容').selectOption(captured.id)
+await dialog.getByText('202',{exact:true}).waitFor()
+assert((await dialog.innerText()).includes(captured.observation.version))
+await dialog.getByLabel('关闭弹窗').click()
+await page.getByText('股票筛选',{exact:true}).first().click()
+const screener=panel('股票筛选')
+await screener.getByRole('button',{name:'处理筛选结果'}).click()
+const written=page.waitForResponse(r=>r.url().includes('/api/archive?')&&r.request().method()==='POST')
+await page.getByRole('button',{name:/保存本页研究截面/}).click()
+const fresh=await (await written).json()
+assert(fresh.id,JSON.stringify(fresh))
+const closed=await request('archive',{date:fresh.date,id:fresh.id})
+assert.equal(closed.rows.find(r=>r.code==='300750.SZ').price,208)
+assert.equal(closed.observation.kind,'close')
+assert.equal(closed.observation.marketAt,'2026-12-14 15:00:00')
+assert.equal(closed.observation.acquiredAt,'2026-12-14 16:10:20')
+assert.equal(await page.evaluate(()=>performance.timeOrigin),original)
+console.log('G12 CLI 202, Chrome 208, HTTP immutable, observations',tape.count)
+assert.deepEqual(errors,[])
  } finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1})

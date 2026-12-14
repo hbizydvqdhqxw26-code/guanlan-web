@@ -62,6 +62,25 @@ export function Transfers({ settings, shown, args, selected, clear, source, repl
       done: (id) => replace(screen, { kind, id }),
     })
   }
+  async function archivePage() {
+    if (!shown?.pageId || busy) return
+    wait(true)
+    const { date, fields, rows, observation, pageId } = shown
+    try {
+      const res = await fetch('/api/archive?id=' + encodeURIComponent(pageId), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Guanlan': 'archive' },
+        body: JSON.stringify({ date, fields, rows, observation }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || res.statusText)
+      showToast('已保存本页 ' + data.count + ' 只，可在「观察归档」查看 ' + pageId.slice(0, 8))
+    } catch (err) {
+      showToast('保存失败 · ' + (err as Error).message)
+    } finally {
+      wait(false)
+    }
+  }
   async function transfer(all: boolean, scope: boolean) {
     if (!shown || busy) return
     wait(true)
@@ -170,6 +189,10 @@ export function Transfers({ settings, shown, args, selected, clear, source, repl
         }
       >
         <small>{shown ? '确定命中 ' + count + ' · 未知 ' + shown.unknown + ' 只不纳入' : '等待有效结果'}</small>
+        <button disabled={!shown?.rows.length || !shown.pageId || busy} onClick={archivePage}>
+          <Save />
+          保存本页研究截面 · {shown?.rows.length ?? 0} 只
+        </button>
         <button disabled={!count || busy} onClick={() => transfer(true, false)}>
           <FolderPlus />
           全部命中存入分组 · {count}

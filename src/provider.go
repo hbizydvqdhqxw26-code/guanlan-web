@@ -18,6 +18,7 @@ import (
 type params map[string]string
 type obj map[string]any
 type table struct {
+	Received string `json:"received,omitempty"`
 	totals   map[string]minutePoint
 	rawTimes map[string]string
 	Fields   []string

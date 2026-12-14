@@ -228,13 +228,13 @@ func TestMinutePriceWithoutAmount(t *testing.T) {
 	c := chartWindow{day: "20261211", code: "300750.SZ", until: "09:31"}
 	a := []any{c.code, "2026-12-11 09:30:00", 10., 10., 10., 10., 100., 1000.}
 	b := []any{c.code, "2026-12-11 09:31:00", 10., 12., 9., 11., 200., nil}
-	bar, e := c.aggregateMinutes(table{Items: [][]any{a, b}})
+	bar, e := c.aggregateMinutes(minuteFixtureTable(c.day, table{Items: [][]any{a, b}}))
 	if e != nil || bar.RawClose != 11 || bar.Volume != 3 || !math.IsNaN(bar.Amount) {
 		t.Fatal(bar, e)
 	}
 	b[6] = nil
 	b[7] = 2200.
-	bar, e = c.aggregateMinutes(table{Items: [][]any{a, b}})
+	bar, e = c.aggregateMinutes(minuteFixtureTable(c.day, table{Items: [][]any{a, b}}))
 	if e != nil || bar.RawClose != 11 || !math.IsNaN(bar.Volume) || bar.Amount != 3200 {
 		t.Fatal(bar, e)
 	}

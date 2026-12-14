@@ -155,28 +155,20 @@ func regularMinutes(feed, code, period string, raw table) (table, map[string]str
 
 func (c chartWindow) aggregateMinutes(t table) (studies.BarInput, error) {
 	b := studies.BarInput{Date: iso(c.day), Turnover: math.NaN()}
-	grid := sessionKeys(1, c.until)
-	rows := make(map[string][]any, len(grid))
+	seen := make(map[string]bool, len(t.Items))
+	var last string
 	for _, r := range t.Items {
 		if len(r) != 8 || r[0] != c.code {
 			return b, fmt.Errorf("分钟代码或字段异常")
 		}
 		stamp := str(r[1])
-		if len(stamp) != 19 || stamp[:10] != b.Date || !closedSlot(stamp, 1) || stamp[11:16] > c.until || rows[stamp[11:16]] != nil {
+		if !closedSlot(stamp, 1) || stamp[:10] != b.Date || stamp[11:16] > c.until || seen[stamp] {
 			return b, fmt.Errorf("分钟日期、截止或重复异常")
 		}
-		rows[stamp[11:16]] = r
+		seen[stamp] = true
+		last = max(last, stamp[11:16])
 	}
-	totals := t.totals
-	if totals == nil {
-		totals = minuteTotals(c.day, t.Items, nil, 1)
-	}
-	var pt minutePoint
-	for _, clock := range grid {
-		if rows[clock] != nil {
-			pt = totals[clock]
-		}
-	}
+	pt := t.totals[last]
 	if pt.Close <= 0 {
 		return b, fmt.Errorf("截止前无成交")
 	}

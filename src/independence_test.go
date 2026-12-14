@@ -222,7 +222,7 @@ func TestBJRegularSessionAndMatchedVWAP(t *testing.T) {
 		t.Fatal(regular)
 	}
 	c := chartWindow{code: code, day: day, until: "15:00"}
-	if got, e := c.aggregateMinutes(regular); e != nil || finite(got.Volume) || got.RawClose != 10 {
+	if got, e := c.aggregateMinutes(minuteFixtureTable(c.day, regular)); e != nil || finite(got.Volume) || got.RawClose != 10 {
 		t.Fatal(got, e)
 	}
 	for _, clock := range sessionKeys(1, "14:59") {
@@ -230,7 +230,7 @@ func TestBJRegularSessionAndMatchedVWAP(t *testing.T) {
 			regular.Items = append(regular.Items, bar(clock+":00", 0., 0.))
 		}
 	}
-	candle, err := c.aggregateMinutes(regular)
+	candle, err := c.aggregateMinutes(minuteFixtureTable(c.day, regular))
 	if err != nil || candle.Volume*100 != 536990 || candle.Volume*100+num(raw.Items[3][6]) != 736990 {
 		t.Fatal(candle, err)
 	}

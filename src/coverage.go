@@ -592,7 +592,7 @@ func (u *universe) observeDaily() (table, coverage, error) {
 		return table{}, coverage{State: "unknown", Listed: len(u.listed), Expected: len(u.listed) - len(u.suspended), Suspended: len(u.suspended)}, e
 	}
 	prior, _ := latest()
-	data := table{Fields: t.Fields}
+	data := table{Fields: t.Fields, Received: t.Received}
 	v := u.inspect(t, "", time.Time{}, prior, &data)
 	if len(data.Items) == 0 && v.err() != nil {
 		return data, v, v.err()

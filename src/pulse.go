@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-func tradingMinute(m int) bool { return m >= 570 && m <= 690 || m >= 780 && m <= 900 }
 func minuteLabel(m int) string { return fmt.Sprintf("%02d:%02d", m/60, m%60) }
 
 // Fact selection does not set the observation mode. A replay still has
@@ -93,35 +92,23 @@ func minuteIndex(code, day, until string, live bool) (map[string]obj, error) {
 // 09:30 auction is included, 13:00 is not an idx_mins bar.
 func indexPoints(t table, code, day string) (map[string]obj, error) {
 	rows := map[string]obj{}
-	var canonical [][]any
 	for _, x := range t.Items {
-		if len(x) != 8 {
-			return nil, fmt.Errorf("指数分时字段异常")
+		if len(x) != 8 || x[0] != code {
+			return nil, fmt.Errorf("指数分时字段或代码异常")
 		}
-		stamp, e := time.Parse(time.DateTime, str(x[1]))
-		if e != nil || stamp.Format("20060102") != day || x[0] != code {
-			return nil, fmt.Errorf("指数分时身份不符")
+		stamp := str(x[1])
+		if !closedSlot(stamp, 1) || stamp[:10] != iso(day) {
+			return nil, fmt.Errorf("指数分时日期或时点不符")
 		}
-		minute := stamp.Hour()*60 + stamp.Minute()
-		if !tradingMinute(minute) || minute == 780 {
-			continue
-		}
-		key := minuteLabel(minute)
+		key := stamp[11:16]
 		if rows[key] != nil {
 			return nil, fmt.Errorf("重复分时 %s", key)
 		}
-		rows[key] = obj{"close": x[5], "value": x[7]}
-		if t.totals == nil {
-			canonical = append(canonical, x)
-		}
-	}
-	if t.totals == nil {
-		t.totals = minuteTotals(day, canonical, nil, 1)
-	}
-	for key, x := range rows {
+		r := obj{"close": x[5], "value": x[7]}
 		if pt, ok := t.totals[key]; ok && !pt.MissingAmount {
-			x["amount"] = pt.Amount
+			r["amount"] = pt.Amount
 		}
+		rows[key] = r
 	}
 	return rows, nil
 }
@@ -228,6 +215,10 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 			out["last"] = x
 		}
 		rows = append(rows, x)
+	}
+	if !current && len(a.Rows) > 0 {
+		r := frame{date: day, replay: true, end: str(a.Rows[len(a.Rows)-1]["time"]), received: a.Received}
+		out["observation"] = r.observation(false, a.Rows)
 	}
 	if amount, ok := v["turnover"].(obj); ok {
 		x := maps.Clone(amount)

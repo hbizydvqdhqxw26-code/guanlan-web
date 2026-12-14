@@ -351,7 +351,7 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 		// A missing price set does not revoke dated listing identities.
 		f = &frame{date: day, replay: p.Has("until"), stats: obj{"sampleOnly": true, "error": err.Error()}}
 	} else if d != nil {
-		f = &frame{identity: d.identity, date: day, rows: d.Rows, stats: d.Summary, at: d.observedAt}
+		f = &frame{received: d.received, end: d.observedEnd, identity: d.identity, date: day, rows: d.Rows, stats: d.Summary, at: d.observedAt}
 	}
 	if stamp != "" && f.at != stamp {
 		return nil, fmt.Errorf("观察日与快照版本不匹配")

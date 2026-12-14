@@ -449,6 +449,15 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	for _, h := range page {
 		rows = append(rows, facts.cells(h.row, spec.fields))
 	}
+	meta := point.observation(point.live(), rows)
+	meta["cutoff"], meta["anchor"] = point.until, point.anchor
+	for _, field := range []string{"board", "formulas", "where", "sort", "order"} {
+		if p.Has(field) {
+			meta[field] = p.Get(field)
+		}
+	}
+	out["fields"], out["observation"] = spec.fields, meta
+	out["pageId"] = contentID(researchPage{day, meta, spec.fields, rows})
 	out["miss"] = total - len(hits) - unknown
 	out["rows"], out["count"], out["unknown"] = rows, len(hits), unknown
 	return out, nil

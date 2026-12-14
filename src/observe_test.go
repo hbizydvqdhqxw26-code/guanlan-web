@@ -57,6 +57,7 @@ func TestPulseBounds(t *testing.T) {
 	}
 	f := &frame{date: "20261211"}
 	series := table{Items: [][]any{{"000001.SH", "2026-12-11 09:30:00", nil, nil, nil, 1., nil, 200.}, {"000001.SH", "2026-12-11 09:32:00", nil, nil, nil, 2., nil, 100.}}}
+	series = minuteFixtureTable(f.date, series)
 	r, e := indexPoints(series, "000001.SH", f.date)
 	if e != nil || r["09:30"]["amount"] != 200.0 || r["09:32"]["amount"] != nil || pairAmount(r["09:30"], nil) != nil {
 		t.Fatal(r, e)
@@ -83,7 +84,7 @@ func TestObservationData(t *testing.T) {
 				t.Fatal(e)
 			}
 			meta := obj{"phase": session(days)["phase"]}
-			f, e := loadQuotes(days[0], days[1], str(meta["phase"]), meta)
+			f, e := stream.collect(days[0], days[1], str(meta["phase"]), meta)
 			if e != nil {
 				t.Fatal(e)
 			}

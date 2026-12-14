@@ -229,6 +229,9 @@ func ts(name string, p params, fields string, ttl time.Duration) (table, error) 
 		if e != nil {
 			return table{}, e
 		}
+		if name == "daily" {
+			v.Received = now().Format(time.DateTime)
+		}
 		if len(v.Items) == 0 && (name != "suspend_d" || v.Has_more) {
 			return v, fmt.Errorf("%s 暂无记录 %v", name, p)
 		}

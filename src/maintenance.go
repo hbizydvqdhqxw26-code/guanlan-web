@@ -154,6 +154,9 @@ func (q *quoteFeed) repair(day string, r closeRequest) {
 	if len(next.Items) == 0 || old.Has_more == next.Has_more && slices.EqualFunc(old.Items, next.Items, slices.Equal[[]any]) {
 		return
 	}
+	if r.name == "daily" {
+		next.Received = now().Format(time.DateTime)
+	}
 	if err := save(path, toJSON(next)); err != nil {
 		log.Print("盘后缓存写入失败 ", err)
 	}
@@ -245,7 +248,7 @@ func (r closeRequest) merge(day string, old, raw table) table {
 	if valid == 0 || r.name == "index_daily" && counts[day] != 1 {
 		return old
 	}
-	out := table{Fields: raw.Fields, Has_more: raw.Has_more || r.name == "limit_list_d" && valid != len(raw.Items)}
+	out := table{Fields: raw.Fields, Received: raw.Received, Has_more: raw.Has_more || r.name == "limit_list_d" && valid != len(raw.Items)}
 	for _, k := range slices.Sorted(maps.Keys(rows)) {
 		out.Items = append(out.Items, rows[k])
 	}

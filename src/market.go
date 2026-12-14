@@ -29,14 +29,16 @@ type quote struct {
 	Turn, Ratio, Cap, TotalCap, PE, PB                           *float64
 }
 type dayData struct {
-	observedAt string // version of any retained quotes in a closing lookup
-	identity   *universe
-	Rows       []quote
-	ByCode     map[string]int
-	Summary    obj
-	Sectors    []obj
-	Pools      poolSet
-	Catalog    string
+	received    string
+	observedEnd string // last stock market time if no official rows exist
+	observedAt  string // version of any retained quotes in a closing lookup
+	identity    *universe
+	Rows        []quote
+	ByCode      map[string]int
+	Summary     obj
+	Sectors     []obj
+	Pools       poolSet
+	Catalog     string
 }
 
 // OHLC and traded volume do not require a previous price. A listing-day
@@ -357,7 +359,7 @@ func dayFor(day string) (*dayData, error) {
 			basic = table{}
 		}
 		builds.Add(1)
-		d := &dayData{identity: u, ByCode: map[string]int{}, Pools: p, Catalog: names.AsOf, Rows: make([]quote, 0, len(daily.Items))}
+		d := &dayData{received: daily.Received, identity: u, ByCode: map[string]int{}, Pools: p, Catalog: names.AsOf, Rows: make([]quote, 0, len(daily.Items))}
 
 		for _, r := range daily.Items {
 			c := str(r[0])

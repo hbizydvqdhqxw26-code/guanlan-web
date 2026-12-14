@@ -64,6 +64,14 @@ func minuteFixture(t *testing.T) (*minuteSource, func()) {
 	})
 	return s, func() { at = at.Add(3 * time.Minute) }
 }
+
+// Raw fixture rows bypass readMinuteDay. Supply the same cumulative
+// facts once, just as the asset producer does for real consumers.
+func minuteFixtureTable(day string, t table) table {
+	t.totals = minuteTotals(day, t.Items, nil, 1)
+	return t
+}
+
 func minuteBar(clock string, price float64, vol, amount any) []any {
 	return []any{assetKey.code, iso(assetDay) + " " + clock + ":00", price, price, price, price, vol, amount}
 }
@@ -246,12 +254,21 @@ func TestG09GapAndAnchor(t *testing.T) {
 		t.Fatal(r)
 	}
 	a := minuteAnchor{300, 3500, "verified test total"}
-	if k.acceptAnchor("2026-12-10 09:33:00", a) == nil || k.acceptAnchor("2026-12-11 09:33:20", a) == nil {
-		t.Fatal("invalid anchor accepted")
+	if k.validAnchor("2026-12-10 09:33:00", a) || k.validAnchor("2026-12-11 09:33:20", a) || !k.validAnchor("2026-12-11 09:33:00", a) {
+		t.Fatal("anchor eligibility")
 	}
-	if e := k.acceptAnchor("2026-12-11 09:33:00", a); e != nil {
-		t.Fatal(e)
+	// Exercise the actual persisted-asset reader, including invalid input.
+	file, ok := readCached[minuteFile](k.path(), 0)
+	if !ok {
+		t.Fatal("missing minute file")
 	}
+	file.Anchors = map[string]minuteAnchor{"09:32": {Shares: 200, Amount: 2000}, "09:33": a}
+	if err := save(k.path(), toJSON(file)); err != nil {
+		t.Fatal(err)
+	}
+	minuteCache.Lock()
+	minuteCache.slots[k].asset = nil // Reload only the file. Keep the open gap and its retry deadline.
+	minuteCache.Unlock()
 	r = rows()
 	if r[2]["avg"] != nil || r[3]["avg"] != 11.667 || r[4]["avg"] != 11.667 || r[5]["avg"] != 12. {
 		t.Fatal(r)

@@ -145,7 +145,7 @@ func TestTodayReplayUsesClippedDaySequence(t *testing.T) {
 			t.Fatal(err)
 		}
 		calc := func(in table) []byte {
-			b, e := c.aggregateMinutes(in)
+			b, e := c.aggregateMinutes(minuteFixtureTable(c.day, in))
 			if e != nil {
 				t.Fatal(e)
 			}

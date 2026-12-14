@@ -32,6 +32,7 @@ import { wakeActiveFeeds } from './core/feed'
 import { queryClient } from './core/queryClient'
 import { Members, type Sample } from './views/Members'
 
+import { ObservationArchive } from './shell/ObservationArchive'
 import { FeedNotice, CurrentSession, wakeClosingFeeds } from './core/FeedNotice'
 function Workspace() {
   return (
@@ -229,6 +230,8 @@ function App() {
             >
               {point.until ? '关闭回放' : '回放'}
             </button>
+            <ObservationArchive key={point.date} date={point.date}
+              rebuild={slots.length ? () => change(point.date, slots.at(-1)) : undefined} />
             <button className="px-2 text-link" onClick={() => change('')}>
               最新交易日
             </button>

@@ -79,7 +79,7 @@ func TestLimitPricesAndPriorOutcomes(t *testing.T) {
 	if f.limitCoverage != 4 || len(risk) != 1 || risk[0]["code"] != "920475.BJ" || s["ztCount"] != 2 || s["zbCount"] != 1 || s["dtCount"] != 1 || s["atLimitPct"] != 66.67 || s["promotionBase"] != 3 || s["promotion"] != 33.33 || s["premiumBase"] != 2 || s["premium"] != -19.99 {
 		t.Fatal(f.limitCoverage, risk, s)
 	}
-	if up, _, _, _ := priceEvents(13.299, 13.299, 13.3, 10.88, false); up != false {
+	if (quote{Close: 13.299, High: 13.299}).events(13.3, 10.88, false).upper != false {
 		t.Fatal("rounded into a hit")
 	}
 }

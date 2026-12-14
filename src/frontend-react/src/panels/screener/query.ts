@@ -1,5 +1,5 @@
 import type { QuoteTimes } from '../../lib/contract.ts'
-import { get, type Point } from '../../core/backend.ts'
+import { get, type Observation, type Point } from '../../core/backend.ts'
 import type { Field } from './model.ts'
 
 export type Security = QuoteTimes & {
@@ -10,6 +10,9 @@ export type Security = QuoteTimes & {
 } & Partial<Record<Field, number | boolean | string | null>>
 
 export interface Result {
+  observation?: Observation
+  pageId?: string
+  fields?: string[]
   date: string
   cutoff: string
   anchor: string

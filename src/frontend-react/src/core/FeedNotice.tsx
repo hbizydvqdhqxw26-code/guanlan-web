@@ -1,7 +1,7 @@
 import { useEffect, useRef, createContext, useContext } from 'react'
 import { wakeActiveFeeds, feedStats } from './feed'
 import { useScene } from './projection'
-import { iso } from './backend'
+import { iso, observationLabels } from './backend'
 
 export type Notice = {
   version: number
@@ -20,6 +20,7 @@ export type Notice = {
   stockError?: string
   indexError?: string
   limitError?: string
+  archiveError?: string
 }
 
 // One connection per visible current workspace. A reconnect always receives the latest version.
@@ -123,6 +124,7 @@ export function MarketAlerts() {
   const error = snapshot.error || notice?.error || notice?.stockError || notice?.indexError ||
     notice?.limitError
   const warnings = [
+    (notice?.archiveError || s?.archiveError) && '观察归档异常 · ' + (notice?.archiveError || s?.archiveError),
     calendarError && '交易日历更新失败',
     dates.some((d) => d && d !== point.date) && '行情日期不一致',
     notice?.disconnected && '行情通知中断，正在重连',
@@ -132,6 +134,7 @@ export function MarketAlerts() {
     s?.market.error && '当日日线未到',
     error && ((snapshot.error || notice?.error ? '更新失败 · ' : '部分数据 · ') + error),
   ].filter(Boolean)
+  const meta = s?.observation
   const phase = s?.replay ? '回放' : s?.stage || s?.phase
   const covered = coverage?.valid ?? s?.market.traded ?? s?.market.total
   const expected = coverage?.expected
@@ -144,6 +147,11 @@ export function MarketAlerts() {
         {phase && ' · ' + phase}
         {!s && !snapshot.error && ' 读取交易日行情…'}
       </span>
+      {meta && (
+        <span title={meta.source + ' · 市场 ' + (meta.marketAt || '—') + ' · 取得 ' + (meta.acquiredAt || '未知') + ' · 版本 ' + meta.version}>
+          {observationLabels[meta.kind]} · 取得 {meta.acquiredAt?.slice(11,19) || '—'} · 版本 {meta.kind === 'original' ? meta.version.slice(11, 23) : meta.version.slice(0, 8)}
+        </span>
+      )}
       {covered != null && <span>已覆盖 {covered.toLocaleString('zh-CN')}{expected ? '/' + expected.toLocaleString('zh-CN') : ''}</span>}
       {s?.live && s.phase === '已收盘' && <span>最后观察{daily?.valid ? ' · 正式样本 ' + daily.valid + '/' + daily.expected : ' · 日线待发布'}</span>}
       {!!warnings.length && (

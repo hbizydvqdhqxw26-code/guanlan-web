@@ -195,8 +195,8 @@ func TestG03IndependentArrival(t *testing.T) {
 }
 
 func TestG04MissingEvidence(t *testing.T) {
-	if u, d, touch, open := priceEvents(0, 11, 11, 9, false); u != nil || d != nil || touch != true || open != nil {
-		t.Fatal(u, d, touch, open)
+	if e := (quote{High: 11}).events(11, 9, false); e.upper != nil || e.lower != nil || e.touched != true || e.opened != nil {
+		t.Fatal(e)
 	}
 	s := &minuteState{ref: 10, up: 11, down: 9}
 	s.gap()

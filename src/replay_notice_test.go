@@ -34,6 +34,7 @@ func TestReplaySSE(t *testing.T) {
 			t.Fatal(e)
 		}
 		x := *f
+		x.index = replayIndices(day, "20261210", k)
 		x.digest = sha256.Sum256([]byte(k))
 		frames[k] = &x
 	}

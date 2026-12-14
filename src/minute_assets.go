@@ -128,6 +128,11 @@ func reserveMinutes(keys []minuteKey) ([]*minuteSlot, func()) {
 					delete(f.Bars, clock)
 				}
 			}
+			for clock, a := range f.Anchors {
+				if !keys[i].validAnchor(iso(keys[i].day)+" "+clock+":00", a) {
+					delete(f.Anchors, clock)
+				}
+			}
 			if f.Bars == nil {
 				f.Bars = map[string]minuteRecord{}
 			}
@@ -356,7 +361,6 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 	}
 	slots, release := reserveMinutes(keys)
 	defer release()
-	stamp := now().Format(time.DateTime)
 	assets := make([]*minuteDay, len(keys))
 	wanted := map[minuteSpan][]minuteKey{}
 	byKey := map[minuteKey]int{}
@@ -398,7 +402,7 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 			if len(s.asset.Bars) == 0 {
 				rt, e := currentBars(k.realtime(), k.code, k.day, req.through, k.period, req.current)
 				if e == nil {
-					assets[i] = k.merge(assets[i], rt.Items, false, stamp)
+					assets[i] = k.merge(assets[i], rt.Items, false, now().Format(time.DateTime))
 					if len(assets[i].Bars) > 0 {
 						partial = partial || rt.Has_more
 						continue
@@ -437,6 +441,7 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 				}
 			}
 			received, incomplete, e := fetchMinuteSpan(batch, span, legacy)
+			stamp := now().Format(time.DateTime)
 			if e != nil {
 				failure = e
 			}
@@ -456,7 +461,7 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 		coldClose := len(assets[i].Bars) == 0 && k.day == today() && req.through == "15:00"
 		if attempted[i] && !req.batch && !req.force && req.current && len(wanted) > 0 && (lag || coldClose) && len(k.spans(assets[i], req.from, req.through)) > 0 {
 			if rt, e := currentBars(k.realtime(), k.code, k.day, req.through, k.period, true); e == nil {
-				assets[i] = k.merge(assets[i], rt.Items, false, stamp)
+				assets[i] = k.merge(assets[i], rt.Items, false, now().Format(time.DateTime))
 			}
 		}
 		count += len(assets[i].Bars)
@@ -546,26 +551,10 @@ func readMinuteDay(code, day, until string, current, index bool) (table, string,
 
 // Exact cumulative anchors belong to this symbol, session and interval end.
 // Never synthesize an anchor from a daily close or a quote arrival time.
-func (k minuteKey) acceptAnchor(stamp string, a minuteAnchor) error {
-	if len(k.day) != 8 || !validCode.MatchString(k.code) || k.period != "1" || len(stamp) != 19 || stamp[:10] != iso(k.day) || !closedSlot(stamp, 1) || a.Source == "" || !finite(a.Shares) || !finite(a.Amount) || a.Shares < 0 || a.Amount < 0 || (a.Shares == 0) != (a.Amount == 0) {
-		return fmt.Errorf("累计锚点身份或量额异常")
-	}
-	slots, release := reserveMinutes([]minuteKey{k})
-	defer release()
-	s := slots[0]
-	clock := stamp[11:16]
-	if s.asset.Anchors[clock] == a {
-		return nil
-	}
-	f := s.asset.minuteFile
-	f.Anchors = maps.Clone(f.Anchors)
-	if f.Anchors == nil {
-		f.Anchors = map[string]minuteAnchor{}
-	}
-	f.Anchors[clock] = a
-	s.publish(k, &minuteDay{minuteFile: f})
-	stream.minutesChanged([]minuteKey{k})
-	return nil
+func (k minuteKey) validAnchor(stamp string, a minuteAnchor) bool {
+	return len(k.day) == 8 && validCode.MatchString(k.code) && k.period == "1" && len(stamp) == 19 &&
+		stamp[:10] == iso(k.day) && closedSlot(stamp, 1) && a.Source != "" &&
+		finite(a.Shares) && finite(a.Amount) && a.Shares >= 0 && a.Amount >= 0 && (a.Shares == 0) == (a.Amount == 0)
 }
 
 func minuteTotals(day string, items [][]any, anchors map[string]minuteAnchor, step int) map[string]minutePoint {

@@ -185,7 +185,9 @@ func TestCloseChain(t *testing.T) {
 				settlement = closeBook{}
 			}
 			reset()
-			defer func() { now = savedClock; reset() }()
+			oldArchive := stream.archive
+			stream.archive = &tapeLog{}
+			defer func() { now = savedClock; reset(); stream.archive = oldArchive }()
 			advance := func(k int) {
 				src.step.Store(int32(k))
 				stream.step()
@@ -195,6 +197,7 @@ func TestCloseChain(t *testing.T) {
 			www, _ := fs.Sub(assets, "frontend-react/dist")
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /api/", api)
+			mux.HandleFunc("POST /api/archive", api)
 			mux.HandleFunc("GET /api/versions", versions)
 			mux.Handle("GET /", http.FileServerFS(www))
 			mux.HandleFunc("POST /tick", func(w http.ResponseWriter, r *http.Request) {
@@ -251,6 +254,13 @@ func TestCloseChain(t *testing.T) {
 					}
 				}
 				snap := get("observe")
+				meta := snap["observation"].(map[string]any)
+				if k == 0 && (meta["kind"] != "original" || meta["acquiredAt"] != iso(handoffDay)+" 14:59:20.000" || meta["marketAt"] != iso(handoffDay)+" 14:59:00") {
+					t.Fatal("live clocks", meta)
+				}
+				if k >= 9 && (meta["kind"] != "close" || meta["acquiredAt"] != iso(handoffDay)+" 16:10:20" || meta["marketAt"] != iso(handoffDay)+" 15:00:00") {
+					t.Fatal("formal clocks", meta)
+				}
 				prices := get("desk?view=stocks")["rows"].([]any)
 				stocks := map[string]obj{}
 				for _, v := range prices {
@@ -355,6 +365,9 @@ func TestCloseChain(t *testing.T) {
 			clear(mem)
 			stream.maintain()
 			restored := get("observe")
+			if restored["observation"].(map[string]any)["acquiredAt"] != iso(handoffDay)+" 16:10:20" || len(restored["observed"].([]any)) != 3 {
+				t.Fatal("cold restart changed receipt or curve", restored["observation"])
+			}
 			if restored["market"].(map[string]any)["total"] != 2. || restored["emotion"].(map[string]any)["premium"] != 7. ||
 				get("desk?view=minute&code=" + stockB)["minuteClose"] != 208. || get("flow")["rows"].([]any)[0].(map[string]any)["net"] != 43210000. {
 				t.Fatal("cold repair lost accepted close", restored["closeStatus"])

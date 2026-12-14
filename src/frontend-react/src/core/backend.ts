@@ -153,7 +153,21 @@ export interface Mood {
   rungs?: { level: number; count: number; base?: number; rate?: number; avg?: number; members: Stock[] }[]
 }
 type CloseStatus = { daily: { state: string; valid: number; expected: number } }
+export const observationLabels = {
+  original: '原始观察', close: '正式日线', closing: '收盘交接', reconstruction: '历史重建',
+}
+export interface Observation {
+  kind: keyof typeof observationLabels
+  source: string
+  marketAt?: string
+  acquiredAt?: string
+  version: string
+  board?: string
+}
+
 export interface Snapshot {
+  observation?: Observation
+  archiveError?: string
   observed?: Slot[]
   feed?: import('./FeedNotice').Notice
   closeStatus?: CloseStatus

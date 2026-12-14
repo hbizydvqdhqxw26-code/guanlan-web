@@ -189,8 +189,8 @@ func (p scanPlan) appendDay(d scanDay, h map[string][]scanBar, wanted map[string
 
 func (b *scanBar) bindLimit(pair []any) {
 	up, down := limitPrices(pair)
-	a, z, _, _ := priceEvents(b.close, b.high, up, down, unbounded(pair))
-	b.up, b.down = scalar(a), scalar(z)
+	e := (quote{Close: b.close, High: b.high}).events(up, down, unbounded(pair))
+	b.up, b.down = scalar(e.upper), scalar(e.lower)
 	if !(b.prev > 0) {
 		b.prev = num(pair[2])
 	}

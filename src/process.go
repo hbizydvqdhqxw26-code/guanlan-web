@@ -65,11 +65,6 @@ func (q quote) events(up, down float64, free bool) priceEvent {
 	return e
 }
 
-func priceEvents(close, high, up, down float64, free bool) (any, any, any, any) {
-	e := quote{Close: close, High: high}.events(up, down, free)
-	return e.upper, e.lower, e.touched, e.opened
-}
-
 // Resolve labels as of the preceding session. A listing without such a
 // label remains a code. Names never decide eligibility in a replay.
 func priorNames(prev string) map[string]string {
@@ -112,6 +107,7 @@ type minutePoint struct {
 	MissingAmount, MissingVolume, MissingOpen, MissingLow, MissingHigh bool `json:",omitempty"`
 }
 type processResult struct {
+	Received                                     string `json:",omitempty"`
 	Date                                         string
 	Through                                      string
 	Step, Requested, Returned, BarCount, Batches int
@@ -251,6 +247,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow) 
 	}
 	// The asset already resolved identity, ordering, duplicate bars and
 	// cumulative coverage. Replay only selects the requested market cut.
+	receivedAt := map[string]string{}
 	grid := map[string]map[string]minutePoint{}
 	for _, clock := range slots {
 		grid[clock] = map[string]minutePoint{}
@@ -265,12 +262,17 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow) 
 					continue
 				}
 				grid[clock][k.code] = t.totals[clock]
+				raw := clock
+				if tag := t.rawTimes[str(bar[1])]; len(tag) >= 16 {
+					raw = tag[11:16]
+				}
+				receivedAt[clock] = max(receivedAt[clock], data[i][j].Bars[raw].Received)
 				result.BarCount++
 			}
 		}
 	}
 	if step == observationStep && through == "15:00" {
-		result.mergeBJClose(codes, grid[through], u.suspended)
+		receivedAt[through] = max(receivedAt[through], result.mergeBJClose(codes, grid[through], u.suspended))
 	}
 	// Only actual intervals produce observations. A missing bar makes
 	// cumulative fields unknown, but does not erase a preceding price.
@@ -303,6 +305,8 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow) 
 		if result.Partial {
 			r["sampleOnly"], r["expected"] = true, expected
 		}
+		result.Received = max(result.Received, receivedAt[timeKey])
+		r["marketAt"], r["acquiredAt"] = iso(day)+" "+timeKey+":00", receivedAt[timeKey]
 		result.Rows = append(result.Rows, r)
 		result.Previous, result.Last = result.Last, make([]minutePoint, 0, len(codes))
 		for _, c := range codes {
@@ -350,7 +354,8 @@ func readMinutePoint(bar []any) minutePoint {
 
 // The 15:00 quarter-hour bar already contains regular trades. Only the
 // separately timestamped auction can extend it, never a whole later bar.
-func (r *processResult) mergeBJClose(codes []string, last map[string]minutePoint, suspended map[string]bool) {
+func (r *processResult) mergeBJClose(codes []string, last map[string]minutePoint, suspended map[string]bool) string {
+	received := ""
 	var eligible []string
 	for _, code := range codes {
 		if _, ok := last[code]; !ok || suspended[code] || r.RawTimes[code] != "" {
@@ -377,12 +382,13 @@ func (r *processResult) mergeBJClose(codes []string, last map[string]minutePoint
 				}
 			}
 		}
-		for _, code := range batch {
+		for i, code := range batch {
 			tail, ok := bjClosingTrade(code, start, end, byCode[code])
 			if !ok {
 				r.Partial = true
 				continue
 			}
+			received = max(received, assets[i].Bars[r.Through].Received, assets[i].Bars["15:01"].Received)
 			if tail == nil {
 				continue
 			}
@@ -396,6 +402,7 @@ func (r *processResult) mergeBJClose(codes []string, last map[string]minutePoint
 			r.RawTimes[code] = end
 		}
 	}
+	return received
 }
 
 // A confirmed empty tail (nil, true) differs from missing or ambiguous data.

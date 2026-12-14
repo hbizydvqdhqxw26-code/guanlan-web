@@ -30,6 +30,7 @@ type quoteFeed struct {
 	inputs  liveInputs // producer-owned, immutable between deliveries
 	window  []*sample
 	tape    []obj
+	archive *tapeLog
 	state   obj
 	changed chan struct{}
 	delay   time.Duration
@@ -86,7 +87,7 @@ func (q *quoteFeed) read(stamp string) (*frame, error) {
 		}
 	}
 	if stamp != "" {
-		return nil, fmt.Errorf("快照已过期，请刷新后再查看")
+		return nil, fmt.Errorf("快照已过期，请查 archive 中显式保存的研究截面，或用 until 做历史重建")
 	}
 	if err := str(q.state["error"]); err != "" {
 		return nil, fmt.Errorf("市场行情尚不可用 · %s", err)
@@ -103,6 +104,9 @@ func (q *quoteFeed) statusLocked() obj {
 	// Timing and sampler counters stay on /stats. Quote consumers need the
 	// session, observed coverage and errors from the current attempt.
 	s := obj{"version": q.version, "available": false, "revision": q.revision, "minuteRevision": q.minuteRevision}
+	if q.archive != nil && q.archive.err != nil {
+		s["archiveError"] = q.archive.err.Error()
+	}
 	for k, v := range q.state {
 		switch k {
 		case "date", "phase", "stage", "sync", "preferLive", "attemptCoverage", "staleCodes", "error":
@@ -186,6 +190,9 @@ func (q *quoteFeed) keep(f *frame) {
 		q.window = nil
 		q.tape = nil
 	}
+	if q.archive != nil && q.archive.day != f.date {
+		q.tape = q.archive.restore(f.date)
+	}
 	if len(q.frames) > 0 {
 		prev := q.frames[0]
 		if f.stockDigest != ([32]byte{}) && prev.stockDigest == f.stockDigest && prev.factDigest == f.factDigest {
@@ -205,6 +212,18 @@ func (q *quoteFeed) keep(f *frame) {
 		return
 	}
 	sampledAt := f.at
+	sampleID := fmt.Sprintf("%x", f.stockDigest[:16])
+	if len(q.tape) > 0 && q.archive != nil {
+		last := q.tape[len(q.tape)-1]
+		if last["version"] == f.at {
+			f.observed = q.tape[:len(q.tape):len(q.tape)]
+			q.pin(f)
+			return
+		}
+		if f.stockDigest != ([32]byte{}) && q.archive.lastID == sampleID {
+			revise = true
+		}
+	}
 	if revise && len(q.tape) > 0 {
 		sampledAt = str(q.tape[len(q.tape)-1]["sampledAt"])
 		q.tape = slices.Clone(q.tape[:len(q.tape)-1])
@@ -233,6 +252,16 @@ func (q *quoteFeed) keep(f *frame) {
 		"up":         f.stats["up"], "flat": f.stats["flat"], "down": f.stats["down"], "median": f.stats["median"], "amount": f.stats["amount"],
 		"bandTotal": f.limitCoverage, "atUp": f.sent["ztCount"], "atDown": f.sent["dtCount"], "offHigh": f.sent["zbCount"],
 		"atLimitPct": f.sent["atLimitPct"], "height": f.sent["height"], "promotion": f.sent["promotion"], "stIncomplete": f.sent["stIncomplete"]}
+	point["version"], point["acquiredAt"] = f.at, f.received
+	if a := q.archive; a != nil && a.offset >= 0 {
+		a.lastID = sampleID
+		point["sampleId"] = sampleID
+		point["marketAt"] = iso(f.date) + " " + s.clock
+		point["basis"] = "广度按有效报价，短线按触板证据排除已知 ST"
+		a.pending = append(a.pending, toJSON(point)...)
+		a.pending = append(a.pending, '\n')
+		trimTapePoint(point)
+	}
 	// Earlier frames retain their own prefix, including before an enrichment.
 	q.tape = append(q.tape, point)
 	f.observed = q.tape[:len(q.tape):len(q.tape)]
@@ -270,6 +299,7 @@ func (q *quoteFeed) accept(f *frame) (bool, error) {
 }
 
 func (q *quoteFeed) finish(f *frame, err error, meta obj, elapsed time.Duration) time.Duration {
+	defer q.flushTape()
 	waiting := time.Now()
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -414,11 +444,7 @@ type quoteRound struct {
 	capitalChanged, poolsChanged bool
 }
 
-func loadQuotes(day, prev, phase string, meta obj) (*frame, error) {
-	return new(quoteFeed).collect(day, prev, phase, meta, false)
-}
-
-func (q *quoteFeed) collect(day, prev, phase string, meta obj, publish bool) (*frame, error) {
+func (q *quoteFeed) collect(day, prev, phase string, meta obj) (*frame, error) {
 	r := quoteRound{liveInputs: q.inputs, phase: phase, meta: meta}
 	if r.day != day {
 		r.liveInputs = liveInputs{day: day}
@@ -525,7 +551,7 @@ func (q *quoteFeed) collect(day, prev, phase string, meta obj, publish bool) (*f
 	for pending := len(jobs); pending > 0; {
 		(<-done)()
 		pending--
-		if !publish || pending == 0 {
+		if pending == 0 {
 			continue
 		}
 		timer := time.NewTimer(2 * time.Millisecond)
@@ -549,6 +575,7 @@ func (q *quoteFeed) collect(day, prev, phase string, meta obj, publish bool) (*f
 					q.notify()
 				}
 				q.mu.Unlock()
+				q.flushTape()
 			}
 		}
 	}
@@ -672,6 +699,7 @@ func (r *quoteRound) stocks() (*frame, error) {
 			f.end = max(f.end, tm)
 		}
 	}
+	f.received = at
 	f.stockDigest = sha256.Sum256(toJSON([]any{usable.Items, cv.books, cv.sourceTimes}))
 	f.coverage, f.total, f.lagging, f.suspended = cv, cv.Listed, cv.BadTime, u.suspended
 	f.shares, f.st, f.stPartial = r.capital.rows, r.st, r.stPartial
@@ -891,7 +919,7 @@ func (q *quoteFeed) step() time.Duration {
 	if q.due(phase, day, start) {
 		q.lastSync = start
 		wall := time.Now()
-		f, e := q.collect(day, previousDay(days, day), phase, info, true)
+		f, e := q.collect(day, previousDay(days, day), phase, info)
 		delay := q.finish(f, e, info, time.Since(wall))
 		if phase != "盘中" {
 			return time.Minute
