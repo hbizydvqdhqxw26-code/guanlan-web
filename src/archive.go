@@ -66,7 +66,7 @@ func (p researchPage) store(id string) (obj, error) {
 	}
 	data := toJSON(p)
 	if !slices.Contains([]string{"original", "close", "closing", "reconstruction"}, str(p.Observation["kind"])) || str(p.Observation["source"]) == "" ||
-		!strings.HasPrefix(str(p.Observation["marketAt"]), iso(p.Date)+" ") || len(p.Rows) == 0 || len(data) > 32<<20 || !slices.Contains(p.Fields, "code") || str(p.Observation["version"]) == "" || id != contentID(data) {
+		!strings.HasPrefix(str(p.Observation["marketAt"]), iso(p.Date)+" ") || p.Rows == nil || (len(p.Rows) == 0 && (p.Observation["listHash"] != fmt.Sprintf("%x", sha256.Sum256(nil)) || p.Observation["error"] != nil)) || len(data) > 32<<20 || !slices.Contains(p.Fields, "code") || str(p.Observation["version"]) == "" || id != contentID(data) {
 		return nil, fmt.Errorf("研究截面缺少字段、原始时点或版本已变化")
 	}
 	codes := map[string]bool{}

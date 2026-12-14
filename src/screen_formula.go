@@ -11,8 +11,15 @@ import (
 
 // Validate exactly one projected formula through the same compiler and data
 // planner used for a real scan, without a calendar, universe or quote request.
-func planFormula(raw string) (tableRequest, error) {
+func planFormula(raw string, revision ...string) (tableRequest, error) {
 	var s tableRequest
+	if len(revision) > 0 && revision[0] != "" {
+		d, err := readDefinition(revision[0])
+		if err != nil {
+			return s, err
+		}
+		s.frozen = d.Indicators
+	}
 	if err := s.parseRules(raw, ""); err != nil {
 		return s, err
 	}
@@ -24,8 +31,8 @@ func planFormula(raw string) (tableRequest, error) {
 	return s, err
 }
 
-func formulaInfo(raw string) (obj, error) {
-	s, err := planFormula(raw)
+func formulaInfo(raw string, revision ...string) (obj, error) {
+	s, err := planFormula(raw, revision...)
 	if err != nil {
 		return nil, err
 	}
@@ -120,11 +127,11 @@ func screenFunctions() (obj, error) {
 
 // A chart reconstructs one formula. Its hits are independent of other filters
 // and of the original saved result. Never substitute today's snapshot for history.
-func screenPlot(c chartWindow, data chartSeries, start int, raw, where string) (*studies.EvalCustomIndicatorResult, string) {
+func screenPlot(c chartWindow, data chartSeries, start int, raw, where string, revision ...string) (*studies.EvalCustomIndicatorResult, string) {
 	if c.period != "101" || c.index || data.adjust != "qfq" {
 		return nil, "选股信号仅在个股前复权日 K 显示"
 	}
-	s, err := planFormula(raw)
+	s, err := planFormula(raw, revision...)
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -148,6 +155,10 @@ func screenPlot(c chartWindow, data chartSeries, start int, raw, where string) (
 			note = fmt.Sprintf("%d 根缺少限价依据，相关信号可能未知", missing)
 		}
 	}
+	if f.Completed && c.anchor != c.day && input.Len() > 0 && input.Dates[input.Len()-1] == iso(c.day) {
+		input = input.WindowEndingAt(input.Len()-1, input.Len())
+		input.CompletedWindows = true
+	}
 	values, left, right := f.program.EvalPlot(input)
 	plot := &studies.EvalCustomIndicatorResult{ID: "@screen", Name: f.Expr, Abbr: "选股公式", Kind: "pane", MinBars: s.plan.bars}
 	add := func(key, label, kind, color string, values []float64) {
@@ -167,6 +178,13 @@ func screenPlot(c chartWindow, data chartSeries, start int, raw, where string) (
 		}
 		add("value", "公式值", "line", "accent", values)
 	}
+	signals := f.program.SignalLines(input)
+	for i, line := range signals {
+		if f.Completed && input.CompletedWindows {
+			line[len(line)-1] = math.NaN()
+		}
+		add(fmt.Sprintf("event%d", i+1), fmt.Sprintf("原始信号%d", i+1), "marker", "warn", line)
+	}
 	if where != "" || f.Kind == "bool" {
 		hits := make([]float64, len(values))
 		for i, x := range values {
@@ -184,7 +202,11 @@ func screenPlot(c chartWindow, data chartSeries, start int, raw, where string) (
 			}
 			hits[i] = float64(boolInt(hit))
 		}
-		add("hit", "命中", "marker", "accent", hits)
+		if len(signals) > 0 {
+			add("hit", "窗口有效", "histogram", "accent", hits)
+		} else {
+			add("hit", "命中", "marker", "accent", hits)
+		}
 	}
 	return plot, note
 }

@@ -145,6 +145,16 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
                     <span key={r.field}>
                       {ruleLabel(r, settings)} <strong>{status}</strong>（<span title={String(v ?? '—')}>{value}</span>
                       ）
+                      {focus._signals?.[r.field]?.map((w,i)=><small className="scan-dates" key={i}>
+                        {w.start || '—'} 至 {w.end || '—'} · {w.complete ? '' : '至少'}{w.count} 次
+                        {w.dates.length>0 && ' · '+w.dates.join('、')}
+                        {w.latest && ' · 最近确认距基准柱 '+w.distance+' 根'}
+                        {w.latest && !w.latestCertain && ' · 后续有缺口，最近一次待核'}
+                        {w.forming && ' · 形成中'}
+                        {w.comparisons?.map((c, k) => (
+                          <span key={k}> · {c.left ?? '—'} {c.op} {c.right ?? '—'}（{c.hit == null ? '未知' : c.hit ? '满足' : '不满足'}）</span>
+                        ))}
+                      </small>)}
                     </span>
                   )
                 })}

@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	studies "guanlanweb/studies"
 	"net/url"
@@ -186,6 +187,8 @@ type tableCondition struct {
 }
 
 type tableRequest struct {
+	frozen        []studies.CustomIndicatorSpec
+	membership    bool
 	fields        []string
 	sort          string
 	asc           bool
@@ -205,6 +208,13 @@ func (s tableRequest) needs(field string) bool {
 
 func parseTableRequest(p url.Values) (tableRequest, error) {
 	s := tableRequest{fields: tableFields, sort: "amount", limit: 100}
+	if id := p.Get("definition"); id != "" {
+		def, err := readDefinition(id)
+		if err != nil {
+			return s, err
+		}
+		s.frozen = def.Indicators
+	}
 	if err := s.parseRules(p.Get("formulas"), p.Get("where")); err != nil {
 		return s, err
 	}
@@ -214,7 +224,11 @@ func parseTableRequest(p url.Values) (tableRequest, error) {
 		}
 		v := strings.TrimSpace(values[0])
 		switch k {
-		case "formulas", "where", "view", "date", "asof", "until", "q", "board", "venue", "exchange", "codes":
+		case "decisions":
+			if v != "1" {
+				return s, fmt.Errorf("decisions 应为 1")
+			}
+		case "definition", "formulas", "where", "view", "date", "asof", "until", "q", "board", "venue", "exchange", "codes":
 		case "whole":
 			if v != "1" || p.Get("offset") != "" && p.Get("offset") != "0" {
 				return s, fmt.Errorf("完整结果须从首行开始")
@@ -395,6 +409,17 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	if err != nil {
 		return nil, err
 	}
+	return executeTable(dates, day, p, spec)
+}
+
+type stockDecision struct {
+	State   string  `json:"state"`
+	Proof   [][]any `json:"proof,omitempty"`
+	Signals any     `json:"signals,omitempty"`
+}
+type decisions map[string]stockDecision
+
+func executeTable(dates []string, day string, p url.Values, spec tableRequest) (obj, error) {
 	point, err := selectDeskObservation(dates, day, p)
 	if err != nil {
 		return nil, err
@@ -433,23 +458,38 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	}
 	hits := make([]hit, 0, len(scope))
 	unknown := 0
+	var results decisions
+	if spec.membership || p.Has("decisions") {
+		results = make(decisions, total)
+		out["decisions"] = results
+	}
 	if spec.plan.bars > 0 {
 		// A definitive miss cannot become a hit by adding a missing historical fact.
-		candidates = slices.DeleteFunc(candidates, func(r *securityRow) bool { return spec.matches(r) == studies.EvalMiss })
+		if results == nil {
+			candidates = slices.DeleteFunc(candidates, func(r *securityRow) bool { return spec.matches(r) == studies.EvalMiss })
+		}
 		spec.history(dates, point, candidates, out)
 	}
 	for _, row := range candidates {
 		var trace [][]any
 		var proof *[][]any
-		if whole && spec.where != nil {
+		if (whole || results != nil) && spec.where != nil {
 			proof = &trace
 		}
-		switch spec.matchWithProof(row, proof) {
+		outcome := spec.matchWithProof(row, proof)
+		if results != nil {
+			results[row.Code] = stockDecision{[...]string{"unknown", "miss", "hit"}[outcome], trace, row.extra["_signals"]}
+		}
+		switch outcome {
 		case studies.EvalHit:
 			hits = append(hits, hit{row, row.value(spec.sort), trace})
 		case studies.EvalUnknown:
 			unknown++
 		}
+	}
+	if spec.membership {
+		out["observation"] = point.observation(point.live(), results)
+		return out, nil
 	}
 	slices.SortFunc(hits, func(a, b hit) int {
 		return cmp.Or(compareTableValue(a.key, b.key, spec.asc), cmp.Compare(a.row.Code, b.row.Code))
@@ -465,6 +505,14 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	rows := make([]obj, 0, len(page))
 	for _, h := range page {
 		cells, _ := facts.cells(h.row, spec.fields)
+		if signals := h.row.extra["_signals"]; signals != nil {
+			// Canonical map order must survive a JSON browser round trip for pageId.
+			var canonical obj
+			if err := json.Unmarshal(toJSON(signals), &canonical); err != nil {
+				return nil, err
+			}
+			cells["_signals"] = canonical
+		}
 		if len(h.proof) > 0 {
 			cells["_proof"] = h.proof
 		}
@@ -472,7 +520,10 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	}
 	meta := point.observation(point.live(), rows)
 	meta["cutoff"], meta["anchor"] = point.until, point.anchor
-	keys := []string{"board", "formulas", "where", "sort", "order"}
+	if out["error"] != nil {
+		meta["error"] = out["error"]
+	}
+	keys := []string{"definition", "board", "formulas", "where", "sort", "order"}
 	if whole {
 		keys = append(keys, "exchange", "venue", "codes", "q")
 		for _, rule := range spec.conditions {
@@ -488,6 +539,9 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 		if p.Has(field) {
 			meta[field] = p.Get(field)
 		}
+	}
+	if len(hits) == 0 {
+		meta["listHash"] = out["listHash"]
 	}
 	out["fields"], out["observation"] = spec.fields, meta
 	out["pageId"] = contentID(toJSON(researchPage{day, meta, spec.fields, rows}))

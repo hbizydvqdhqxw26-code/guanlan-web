@@ -666,13 +666,15 @@ export function SuperchartCanvas({
         for (let i = 0; i < bars.length && i < sr.values.length; i++) {
           const v = sr.values[i]
           if (v != null && Number.isFinite(v) && v !== 0) {
+            const enter = res.id === '@screen' && sr.key === 'enter'
+            const exit = res.id === '@screen' && sr.key === 'exit'
             const showTxt = i - lastLabelIdx >= 4
             if (showTxt) lastLabelIdx = i
             markers.push({
               time: barTimes[i]!,
-              position: 'belowBar',
+              position: exit ? 'aboveBar' : 'belowBar',
               color: mCol,
-              shape: 'circle',
+              shape: exit ? 'arrowDown' : enter ? 'arrowUp' : 'circle',
               size: 0.56,
               ...(showTxt ? {text: sr.label || sr.key} : {}),
             })

@@ -3,12 +3,14 @@ package main
 import (
 	"fmt"
 	studies "guanlanweb/studies"
+	"hash/maphash"
 	"maps"
 	"math"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"weak"
 )
 
 // Fixed start of the verified market import. A longer verified symbol range
@@ -117,19 +119,24 @@ func (b *historyBook) matches(code string, through uint32, older *historyBook) b
 }
 
 type scanPrefix struct {
-	mu              sync.Mutex
-	book            *historyBook
-	buffer          *studies.BarBuffer
-	base            float64
-	start, through  uint32
-	checked         uint32 // fields verified through this prefix, never inferred from numeric output
-	length, missing int
-	adjusted        bool
+	mu                   sync.Mutex
+	book                 weak.Pointer[historyBook]
+	code                 string
+	buffer               *studies.BarBuffer
+	base                 float64
+	start, through       uint32
+	checked              uint32 // fields verified through this prefix, never inferred from numeric output
+	length, missing, gap int
+	adjusted             bool
 }
 
-var scanPrefixes sync.Map // one completed, adjusted prefix per security
+// Keep the generic full-series fallback bounded. An untouched security
+// cannot pin a retired book (including its decoded blocks and file handles).
+var scanPrefixes [128]scanPrefix
+var prefixSeed = maphash.MakeSeed()
 
 type scanInputs struct {
+	local   bool // background selection must not continually retry history backfill
 	book    *historyBook
 	end     uint32
 	factors map[string]float64
@@ -222,6 +229,13 @@ func (q *scanInputs) evaluate(s tableRequest, r *securityRow, gaps historyGaps) 
 	code := identifier(b.index.Aliases, r.Code)
 	start := b.start(code, dateID(r.listed))
 	head := observationBar(r)
+	var slot *dailyMACD
+	if len(p.macd) > 0 {
+		v, _ := dailyStates.LoadOrStore(code, &dailyMACD{})
+		slot = v.(*dailyMACD)
+		slot.mu.Lock()
+		defer slot.mu.Unlock()
+	}
 	base := 1.
 	mask := p.columns
 	if p.prices {
@@ -229,7 +243,16 @@ func (q *scanInputs) evaluate(s tableRequest, r *securityRow, gaps historyGaps) 
 		if q.factors != nil {
 			base = q.factors[code]
 		} else {
-			pts, e := b.points(code, dateID(r.date), dateID(r.date))
+			var pts []dailyPoint
+			var e error
+			if slot != nil && slot.factorVersion == b.key() && slot.factorDay == r.date {
+				pts = slot.factor
+			} else {
+				pts, e = b.points(code, dateID(r.date), dateID(r.date))
+				if slot != nil && e == nil {
+					slot.factorVersion, slot.factorDay, slot.factor = b.key(), r.date, pts
+				}
+			}
 			if e != nil {
 				return 0, 0, "", e
 			}
@@ -245,26 +268,28 @@ func (q *scanInputs) evaluate(s tableRequest, r *securityRow, gaps historyGaps) 
 				base = pts[0].V[histFactor]
 			}
 		}
-		if base == 0 && !r.FirstDay && head.prev > 0 {
+		if base == 0 && !r.FirstDay && (head.prev > 0 || !(head.close > 0)) {
 			prev, e := b.points(code, q.end, q.end)
 			if e != nil {
 				return 0, 0, "", e
 			}
-			if len(prev) > 0 && prev[0].V[histClose] == head.prev {
+			if len(prev) > 0 && (prev[0].V[histClose] == head.prev || !(head.close > 0)) {
 				base = prev[0].V[histFactor]
 			}
 		}
+	}
+	if slot != nil {
+		return slot.evaluate(q, s, r, code, start, head, base, mask, gaps)
 	}
 	full := p.full
 	var state scanPrefix
 	cache := &state
 	if full && r.Close > 0 && (!p.prices || base > 0) {
-		v, _ := scanPrefixes.LoadOrStore(code, &state)
-		cache = v.(*scanPrefix)
+		cache = &scanPrefixes[maphash.String(prefixSeed, code)%uint64(len(scanPrefixes))]
 		cache.mu.Lock()
 		defer cache.mu.Unlock()
 	}
-	reusable := cache.buffer != nil && cache.adjusted == p.prices && cache.base == base && cache.start == start && cache.through <= q.end && b.matches(code, cache.through, cache.book)
+	reusable := cache.code == code && cache.buffer != nil && cache.adjusted == p.prices && cache.base == base && cache.start == start && cache.through <= q.end && b.matches(code, cache.through, cache.book.Value())
 	// Check the same points that feed the formulas. A different formula may
 	// need columns an earlier scan never checked, even on an unchanged book.
 	if gaps != nil && mask&^cache.checked != 0 {
@@ -281,7 +306,7 @@ func (q *scanInputs) evaluate(s tableRequest, r *securityRow, gaps historyGaps) 
 			want = max(1, p.bars-1)
 		}
 		var pts []dailyPoint
-		if r.Close > 0 {
+		{
 			var e error
 			for {
 				pts, e = b.prefix(code, from, q.end, want)
@@ -314,7 +339,7 @@ func (q *scanInputs) evaluate(s tableRequest, r *securityRow, gaps historyGaps) 
 				slack = 32
 			}
 			cache.buffer = studies.NewBarBuffer(code, len(pts)+slack)
-			cache.length, cache.missing = 0, 0
+			cache.length, cache.missing, cache.gap = 0, 0, 0
 			action = "built"
 		} else {
 			cache.buffer.Reserve(cache.length + len(pts) + 1)
@@ -328,6 +353,9 @@ func (q *scanInputs) evaluate(s tableRequest, r *securityRow, gaps historyGaps) 
 					ratio = pt.V[histFactor] / base
 				} else {
 					ratio = math.NaN()
+					if cache.missing == 0 {
+						cache.gap = cache.length + 1
+					}
 					cache.missing++
 				}
 			}
@@ -341,11 +369,12 @@ func (q *scanInputs) evaluate(s tableRequest, r *securityRow, gaps historyGaps) 
 	if len(gaps) > 0 {
 		return 0, 0, "", nil
 	}
-	cache.book = b
+	cache.code, cache.book = code, weak.Make(b)
 	current := head.input()
 	scaleBar(&current, 1)
 	cache.buffer.Put(cache.length, current)
 	view := cache.buffer.View(cache.length + 1)
+	view.AdjustmentGap = cache.gap
 	view.IsZT[cache.length], view.IsDT[cache.length] = head.up, head.down
 	var err error
 	if p.events {
@@ -367,6 +396,9 @@ func (q *scanInputs) run(s tableRequest, rows []*securityRow, dates []string) (s
 	// Collect only rows needing a repair. Keep the shared fetch budget and
 	// avoid retaining an entire market of daily points between passes.
 	gaps := historyGaps{}
+	if q.local {
+		gaps = nil
+	}
 	var pending []*securityRow
 	pass := func(rows []*securityRow) {
 		var mu sync.Mutex

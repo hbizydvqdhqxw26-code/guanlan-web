@@ -2,10 +2,24 @@ import type { QuoteTimes } from '../../lib/contract.ts'
 import { get, type Observation, type Point } from '../../core/backend.ts'
 import { pageSize, type Field } from './model.ts'
 
+export type SignalWindow = {
+  function: string
+  start: string
+  end: string
+  dates: string[]
+  latest?: string
+  count: number
+  complete: boolean
+  latestCertain: boolean
+  distance?: number
+  comparisons?: { left: number | null; op: string; right: number | null; hit: boolean | null }[]
+  forming: boolean
+}
 export type Security = QuoteTimes & {
   code: string
   name: string | null
   priceSource?: string | null
+  _signals?: Record<string,SignalWindow[]>
   _proof?: [Field, '满足' | '不满足' | '未知', number | boolean | null][]
   updated?: boolean
 } & Partial<Record<Field, number | boolean | string | null>>

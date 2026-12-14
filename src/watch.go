@@ -33,9 +33,10 @@ type watchGroup struct {
 	Codes []string `json:"codes"`
 }
 type watchSpec struct {
-	ID     string          `json:"id"`
-	Name   string          `json:"name"`
-	Screen json.RawMessage `json:"screen"`
+	Revision string          `json:"revision,omitempty"`
+	ID       string          `json:"id"`
+	Name     string          `json:"name"`
+	Screen   json.RawMessage `json:"screen"`
 }
 type watchChange struct {
 	Op       string          `json:"op"`
@@ -101,8 +102,22 @@ func watchTransaction(c *watchChange) (watchBook, error) {
 	if c.Version != nil && *c.Version != b.Version {
 		return watchBook{}, watchConflict
 	}
+	if (c.Kind == "board" || c.Kind == "plan") && (c.Op == "save" || c.Op == "create") {
+		for _, list := range [][]watchSpec{b.Plans, b.Boards} {
+			for i := range list {
+				if list[i].ID == c.ID && list[i].Revision == "" {
+					if err := freezeScreen(&list[i]); err != nil {
+						return watchBook{}, err
+					}
+				}
+			}
+		}
+	}
 	b.Version++
-	return b, writeAtomicFile(path, toJSON(b))
+	if err = writeAtomicFile(path, toJSON(b)); err == nil {
+		wakeBoards()
+	}
+	return b, err
 }
 
 func (b *watchBook) apply(c watchChange) error {
@@ -304,7 +319,10 @@ func (b *watchBook) definition(c watchChange) error {
 	default:
 		return fmt.Errorf("不支持此来源范围")
 	}
-	v := watchSpec{c.ID, c.Name, c.Screen}
+	v := watchSpec{ID: c.ID, Name: c.Name, Screen: c.Screen}
+	if i >= 0 && c.Op == "create" && bytes.Equal((*list)[i].Screen, c.Screen) {
+		v.Revision = (*list)[i].Revision
+	}
 	if i < 0 {
 		*list = append(*list, v)
 	} else {

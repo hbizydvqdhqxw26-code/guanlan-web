@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, FolderPlus, Folder, Star, Plus, Search } from 'lucide-react'
-import { useWatch, type WatchChange } from '../../core/desk'
+import { useWatch, type WatchBook, type WatchChange } from '../../core/desk'
 import { useScene } from '../../core/projection'
 import { showToast } from '../../core/toast'
 import { ModalDialog } from '../../ui/Dialog'
@@ -41,7 +41,7 @@ export function Actions({ label, children, icon }: { label: string; icon: ReactN
   )
 }
 
-export type Edit = { title: string; note: string; change: WatchChange; done?: (id: string) => void }
+export type Edit = { title: string; note: string; change: WatchChange; done?: (id: string, saved?: WatchBook) => void }
 export function EditDialog({ edit, close }: { edit: Edit; close: () => void }) {
   const { commit, data } = useWatch()
   const { change, title, note } = edit
@@ -54,8 +54,8 @@ export function EditDialog({ edit, close }: { edit: Edit; close: () => void }) {
     if (busy || !data) return
     wait(true)
     try {
-      await commit({ ...change, id: change.op === 'remove' ? change.id : id, name: name.trim() })
-      edit.done?.(id)
+      const saved = await commit({ ...change, id: change.op === 'remove' ? change.id : id, name: name.trim() })
+      edit.done?.(id, saved)
       close()
       showToast(title + '成功')
     } catch (e) {

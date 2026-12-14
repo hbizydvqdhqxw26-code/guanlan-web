@@ -255,9 +255,6 @@ func (p scanPlan) load(dates []string, w chartWindow, rows []*securityRow, incom
 			w.adjust = "qfq"
 		}
 		for _, r := range rows {
-			if r.Close <= 0 {
-				continue
-			}
 			w.code = r.Code
 			var raw chartSeries
 			fac, _, err := w.rangeBars(&raw, "daily", false)
@@ -314,7 +311,7 @@ func (p scanPlan) load(dates []string, w chartWindow, rows []*securityRow, incom
 	for i := 0; i < len(days) && days[i] >= start; {
 		wanted := map[string]bool{}
 		for _, r := range rows {
-			if r.Close > 0 && days[i] >= r.listed && p.needsEarlier(h[r.Code]) {
+			if days[i] >= r.listed && p.needsEarlier(h[r.Code]) {
 				wanted[r.Code] = true
 			}
 		}
@@ -384,6 +381,20 @@ func (s tableRequest) history(dates []string, point *deskObservation, rows []*se
 		return
 	}
 	w := chartWindow{day: point.date, anchor: point.anchor, previous: previousDay(dates, point.date)}
+	s.plan.forming = point.anchor != point.date
+	// Keep the predecessor available for a confirmed halt, a developing
+	// observation or a provisional closing supplement.
+	if s.plan.windows {
+		s.plan.bars++
+		s.plan.macdBars++
+		s.plan.finiteBars++
+		if s.plan.eventBars > 0 {
+			s.plan.eventBars++
+		}
+		if s.plan.finiteEvents > 0 {
+			s.plan.finiteEvents++
+		}
+	}
 	book, loadErr := openHistory()
 	if loadErr != nil {
 		out["historyError"] = loadErr.Error()
@@ -396,6 +407,7 @@ func (s tableRequest) history(dates []string, point *deskObservation, rows []*se
 		computed = true
 		if prepared {
 			q, e := newScanInputs(book, w, s.plan)
+			q.local = s.membership
 			result, warn := q.run(s, rows, dates)
 			book = q.book
 			if warn != nil {
@@ -438,7 +450,7 @@ func (s tableRequest) history(dates []string, point *deskObservation, rows []*se
 	}
 	var data scanResult
 	var err error
-	if s.custom || point.stats["sampleOnly"] == true || point.anchor == point.date && w.day == today() {
+	if s.membership || s.custom || point.live() || point.stats["sampleOnly"] == true || point.anchor == point.date && w.day == today() {
 		data, err = evaluate()
 	} else {
 		codes := make([]string, len(rows))

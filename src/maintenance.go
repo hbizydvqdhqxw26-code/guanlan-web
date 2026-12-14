@@ -280,6 +280,10 @@ func (q *quoteFeed) commitClose(day string, r closeRequest, t table) {
 	invalidateDay(day, dependencies)
 	mu.Unlock()
 	q.mu.Lock()
+	if q.boardRevisions == nil {
+		q.boardRevisions = map[string]uint64{}
+	}
+	q.boardRevisions[r.name]++
 	q.revision++
 	q.notify()
 	q.mu.Unlock()

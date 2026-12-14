@@ -462,6 +462,11 @@ func alignedValues(values []float64, n int) []float64 {
 
 func evalNode(n node, s *Series) []float64 {
 	values := evalNodeRaw(n, s)
+	if at := s.AdjustmentGap; at > 0 && at <= len(values) && recursivePrice(n) {
+		masked := nanSlice(len(values))
+		copy(masked, values[:at-1])
+		return masked
+	}
 	if s.customLocals != nil {
 		// Treat overflow and infinite inputs as missing before downstream
 		// comparisons or rolling functions can turn them into finite values.
@@ -526,8 +531,7 @@ func evalNodeRaw(n node, s *Series) []float64 {
 	case binaryNode:
 		l := evalNode(x.left, s)
 		r := evalNode(x.right, s)
-		out := evalBinary(x.op, l, r)
-		return out
+		return x.compare(s, l, r)
 	case callNode:
 		return evalCall(x, s)
 	default:
@@ -768,6 +772,13 @@ func boolNum(v bool) float64 {
 }
 
 func evalCall(c callNode, s *Series) []float64 {
+	out := evalCallRaw(c, s)
+	if c.window() && s.CompletedWindows {
+		shiftWindow(out)
+	}
+	return out
+}
+func evalCallRaw(c callNode, s *Series) []float64 {
 	n := s.Len()
 	switch c.name {
 	case "ref", "lag":
@@ -938,29 +949,12 @@ func evalCall(c callNode, s *Series) []float64 {
 			}
 		}
 		return out
-	case "macd_dif":
-		fast, slow := 12, 26
-		if len(c.args) == 2 {
-			fast = int(math.Round(c.args[0].(numNode).val))
-			slow = int(math.Round(c.args[1].(numNode).val))
+	case "macd_dif", "macd_dea", "macd_hist":
+		key, index := c.macdArgs()
+		if lines, ok := s.macd[key]; ok {
+			return lines[index]
 		}
-		return s.macdLine(fast, slow, 9, 0)
-	case "macd_dea":
-		fast, slow, sig := 12, 26, 9
-		if len(c.args) == 3 {
-			fast = int(math.Round(c.args[0].(numNode).val))
-			slow = int(math.Round(c.args[1].(numNode).val))
-			sig = int(math.Round(c.args[2].(numNode).val))
-		}
-		return s.macdLine(fast, slow, sig, 1)
-	case "macd_hist":
-		fast, slow, sig := 12, 26, 9
-		if len(c.args) == 3 {
-			fast = int(math.Round(c.args[0].(numNode).val))
-			slow = int(math.Round(c.args[1].(numNode).val))
-			sig = int(math.Round(c.args[2].(numNode).val))
-		}
-		return s.macdLine(fast, slow, sig, 2)
+		return s.macdLine(key[0], key[1], key[2], index)
 	case "kdj_k", "kdj_d", "kdj_j":
 		kn, m1, m2 := 9, 3, 3
 		if len(c.args) == 3 {
@@ -1393,54 +1387,15 @@ func fnCount(x []float64, k int) []float64 {
 // 起算后若遇到缺失交易日（NaN 缺口），后续输出维持 NaN，绝不跨缺口伪造递推。
 func calcMACD(closes []float64, fast, slow, signal int) (difOut, deaOut, histOut []float64) {
 	n := len(closes)
+	MACDHistorySteps.Add(int64(n))
 	difOut = nanSlice(n)
 	deaOut = nanSlice(n)
 	histOut = nanSlice(n)
-	if n == 0 {
-		return
-	}
-	af := 2.0 / float64(fast+1)
-	as := 2.0 / float64(slow+1)
-	ag := 2.0 / float64(signal+1)
-	started := false
-	poisoned := false
-	validBars := 0
-	emaF, emaS := 0.0, 0.0
-	deaInit := false
-	dea := 0.0
-	for i := 0; i < n; i++ {
-		if math.IsNaN(closes[i]) {
-			if started {
-				poisoned = true
-			}
-			continue
-		}
-		if poisoned {
-			continue
-		}
-		if !started {
-			emaF = closes[i]
-			emaS = closes[i]
-			started = true
-			validBars = 1
-		} else {
-			emaF += af * (closes[i] - emaF)
-			emaS += as * (closes[i] - emaS)
-			validBars++
-		}
-		if validBars < slow {
-			continue
-		}
-		dif := emaF - emaS
-		if !deaInit {
-			dea = dif
-			deaInit = true
-		} else {
-			dea += ag * (dif - dea)
-		}
-		difOut[i] = dif
-		deaOut[i] = dea
-		histOut[i] = 2 * (dif - dea)
+	var state MACDState
+	key := MACDParams{fast, slow, signal}
+	for i, close := range closes {
+		line := state.Step(key, close)
+		difOut[i], deaOut[i], histOut[i] = line[0], line[1], line[2]
 	}
 	return
 }
@@ -1630,7 +1585,7 @@ func (p *Program) EvalPlot(s *Series) (values, left, right []float64) {
 		switch x.op {
 		case tokGT, tokGE, tokLT, tokLE, tokEQ, tokNE:
 			a, b := evalNode(x.left, view), evalNode(x.right, view)
-			return evalBinary(x.op, a, b)[offset:], a[offset:], b[offset:]
+			return x.compare(view, a, b)[offset:], a[offset:], b[offset:]
 		}
 	case callNode:
 		if x.name == "cross" || x.name == "cross_up" || x.name == "cross_down" {

@@ -26,7 +26,7 @@ export type Notice = {
 // One connection per visible current workspace. A reconnect always receives the latest version.
 export const CurrentSession = createContext(false)
 export function wakeClosingFeeds() {
-  wakeActiveFeeds((key) => /^web:(observe|trend|desk|screen|chart|cycle|pulse):/.test(key)
+  wakeActiveFeeds((key) => /^web:(observe|trend|desk|screen|chart|cycle|pulse|members):/.test(key)
     && key !== 'web:desk:watchlist' && !key.includes('"until":"') && !key.includes('"asof":"'))
 }
 export function FeedNotice() {

@@ -652,7 +652,15 @@ func chartQuery(dates []string, day, code string, p url.Values) (obj, error) {
 	}
 	out := c.metadata(data)
 	if p.Has("signal") {
-		plot, note := screenPlot(c, data, start, p.Get("signal"), p.Get("predicate"))
+		plot, note := screenPlot(c, data, start, p.Get("signal"), p.Get("predicate"), p.Get("definition"))
+		if plot != nil && p.Get("memberBoard") != "" {
+			err := boardMarkers(p.Get("memberBoard"), p.Get("definition"), c, data.input.Dates[start:], func(key, label, kind, color string, values []float64) {
+				plot.Series = append(plot.Series, studies.CustomIndicatorSeriesResult{Key: key, Label: label, Type: kind, Color: color, Values: studies.NullableValues(values)})
+			})
+			if err != nil {
+				note += err.Error()
+			}
+		}
 		if plot != nil {
 			custom = append(custom, *plot)
 		}

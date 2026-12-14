@@ -15,7 +15,7 @@ import { type WatchSpec, useWatch } from '../../core/desk'
 import { showToast } from '../../core/toast'
 import { Actions, BulkWatchlistPicker, EditDialog, type Edit, type PickList } from '../watchlist/Actions'
 import { type Result } from './query'
-import { defaults, pageSize, type Settings } from './model'
+import { filterArgs, defaults, pageSize, type Settings } from './model'
 
 export type Source = { kind: 'plan' | 'board'; id: string }
 
@@ -43,15 +43,16 @@ export function Transfers({ settings, shown, selected, clear, source, replace }:
   function save(kind: Source['kind'], old?: WatchSpec) {
     const title = kind === 'plan' ? (old ? '保存方案' : '另存为方案') : old ? '更新动态板块' : '保存为动态板块'
     const { scope, rules, formulas, visible, sort, order, q } = settings
-    const screen = { scope, rules, formulas, visible, sort, order, q, page: 0 }
+    const wire = filterArgs(settings, undefined, true)
+    const screen = { scope, rules, formulas, visible, sort, order, q, page: 0, where: wire.where ? JSON.parse(wire.where) : undefined }
     set({
       title,
       note:
         kind === 'plan'
           ? '保存范围、条件、公式、列和排序。打开时使用工作台当前时点。'
-          : '独立保存条件，在自选中按当前观察时点计算成员。',
+          : '服务端跟随行情更新，关闭浏览器后继续计算。保存时固定当前指标定义。',
       change: { kind, op: old ? 'save' : 'create', screen, id: old?.id, name: old?.name ?? name },
-      done: (id) => replace(screen, { kind, id }),
+      done: (id, saved) => replace({ ...screen, definition: saved?.[kind === "plan" ? "plans" : "boards"].find(x=>x.id===id)?.revision }, { kind, id }),
     })
   }
   async function archivePage(slice = false) {
@@ -130,7 +131,7 @@ export function Transfers({ settings, shown, selected, clear, source, replace }:
         <small>打开方案 · {plans.length}</small>
         {plans.map((p) => (
           <div key={p.id} className="flex items-center">
-            <button className="min-w-0 flex-1" onClick={() => replace(p.screen, { kind: 'plan', id: p.id })}>
+            <button className="min-w-0 flex-1" onClick={() => replace({ ...p.screen, definition:p.revision }, { kind: 'plan', id: p.id })}>
               <span className="truncate">{p.name}</span>
             </button>
             <button
@@ -175,7 +176,7 @@ export function Transfers({ settings, shown, selected, clear, source, replace }:
         }
       >
         <small>{shown ? '确定命中 ' + count + ' · 未知 ' + shown.unknown + ' 只不纳入' : '等待有效结果'}</small>
-        <button disabled={!shown?.rows.length || !shown.pageId || busy} onClick={() => archivePage()}>
+        <button disabled={!shown?.pageId || !!shown.error || busy} onClick={() => archivePage()}>
           <Save />
           保存全部命中研究截面 · {shown?.rows.length ?? 0} 只
         </button>

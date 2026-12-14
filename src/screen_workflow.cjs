@@ -1,7 +1,7 @@
 // Run only against TestScreenLocalMarket's isolated httptest server.
 const { chromium } = require(process.env.PW || 'playwright')
 const assert = require('node:assert/strict')
-const [, , base, day] = process.argv
+const [, , base, day, exe] = process.argv
 ;(async () => {
   const browser = await chromium.launch({
     channel: 'chrome',
@@ -129,8 +129,56 @@ const [, , base, day] = process.argv
     await a.locator('.scan-group').last().selectOption('0')
     await a.locator('.scan-proof summary').filter({ hasText: '1 个有效组' }).waitFor()
     console.log('groups AND -> OR -> AND')
+    await page.getByLabel('新建布局',{exact:true}).click()
+    await page.locator('[data-lib-type="screener"]').click()
+    await a.locator('footer.screen-foot').waitFor()
+    await label('添加条件').click()
+    await label('搜索条件').fill('MACD 金叉')
+    await label('选择MACD 金叉').click()
+    await text(a,'将下方公式作为信号').click()
+    await label('日柱口径').selectOption('closed')
+    await a.getByText(/编译通过/).first().waitFor()
+    const response=page.waitForResponse(r=>r.url().includes('/api/screen?')&&r.url().includes('whole=1')&&r.url().includes('macd_dif'))
+    await text(a,'应用公式').click()
+    const table=await (await response).json()
+    assert(table.count>0&&table.rows[0]._signals.fx1[0].dates.length>0)
+    await label('收起条件').click()
+    await a.locator('.scan-proof summary').click()
+    await a.locator('.scan-dates').first().waitFor()
+    await label('处理筛选结果').click()
+    const archiveWindow=page.waitForResponse(r=>r.url().includes('/api/archive?')&&r.request().method()==='POST')
+    await page.getByRole('button',{name:/保存全部命中研究截面/}).click()
+    assert.equal((await (await archiveWindow).json()).id,table.pageId)
+    await label('筛选方案').click()
+    await text(page,'保存为动态板块').click()
+    const saveBoard=page.waitForResponse(r=>r.url().includes('/api/watch')&&r.request().method()==='POST')
+    await page.getByLabel('名称',{exact:true}).fill('金叉窗口')
+    await page.getByRole('dialog').getByText('保存',{exact:true}).click()
+    const board=(await (await saveBoard).json()).boards[0]
+    await page.getByLabel('新建布局',{exact:true}).click()
+    await page.locator('[data-lib-type="watchlist"]').click()
+    if(!await page.locator('aside .list-choice').first().isVisible()) await page.getByLabel('切换自选名单').last().click()
+    await page.locator('.list-choice').filter({hasText:'金叉窗口'}).last().click()
+    await page.locator('.watch-stamp').filter({hasText:'实际成员 '+table.count}).waitFor({timeout:22000})
+    const cli=(...args)=>JSON.parse(require('node:child_process').execFileSync(exe,args,{maxBuffer:32000000,encoding:'utf8'}))
+    const current=cli('watch','members='+board.id)
+    assert.deepEqual(current.codes,table.rows.map(r=>r.code).sort())
+    const first=current.codes[0]
+    const query=cli('screen','view=table','date='+day,'fields=code,fx1','decisions=1','codes='+first,'formulas='+table.observation.formulas,'where='+table.observation.where)
+    assert.equal(query.decisions[first].state,'hit')
+    assert.deepEqual(query.decisions[first].signals,table.rows.find(r=>r.code===first)._signals)
+    await text(page,'成员变化').click()
+    const open=page.waitForResponse(r=>r.url().includes('/api/chart?')&&r.url().includes('memberBoard='))
+    await text(page.getByRole('dialog'),first).click()
+    const graph=await (await open).json()
+    const plot=graph.custom.find(x=>x.id==='@screen').series
+    for(const key of ['enter','event1','hit']) assert(plot.find(x=>x.key===key)?.values.includes(1),key)
+    await page.locator('[data-scan-signal]').filter({hasText:'原始信号'}).waitFor()
+    await page.locator('[data-superchart] canvas').first().waitFor()
+    console.log('window',current.codes.length,first,query.decisions[first].signals.fx1[0],await page.locator('[data-scan-signal]').innerText())
     assert.deepEqual(errors, [])
   } catch (e) {
+    console.error("body",(await page.locator("body").innerText()).slice(-580))
     console.error(
       'screen',
       ((await a.count()) ? await a.innerText() : await page.locator('body').innerText()).slice(0, 430),

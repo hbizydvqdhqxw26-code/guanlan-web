@@ -745,3 +745,9 @@
   column-gap: 12px;
   margin: 4px 0;
 }
+
+.scan-window {flex-wrap:wrap;gap:6px}
+.scan-window .condition-input {width:54px}
+.scan-basis,.scan-dates {display:block;font-size:11px;line-height:1.65;color:var(--muted)}
+.scan-basis select {margin:0 6px}
+.scan-proof .scan-dates {white-space:normal;overflow-wrap:anywhere}

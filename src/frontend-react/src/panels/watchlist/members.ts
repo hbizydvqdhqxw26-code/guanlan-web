@@ -1,25 +1,16 @@
-import type { Point } from '../../core/backend.ts'
+import { get, type Point } from '../../core/backend.ts'
 import type { WatchGroup, WatchSpec } from '../../core/desk.ts'
-import { queryClient } from '../../core/queryClient.ts'
-import { pageArgs, type Scope } from '../screener/model.ts'
-import { completeRows, requestPage } from '../screener/query.ts'
+import type { Scope } from '../screener/model.ts'
 
 export function scopeCodes(scope: Scope, groups: WatchGroup[], all?: string[]) {
   return scope.kind === 'group' ? groups.find((g) => g.id === scope.groupId)?.codes : all
 }
 
-export function boardQuery(board: WatchSpec, groups: WatchGroup[]) {
-  const s = board.screen
-  const codes = scopeCodes(s.scope, groups)
-  if (s.scope.kind === 'group' && !codes) throw new Error('来源分组不存在，请编辑条件')
-  // A display-only column is not an input to a membership test.
-  const params = pageArgs({ ...s, visible: [], page: 0 }, codes)
-  if (!params && s.scope.kind !== 'group') throw new Error('动态板块范围不完整')
-  return params && { ...params, fields: 'code,name', limit: '6000' }
-}
-
 export type MemberList = {
   codes: string[]
+  revision: string
+  pending: string[]
+  reconstructed?: boolean
   unknown: number
   date: string
   cutoff: string
@@ -29,48 +20,8 @@ export type MemberList = {
   sampleOnly?: boolean
 }
 
-// Only active board readers enter this queue. Identical observations join the
-// query before queuing, including a simultaneous manual and automatic refresh.
-let tail = Promise.resolve()
-export function members(params: ReturnType<typeof boardQuery>, point: Point) {
-  return queryClient.fetchQuery<MemberList>({
-    queryKey: ['board-members', params, point],
-    retry: false,
-    // A partial close or replay can acquire more quotes. A formula with
-    // unknowns on a complete market does not warrant a second read.
-    staleTime: (query) => (!point.asof && query.state.data?.sampleOnly ? 0 : Infinity),
-    gcTime: 300000,
-    queryFn: () => {
-      const run = tail.then(async (): Promise<MemberList> => {
-        const info = {
-          date: point.date,
-          cutoff: point.until ?? '',
-          asof: point.asof,
-          calculated: new Date().toISOString(),
-        }
-        if (!params) return { ...info, codes: [], unknown: 0 }
-        const args = { ...params, ...point }
-        const first = await requestPage(args)
-        // Project the server's definitive matches. An unavailable OR branch
-        // does not invalidate the other branches or their hits.
-        if (first.error) throw new Error(first.error)
-        const rows = await completeRows(args, first, first)
-        return {
-          date: first.date,
-          cutoff: first.asOf ?? first.cutoff,
-          asof: first.asof,
-          calculated: new Date().toISOString(),
-          codes: rows.map((r) => r.code),
-          unknown: first.unknown,
-          sampleOnly: first.sampleOnly,
-          partial: first.directoryIncomplete ? '目录未核全' : undefined,
-        }
-      })
-      tail = run.then(
-        () => {},
-        () => {},
-      )
-      return run
-    },
-  })
+// The service owns live membership. A replay request is a read-only
+// reconstruction, never an observation or a browser-produced member list.
+export function members(board: WatchSpec, point: Point) {
+  return get<MemberList>('watch',{ members: board.id, date:point.date, until:point.until })
 }

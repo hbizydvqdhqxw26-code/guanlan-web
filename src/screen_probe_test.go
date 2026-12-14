@@ -1,8 +1,9 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	studies "guanlanweb/studies"
-	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -32,26 +35,31 @@ func TestScreenLocalMarket(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	var copies sync.WaitGroup
+	slots := make(chan struct{}, 8)
 	for _, src := range files {
-		in, e := os.Open(src)
-		if e != nil {
-			t.Fatal(e)
-		}
-		out, e := os.Create(filepath.Join(dir, filepath.Base(src)))
-		if e != nil {
-			in.Close()
-			t.Fatal(e)
-		}
-		_, e = io.Copy(out, in)
-		in.Close()
-		err := out.Close()
-		if e != nil || err != nil {
-			t.Fatal(e, err)
-		}
+		slots <- struct{}{}
+		copies.Go(func() {
+			defer func() { <-slots }()
+			data, e := os.ReadFile(src)
+			if e == nil {
+				e = os.WriteFile(filepath.Join(dir, filepath.Base(src)), data, 0600)
+			}
+			if e != nil {
+				t.Error(e)
+			}
+		})
+	}
+	copies.Wait()
+	if t.Failed() {
+		t.FailNow()
 	}
 	jobs := []string{"simple", "complex", "recursive"}
 	if os.Getenv("GUANLAN_SCREEN_BROWSER") == "1" {
 		jobs = []string{"browser"}
+	}
+	if os.Getenv("GUANLAN_MACD_PROBE") != "" {
+		jobs = []string{"continuous"}
 	}
 	for _, kind := range jobs {
 		t.Run(kind, func(t *testing.T) {
@@ -79,6 +87,10 @@ func TestScreenLocalMarket(t *testing.T) {
 				dates = append(dates, dateKey(b.index.Calendar[i]))
 			}
 			day := dates[0]
+			if kind == "continuous" {
+				probeContinuous(t, b, dates)
+				return
+			}
 			if kind == "browser" {
 				memo("calendar"+sessionDate(now()), time.Hour, func() ([]string, error) { return dates, nil })
 				www, _ := fs.Sub(assets, "frontend-react/dist")
@@ -91,10 +103,57 @@ func TestScreenLocalMarket(t *testing.T) {
 				mux.Handle("GET /", http.FileServerFS(www))
 				server := httptest.NewServer(mux)
 				defer server.Close()
-				out, e := exec.Command("node", "screen_workflow.cjs", server.URL, day).CombinedOutput()
+				ctx, cancel := context.WithCancel(context.Background())
+				done := make(chan struct{})
+				go func() { defer close(done); runBoards(ctx) }()
+				defer func() { cancel(); <-done }()
+				exe := filepath.Join(t.TempDir(), "market.exe")
+				if logs, err := exec.Command("go", "build", "-ldflags", "-X main.port="+strings.Split(server.URL, ":")[2], "-o", exe, ".").CombinedOutput(); err != nil {
+					t.Fatal(err, string(logs))
+				}
+				out, e := exec.Command("node", "screen_workflow.cjs", server.URL, day, exe).CombinedOutput()
 				t.Log(string(out))
 				if e != nil {
 					t.Fatal(e)
+				}
+				book, err := watchTransaction(nil)
+				if err != nil || len(book.Boards) == 0 {
+					t.Fatal(err, "no browser-created board")
+				}
+				v := book.Boards[0]
+				last, err := readBoard(v.ID)
+				if err != nil || len(last.Codes) == 0 {
+					t.Fatal(err, "no members")
+				}
+				// Browser has exited. A fresh definition must still be run by the service.
+				clone := watchChange{Kind: "board", ID: "closed_browser", Op: "create", Name: "关闭后验收", Screen: v.Screen}
+				if _, err = watchTransaction(&clone); err != nil {
+					t.Fatal(err)
+				}
+				for end := time.Now().Add(15 * time.Second); ; {
+					next, err := readBoard(clone.ID)
+					if err == nil && len(next.Codes) == len(last.Codes) {
+						break
+					}
+					if time.Now().After(end) {
+						t.Fatal("background execution", err)
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				data, err := exec.Command(exe, "watch", "members="+clone.ID).CombinedOutput()
+				var members memberList
+				if err != nil || json.Unmarshal(data, &members) != nil || string(toJSON(members.Codes)) != string(toJSON(last.Codes)) {
+					t.Fatal(err, string(data[:min(200, len(data))]))
+				}
+				t.Log("CLI after Chrome exit", len(members.Codes), members.Revision)
+				cancel()
+				<-done
+				restart := exec.Command(os.Args[0], "-test.run=^TestBoardRestart$", "-test.v")
+				restart.Env = append(os.Environ(), "GUANLAN_REOPEN_BOARDS="+dir)
+				logs, err := restart.CombinedOutput()
+				t.Log(string(logs))
+				if err != nil {
+					t.Fatal(err)
 				}
 				return
 			}
@@ -121,5 +180,53 @@ func TestScreenLocalMarket(t *testing.T) {
 				hash = out["listHash"]
 			}
 		})
+	}
+}
+
+func TestBoardRestart(t *testing.T) {
+	root := os.Getenv("GUANLAN_REOPEN_BOARDS")
+	if root == "" {
+		t.Skip("child of TestScreenLocalMarket")
+	}
+	dir, apiKey, mem, client = root, "offline", map[string]*entry{}, &http.Client{Transport: identityTables{}}
+	b, err := openHistory()
+	if err != nil || b == nil {
+		t.Fatal(err)
+	}
+	var dates []string
+	for i := len(b.index.Calendar) - 1; i >= 0; i-- {
+		dates = append(dates, dateKey(b.index.Calendar[i]))
+	}
+	memo("calendar"+sessionDate(now()), time.Hour, func() ([]string, error) { return dates, nil })
+	const id = "closed_browser"
+	before, e := readBoard(id)
+	if e != nil || len(before.Codes) == 0 {
+		t.Fatal(e)
+	}
+	start, seconds := time.Now(), processSeconds()
+	var memStats runtime.MemStats
+	var peak uint64
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); runBoards(ctx) }()
+	defer func() { cancel(); <-done }()
+	for end := time.Now().Add(30 * time.Second); ; {
+		runtime.ReadMemStats(&memStats)
+		peak = max(peak, memStats.HeapAlloc>>20)
+		after, e := readBoard(id)
+		if e == nil && before.Calculated != after.Calculated {
+			if before.Last != after.Last || string(toJSON(before.Codes)) != string(toJSON(after.Codes)) {
+				t.Fatal("spurious re-entry")
+			}
+			elapsed, used, endHeap := time.Since(start), processSeconds()-seconds, memStats.HeapAlloc>>20
+			runtime.GC() // checkpoint after restart, outside measured work
+			runtime.ReadMemStats(&memStats)
+			t.Logf("fresh process %d members wall=%v cpu=%.3f peak=%d end=%d postGC=%d steps=%d heads=%d blocked=%d", len(after.Codes), elapsed, used, peak, endHeap, memStats.HeapAlloc>>20, studies.MACDHistorySteps.Load(), studies.MACDHeadSteps.Load(), netCalls.Load())
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal(e, "restart timeout")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

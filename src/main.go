@@ -44,6 +44,9 @@ var help = `观澜 Web • 本机行情研究
   papers code=300750.SZ kind=notice|report
   screen q=宁德 sector=电气设备 pool=zt nost=1 minpct=2 minamount=5 sort=amount order=desc limit=100 offset=0
   chart code=300750.SZ period=D|W|M|1|5|15|30|60 adj=qfq|hfq|raw count=420 [date=YYYYMMDD] [until=11:00] [studies=JSON] [custom=id,id] | indicators
+  watch members=板块ID [date=交易日 until=时点]  查看服务端成员，历史重建不写入实际观察
+  watch changes=板块ID [code=证券代码 cursor=游标] | watch definition=条件版本
+  screen view=table decisions=1  附逐股 hit、miss、unknown 与窗口证据。公式 completed=true 仅用已完成日柱窗口
   screen view=functions  可用函数、字段与自定义指标示例
   screen view=validate formulas=JSON  校验单个公式，输出字段依赖与日 K 窗口
   screen view=conditions  证券表的条件类型、预设与口径
@@ -67,6 +70,16 @@ var assets embed.FS
 var validCode = regexp.MustCompile(`^[0-9]{6}\.(SH|SZ|BJ)$`)
 
 func query(route string, p url.Values) (any, error) {
+	if route == "watch" {
+		switch {
+		case p.Has("members"):
+			return queryMembers(p)
+		case p.Has("changes"):
+			return boardHistory(p.Get("changes"), p.Get("cursor"), strings.ToUpper(p.Get("code")))
+		case p.Has("definition"):
+			return readDefinition(p.Get("definition"))
+		}
+	}
 	if route == "archive" {
 		return archiveQuery(p)
 	}
@@ -75,7 +88,7 @@ func query(route string, p url.Values) (any, error) {
 		case "functions":
 			return screenFunctions()
 		case "validate":
-			return formulaInfo(p.Get("formulas"))
+			return formulaInfo(p.Get("formulas"), p.Get("definition"))
 		}
 	}
 	tableView := route == "screen" && p.Get("view") == "table"
@@ -392,6 +405,7 @@ func serve() error {
 	stream.archive = &tapeLog{}
 	go stream.run(ctx)
 	go stream.runMaintenance(ctx)
+	go runBoards(ctx)
 	return s.Serve(ln)
 }
 func main() {

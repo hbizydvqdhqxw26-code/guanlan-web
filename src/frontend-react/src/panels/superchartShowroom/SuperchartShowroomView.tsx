@@ -1913,8 +1913,9 @@ export function SuperchartShowroomView({
           <code className="truncate" title={screenSignal.expr}>{screenSignal.expr}</code>
           {d.signalNote && <span className="text-warn">{d.signalNote}</span>}
           {d.custom?.find(x=>x.id==='@screen')?.series.map(line=>{
+            if(line.key.startsWith('event')) return <span key={line.key} className="shrink-0 text-warn">{line.label} {line.values.filter(v=>v===1).length} 次</span>
             if(line.key!=='hit') return null
-            return <span key={line.key} className="shrink-0 text-muted">所示日 K · 单公式命中 {line.values.filter(v=>v===1).length} 次 · 未知 {line.values.filter(v=>v==null).length} 次</span>
+            return <span key={line.key} className="shrink-0 text-muted">所示日 K · {line.label==='命中'?'单公式命中':line.label} {line.values.filter(v=>v===1).length} 根 · 未知 {line.values.filter(v=>v==null).length} 次</span>
           })}
         </div>
       )}

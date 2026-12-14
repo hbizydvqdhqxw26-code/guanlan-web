@@ -7,7 +7,7 @@ export interface Target {
   code: string
   name: string
 }
-export interface ChartSignal {label:string;expr:string;signal:string;predicate?:string}
+export interface ChartSignal {definition?:string;memberBoard?:string;label:string;expr:string;signal:string;predicate?:string}
 interface ChartSelection {
   signals?:ChartSignal[]
   code: string

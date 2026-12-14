@@ -13,6 +13,8 @@ import (
 )
 
 type tableFormula struct {
+	Completed         bool `json:"completed,omitempty"`
+	window            bool
 	ID                string `json:"id"`
 	Expr              string `json:"expr"`
 	Kind              string `json:"kind"`
@@ -65,7 +67,11 @@ func (s *tableRequest) parseRules(formulas, where string) error {
 			var p *studies.Program
 			var err error
 			if strings.Contains(strings.ToLower(f.Expr), "custom.") {
-				specs, e := customLibrary()
+				specs := s.frozen
+				var e error
+				if specs == nil {
+					specs, e = customLibrary()
+				}
 				if e != nil {
 					return e
 				}
@@ -188,6 +194,9 @@ func (f tableFilter) evaluate(r *securityRow, proof *[][]any) studies.EvalOutcom
 }
 
 type scanPlan struct {
+	forming, windows                      bool
+	macd                                  []studies.MACDParams
+	macdBars                              int
 	columns                               uint32
 	bars, eventBars                       int
 	full, prices, events, metrics, streak bool
@@ -206,12 +215,18 @@ func snapshotField(id string) bool {
 func (s *tableRequest) prepare() error {
 	p := &s.plan
 	p.scalars = map[string]bool{}
+	fast := true
 	for i := range s.formulas {
 		f := &s.formulas[i]
 		if !s.needs(f.ID) {
 			continue
 		}
 		full, prices, events, err := f.program.DailyInputs(snapshotField, p.column)
+		f.window = f.program.HasWindows()
+		p.windows = p.windows || f.window
+		if f.Completed && !f.window {
+			return fmt.Errorf("仅已完成日柱需使用 exist、every、count 或 barslast")
+		}
 		p.eventBars = max(p.eventBars, events)
 		if !full {
 			p.finiteBars = max(p.finiteBars, f.program.RequiredBars())
@@ -221,6 +236,18 @@ func (s *tableRequest) prepare() error {
 			return err
 		}
 		f.recursive, f.prices = full, prices
+		if full {
+			keys, n := f.program.MACDTail()
+			if len(keys) == 0 {
+				fast = false
+			}
+			for _, key := range keys {
+				if !slices.Contains(p.macd, key) {
+					p.macd = append(p.macd, key)
+				}
+			}
+			p.macdBars = max(p.macdBars, n)
+		}
 		p.full, p.prices = p.full || full, p.prices || prices
 		p.bars = max(p.bars, f.program.RequiredBars())
 		for _, id := range f.program.UsedIdents() {
@@ -260,6 +287,10 @@ func (s *tableRequest) prepare() error {
 	}
 	p.events = p.eventBars > 0
 	p.streak = s.needs("consec_up")
+	p.macdBars = max(p.macdBars, p.finiteBars)
+	if !fast || p.streak || p.macdBars > 512 || len(p.macd) > 6 {
+		p.macd = nil
+	}
 	if p.bars > 5500 {
 		return fmt.Errorf("窗口超过图表可用日线范围")
 	}
@@ -284,6 +315,14 @@ func (s tableRequest) evaluate(r *securityRow, series *studies.Series, complete 
 }
 func (s tableRequest) evaluateInputs(r *securityRow, series *studies.Series, adjusted, covered bool) {
 	last := series.Len() - 1
+	if !adjusted && series.AdjustmentGap == 0 {
+		for i, x := range series.Close[:last] {
+			if !finite(x) {
+				series.AdjustmentGap = i + 1
+				break
+			}
+		}
+	}
 	if s.plan.metrics {
 		d := studies.ComputeDerivedMetricsFor(series, last, true, false)
 		for key, v := range map[string]*float64{
@@ -310,16 +349,27 @@ func (s tableRequest) evaluateInputs(r *securityRow, series *studies.Series, adj
 		if !s.needs(f.ID) {
 			continue
 		}
-		if f.recursive && (!covered || f.prices && !adjusted) {
+		if f.recursive && !covered {
 			continue
 		}
 		input := series
+		forming := s.plan.forming || r.stamp != ""
+		exclude := f.window && (r.suspended == true || f.Completed && forming)
 		if !f.recursive {
-			n := f.program.RequiredBars()
+			n := f.program.RequiredBars() + boolInt(exclude)
 			if windows[n] == nil {
 				windows[n] = series.FiniteWindow(n)
 			}
 			input = windows[n]
+		}
+		input.CompletedWindows = exclude
+		if f.window {
+			proof, _ := r.extra["_signals"].(obj)
+			if proof == nil {
+				proof = obj{}
+				r.extra["_signals"] = proof
+			}
+			proof[f.ID] = f.program.Signals(input, forming)
 		}
 		if f.Kind == "bool" {
 			if hit, known := f.program.EvalLast(input); known {

@@ -110,7 +110,7 @@ export function ScreenerView({ panel }: PanelProps) {
     }
     if (patch.page == null && !patch.visible) setSelection({ key: '', codes: new Set() })
     const page = patch.visible ? s.page : 0
-    void execute('panel.setParams', { panelId: panel.id, params: { screen: { ...s, page, ...patch } } })
+    void execute('panel.setParams', { panelId: panel.id, params: { screen: { ...s, page, ...patch, definition: patch.formulas ? undefined : s.definition } } })
   }
   function select(row: Security) {
     box.current?.focus({ preventScroll: true })

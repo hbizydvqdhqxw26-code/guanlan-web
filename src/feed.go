@@ -20,6 +20,7 @@ const idxCodes = "000001.SH,399001.SZ,399006.SZ,000688.SH,399106.SZ"
 
 // The writer is the service clock. All readers, including the CLI, use immutable published frames.
 type quoteFeed struct {
+	boardRevisions map[string]uint64
 	minuteRevision uint64
 	revision       uint64 // Different from the rt_k sampling clock.
 	lastSync       time.Time

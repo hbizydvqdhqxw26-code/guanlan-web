@@ -130,7 +130,7 @@ export function useKlineTemplate(
   // Without custom parameters let chartQuery supply its standard study set.
   const params = studies && Object.fromEntries([...studies.overlays, ...studies.panes].map((x) => [x.id, x.params]))
   const args = {
-    signal:signal?.signal,predicate:signal?.predicate,
+    signal:signal?.signal,predicate:signal?.predicate,definition:signal?.definition,memberBoard:signal?.memberBoard,
     ...point, code, period: klt, adj, count: String(count),
     studies: JSON.stringify(params), custom: custom.join(','),
   }

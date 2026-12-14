@@ -30,6 +30,7 @@ import { Results } from '../screener/Results'
 import { defaults, pageSize, pageArgs, type Settings, type Field } from '../screener/model'
 import { requestPage, completeRows, partialMessage, type Security } from '../screener/query'
 import { Actions, BulkWatchlistPicker, EditDialog, type Edit, type PickList } from './Actions'
+import { MemberHistory } from './MemberHistory'
 import { useMembers } from './useMembers'
 import '../screener/screener.css'
 
@@ -183,7 +184,7 @@ function Lists({
       title: '新建固定分组',
       note: '创建后可搜索证券或批量粘贴代码。',
       change: { op: 'create', kind: 'group' },
-      done: switchList,
+      done: (id) => switchList(id),
     })
   }
   function add() {
@@ -192,7 +193,9 @@ function Lists({
   function solidify() {
     choose({
       title: '固化到固定分组',
-      note: name + ' · ' + result?.date + ' ' + result?.cutoff + ' · 未知 ' + result?.unknown + ' 只未纳入',
+      note:
+        name + ' · ' + result?.date + ' ' + result?.cutoff +
+        ' · 包含待确认成员 ' + result!.pending.length + ' 只，另有 ' + (result!.unknown - result!.pending.length) + ' 只未知未纳入',
       codes: result!.codes,
       fixed: true,
       done: switchList,
@@ -216,7 +219,7 @@ function Lists({
         : { kind: 'watch' }
     const params =
       editing && board
-        ? { screen: board.screen, screenSource: { kind: 'board', id } }
+        ? { screen: { ...board.screen, definition: board.revision }, screenSource: { kind: 'board', id } }
         : { screen: { ...defaults, scope } }
     const code = rows.find((r) => r.code === selected)?.code ?? rows[0]?.code ?? codes?.[0]
     void execute('stage.open', {
@@ -366,7 +369,7 @@ function Lists({
               <>
                 <button onClick={() => research(true)}>编辑条件</button>
                 <button onClick={() => change({ manual: !prefs.manual })}>
-                  {prefs.manual ? '启用自动刷新' : '关闭自动刷新'} · 实时每 60 秒
+                  {prefs.manual ? '启用列表刷新' : '暂停列表刷新'} · 后台持续观察
                 </button>
                 <button disabled={!count} onClick={solidify}>
                   固化实际成员为分组
@@ -414,10 +417,10 @@ function Lists({
               }
             >
               {result
-                ? '成员 ' +
+                ? (result.reconstructed ? '历史重建 ' : '实际成员 ') +
                   count +
                   ' · 未知 ' +
-                  result.unknown +
+                  result.unknown + ' · 待确认 ' + result.pending.length +
                   ' · ' +
                   iso(result.date) +
                   ' ' +
@@ -425,8 +428,9 @@ function Lists({
                   ' · 计算于 ' +
                   stamp
                 : '成员尚未取得'}
-              {members.refreshing ? ' · 计算中…' : point.asof && !prefs.manual ? ' · 60 秒自动' : ' · 手动'}
+              {members.refreshing ? ' · 计算中…' : !prefs.manual && !point.until ? ' · 自动读取' : ' · 手动读取'}
             </span>
+            <MemberHistory key={board.id} board={board} selected={selected} list={result} />
             <button onClick={() => research(true)}>编辑条件</button>
           </div>
         )}

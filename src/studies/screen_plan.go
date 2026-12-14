@@ -58,10 +58,12 @@ func (p *Program) DailyInputs(snapshot func(string) bool, columns ...func(string
 			// A 250-bar weighted volume window is finite even though it
 			// shares the warm-up estimate used by several stateful studies.
 			switch v.name {
-			case "td_yellow", "td_yellow_out", "td_orange", "td_bottom_confirm", "td_weak_rec", "boxz_frozen_upper",
-				"pvol_vol_yin", "pvol_vol_yin_y", "pvol_liang_wang", "fish_xys0", "fish_xys1", "fish_xys2", "fish_cys13",
-				"fish_level", "fish_big_fish", "fish_gold", "consec_up":
+			case "consec_up", "pvol_liang_wang":
 				full = true
+			default:
+				if recursivePrice(v) {
+					full = true
+				}
 			}
 			switch v.name {
 			case "is_zt", "is_dt", "zt_count_10d", "zt_count_20d":
@@ -141,3 +143,24 @@ func ChartExamples() map[string]string {
 }
 
 func FormulaFields() []string { return slices.Sorted(maps.Keys(allowedIdents)) }
+
+// A missing factor affects price-dependent kernels from that slot onwards.
+// A raw event, volume comparison or earlier signal remains usable.
+func recursivePrice(n node) bool {
+	switch v := n.(type) {
+	case identNode:
+		switch v.name {
+		case "td_yellow", "td_yellow_out", "td_orange", "td_bottom_confirm", "td_weak_rec", "boxz_frozen_upper",
+			"pvol_vol_yin", "pvol_vol_yin_y", "fish_xys0", "fish_xys1", "fish_xys2", "fish_cys13",
+			"fish_level", "fish_big_fish", "fish_gold":
+			return true
+		}
+	case callNode:
+		switch v.name {
+		case "macd_dif", "macd_dea", "macd_hist", "kdj_k", "kdj_d", "kdj_j", "rsi":
+			return true
+		}
+		return chartStudies[v.name].recursive
+	}
+	return false
+}

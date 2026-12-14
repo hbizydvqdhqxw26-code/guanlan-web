@@ -165,6 +165,7 @@ export type Rule = {
   unit: string
 }
 export type Settings = {
+  definition?: string
   formulas?: Formula[]
   scope: Scope
   visible: Field[]
@@ -265,6 +266,7 @@ export function predicates(rules: Rule[]) {
 }
 
 export type Formula = {
+  completed?: boolean
   id: FormulaID
   name: string
   kind: 'bool' | 'number'
@@ -317,12 +319,13 @@ export function chartSignals(s: Settings) {
   return (s.formulas ?? []).flatMap((f) => {
     const rule = s.rules.find((r) => r.enabled !== false && r.field === f.id)
     if (!rule && s.sort !== f.id && !s.visible.includes(f.id)) return []
-    const { id, kind, expr } = f
+    const { id, kind, expr, completed } = f
     return [
       {
         label: rule ? ruleLabel(rule, s) : formulaTitle(f),
         expr,
-        signal: JSON.stringify([{ id, kind, expr }]),
+        definition: s.definition,
+        signal: JSON.stringify([{ id, kind, expr, completed }]),
         predicate: rule ? JSON.stringify(ruleClause(rule)) : undefined,
       },
     ]
@@ -343,7 +346,8 @@ export function filterArgs(s: Settings, omit?: Field, explain = false): Record<s
         }
   const used = groups.flat().map((r) => r.field)
   const fx = s.formulas?.filter((f) => used.includes(f.id) || (!omit && (f.id === s.sort || s.visible.includes(f.id))))
-  if (fx?.length) args.formulas = JSON.stringify(fx.map(({ id, expr, kind }) => ({ id, expr, kind })))
+  if (s.definition && fx?.length) args.definition=s.definition
+  if (fx?.length) args.formulas = JSON.stringify(fx.map(({ id, expr, kind, completed }) => ({ id, expr, kind, completed })))
   return args
 }
 

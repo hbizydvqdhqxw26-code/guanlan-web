@@ -27,6 +27,8 @@ var lineCache = struct {
 	builds  atomic.Int64
 }{entries: make(map[lineKey]func() lineSet)}
 
+var MACDHistorySteps, MACDHeadSteps atomic.Int64
+
 func LineBuilds() int64 { return lineCache.builds.Load() }
 
 func sharedLine(name string, args [3]int, index int, compute func() lineSet, inputs ...[]float64) []float64 {

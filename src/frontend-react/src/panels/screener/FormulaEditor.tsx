@@ -105,8 +105,24 @@ export function FormulaEditor({
   const [code, sample] = useState(previewCode ?? '300750.SZ')
   const latestProbe = useRef(0)
   const [preview, result] = useState<{ key: string; text: string }>()
-  const raw = JSON.stringify([{ id, kind: f.kind, expr: f.expr.trim() }])
-  const key = JSON.stringify([point.date, point.until, raw, code])
+  const [span, setSpan] = useState(5)
+  const [times, setTimes] = useState(2)
+  const [mode, setMode] = useState('exist')
+  const windowed = /\b(exist|every|count|barslast)\s*\(/i.test(f.expr)
+  const raw = JSON.stringify([{ id, kind: f.kind, expr: f.expr.trim(), completed: windowed && f.completed || undefined }])
+  function wrapSignal() {
+    if (!f.expr.trim() || !Number.isInteger(span) || span < 1 || span > 500 ||
+      (mode === 'count' && (!Number.isInteger(times) || times < 1 || times > span))) return warn('请检查日 K 根数和命中次数')
+    const distance = mode === 'barslast'
+    const expr = distance ? 'barslast(' + f.expr + ')' :
+      mode + '(' + f.expr + ',' + span + ')' + (mode === 'count' ? ' >= ' + times : '')
+    set({ ...f, expr, template: '自定义公式', params: [], kind: distance ? 'number' : 'bool' })
+    choose(distance ? 'max' : 'yes')
+    if (distance) input(String(span - 1))
+    warn('')
+  }
+  const definition = f.expr === saved?.expr ? s.definition : undefined
+  const key = JSON.stringify([point.date, point.until, raw, code, definition])
   const info = check?.raw === raw ? check.data : undefined
   useEffect(() => {
     let alive = true
@@ -130,7 +146,7 @@ export function FormulaEditor({
     if (!f.expr.trim()) return
     const timer = setTimeout(
       () =>
-        get<Diagnostics>('screen', { view: 'validate', formulas: raw }).then(
+        get<Diagnostics>('screen', { view: 'validate', formulas: raw, definition }).then(
           (data) => {
             if (alive) checked({ raw, data })
           },
@@ -144,7 +160,7 @@ export function FormulaEditor({
       alive = false
       clearTimeout(timer)
     }
-  }, [raw])
+  }, [raw, definition])
   async function probe() {
     if (!info) return
     const seq = ++latestProbe.current
@@ -156,6 +172,7 @@ export function FormulaEditor({
         until: point.until,
         asof,
         view: 'table',
+        definition,
         codes: code.trim().toUpperCase(),
         formulas: raw,
         fields: 'code,name,' + id,
@@ -229,7 +246,7 @@ export function FormulaEditor({
         ? s.visible
         : [id, ...s.visible]
       : s.visible.filter((v) => v !== id)
-    const formulas = [...(s.formulas ?? []).filter((x) => x.id !== id), { ...f, name: title, expr: f.expr.trim() }]
+    const formulas = [...(s.formulas ?? []).filter((x) => x.id !== id), { ...f, name: title, expr: f.expr.trim(), completed: windowed && f.completed || undefined }]
     update({
       rules,
       visible,
@@ -251,7 +268,7 @@ export function FormulaEditor({
       <div className="condition-heading">
         <strong>技术与公式</strong>
         <span title={note} className="text-muted">
-          日 K · 定点前复权 · 含当前柱
+          日 K · 定点前复权 · {windowed && f.completed ? "仅已完成日柱" : "含当前柱"}
         </span>
       </div>
       <div className="condition-values">
@@ -288,6 +305,26 @@ export function FormulaEditor({
           </label>
         ))}
       </div>
+      <div className="condition-values scan-window">
+        <label>最近<input type="number" min={1} max={500} className="condition-input num" aria-label="最近日K根数"
+          value={span || ''} onChange={e => setSpan(Number(e.target.value))} />根日K</label>
+        <select className="condition-select" aria-label="信号窗口" value={mode} onChange={e => setMode(e.target.value)}>
+          <option value="exist">出现过</option>
+          <option value="count">至少命中</option>
+          <option value="every">连续满足</option>
+          <option value="barslast">距上次信号</option>
+        </select>
+        {mode === 'count' && <label><input aria-label="最少命中次数" className="condition-input num" type="number" min={1}
+          max={span} value={times || ''} onChange={e => setTimes(Number(e.target.value))} />次</label>}
+        <button type="button" className="screen-tool" disabled={!f.expr.trim()} onClick={wrapSignal}>将下方公式作为信号</button>
+      </div>
+      {windowed && <label className="scan-basis">窗口范围
+        <select className="condition-select" aria-label="日柱口径" value={f.completed ? 'closed' : 'forming'}
+          onChange={e=>set({...f,completed:e.target.value==='closed'||undefined})}>
+          <option value="forming">含形成中日柱</option><option value="closed">仅已完成日柱</option>
+        </select>
+        停牌跳过，缺柱留空。现价条件仍取观察时点。
+      </label>}
       <details className="scan-library">
         <summary>插入函数、字段或自定义指标 · {items.length}</summary>
         <input

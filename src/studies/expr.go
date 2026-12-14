@@ -17,6 +17,11 @@ import (
 // Series 一只股票的按日期升序日线时间序列及当日标量字段。
 // 成交量统一以「手」计，缺测值一律用 math.NaN() 表示，绝不填 0。
 type Series struct {
+	// Only the last observation may be provisional. Window functions can
+	// end one bar earlier while scalar and price comparisons stay current.
+	CompletedWindows bool
+	// One-based first unreliable price for recursive price leaves.
+	AdjustmentGap     int
 	Code              string
 	Name              string
 	Dates             []string
@@ -39,6 +44,7 @@ type Series struct {
 	rawPrevClose      []float64
 	avgPrice          []float64 // 可选：图表提供的同复权口径成交均价（非空时覆盖推导，缺失处为 NaN）
 	avgPriceEstimated []bool
+	macd              map[MACDParams]lineSet
 	sourceMu          sync.Mutex
 	yellow            []bool
 	sourceCache       map[string][]float64
@@ -224,6 +230,7 @@ func (s *Series) prefix(end int) (*Series, int) {
 	}
 	sub := base.sliceBars(0, start+end)
 	sub.inheritCustomIndicators(s)
+	sub.CompletedWindows = s.CompletedWindows && end == s.Len()
 	return sub, start
 }
 
@@ -244,6 +251,14 @@ func (s *Series) sliceBars(start, end int) *Series {
 	sub := &Series{
 		Code: s.Code,
 		Name: s.Name,
+	}
+	if s.AdjustmentGap > 0 {
+		sub.AdjustmentGap = max(1, s.AdjustmentGap-start)
+	}
+	if s.macd != nil {
+		for k, lines := range s.macd {
+			sub.BindMACD(k, lines[0][start:end], lines[1][start:end], lines[2][start:end])
+		}
 	}
 	if len(s.Dates) >= end {
 		sub.Dates = s.Dates[start:end]
@@ -314,6 +329,7 @@ func (s *Series) sliceBars(start, end int) *Series {
 		sub.IsDT = s.IsDT[start:end]
 	}
 	if end == s.Len() {
+		sub.CompletedWindows = s.CompletedWindows
 		sub.Scalars = s.Scalars
 		sub.ScalarBounds = s.ScalarBounds
 	}

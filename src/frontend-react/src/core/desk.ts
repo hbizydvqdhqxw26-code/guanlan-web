@@ -60,7 +60,7 @@ export function useSymbol(panel: PanelInstance) {
 }
 export const useStocks = (active = true) => useDesk<{ rows: Quote[] }>('stocks', {}, active)
 export type WatchGroup = { id: string; name: string; codes: string[] }
-export type WatchSpec = { id: string; name: string; screen: import('../panels/screener/model').Settings }
+export type WatchSpec = { revision?: string; id: string; name: string; screen: import('../panels/screener/model').Settings }
 export type WatchBook = {
   version: number
   codes: string[]

@@ -424,6 +424,7 @@ func prepareHistory(input []historySource) (obj, error) {
 		}
 	}
 	mu.Unlock()
+	wakeBoards()
 	result["codes"], result["days"], result["rows"], result["conflicts"] = len(rows), len(idx.Calendar), seg.Rows, seg.Conflicts
 	return result, nil
 }
