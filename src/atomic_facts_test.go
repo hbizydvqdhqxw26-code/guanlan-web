@@ -180,6 +180,20 @@ func TestRealMarketDegradation(t *testing.T) {
 				cv := u.inspect(v, phase, at, nil, &kept)
 				want := len(src.Items) - n
 				switch mode {
+				case "nan", "negative", "bad-range":
+					// Losing one bar field must not erase an independent trade.
+					want = len(src.Items)
+					start := 2
+					if live {
+						start = 4
+					}
+					field := start + map[string]int{"nan": 0, "negative": 2, "bad-range": 1}[mode]
+					for i := 0; i < n; i++ {
+						j := (i*31 + 17) % want
+						if j >= len(kept.Items) || kept.Items[j][field] != nil || kept.Items[j][start+3] != src.Items[j][start+3] || kept.Items[j][9] != src.Items[j][9] {
+							t.Fatal("bad bar isolation", live, mode, n, j)
+						}
+					}
 				case "stale":
 					// An earlier trade is still part of the cumulative price sample.
 					want = len(src.Items)

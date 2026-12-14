@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -64,8 +65,44 @@ func boardTable(dates []string, day string, p url.Values, s tableRequest, empty 
 	return executeTable(dates, day, p, s)
 }
 
+// Only throttle quote-only updates of large full-prefix scans. A different
+// definition, scope, phase, history or close publication bypasses this delay.
+const fullBoardInterval = 30 * time.Second
+
+type boardRun struct {
+	basis, key string
+	after      time.Time
+}
 type boardWorker struct {
-	previous map[string]string
+	previous map[string]boardRun
+	wake     time.Time
+}
+
+func (w *boardWorker) deferQuote(id, basis string, at time.Time) bool {
+	last := w.previous[id]
+	if last.basis != basis || !at.Before(last.after) {
+		return false
+	}
+	if w.wake.IsZero() || last.after.Before(w.wake) {
+		w.wake = last.after
+	}
+	return true
+}
+
+// watchTransaction and the publish decision must have the same lock.
+// The expensive computation runs outside it.
+func publishIfCurrent(version int, v watchSpec, data obj) (bool, error) {
+	watchMu.Lock()
+	defer watchMu.Unlock()
+	current, err := loadBook(filepath.Join(dir, "watchlists.json"))
+	if err != nil {
+		return false, err
+	}
+	if current.Version != version || !slices.ContainsFunc(current.Boards, func(item watchSpec) bool { return item.ID == v.ID && item.Revision == v.Revision }) {
+		wakeBoards()
+		return false, nil
+	}
+	return true, publishBoard(v.ID, v.Revision, data)
 }
 
 // A completed-only formula may share a result across quote frames. A
@@ -119,6 +156,7 @@ func (s tableRequest) boardKey(day string, status obj, close map[string]uint64) 
 }
 
 func (w *boardWorker) refresh(ctx context.Context, book watchBook, status obj, close map[string]uint64) {
+	w.wake = time.Time{}
 	if len(book.Boards) == 0 {
 		w.previous = nil
 		return
@@ -131,12 +169,13 @@ func (w *boardWorker) refresh(ctx context.Context, book watchBook, status obj, c
 		return
 	}
 	day := dates[0]
-	next := map[string]string{}
+	next := map[string]boardRun{}
 	type result struct {
 		data obj
 		err  error
 	}
 	shared := map[string]result{}
+	cycle := time.Now()
 	for _, v := range book.Boards {
 		if ctx.Err() != nil {
 			return
@@ -149,7 +188,12 @@ func (w *boardWorker) refresh(ctx context.Context, book watchBook, status obj, c
 			boardIssues.Store(v.ID, err.Error())
 			continue
 		}
-		basis := s.boardKey(day, status, close)
+		heavy := !empty && s.plan.full && len(s.plan.macd) == 0 && (p.Get("codes") == "" || strings.Count(p.Get("codes"), ",") >= 128)
+		clock := status
+		if heavy {
+			clock = obj{"phase": status["phase"]}
+		}
+		basis := s.boardKey(day, clock, close)
 		// Group code lists, enabled predicates and frozen indicator inputs form
 		// the execution identity. Neither display fields nor sort order enter it.
 		p.Del("definition")
@@ -157,9 +201,13 @@ func (w *boardWorker) refresh(ctx context.Context, book watchBook, status obj, c
 		if day == today() && cutoff(day, now()) < "15:00" && str(status["at"]) != "" && status["day"] == day {
 			p.Set("asof", str(status["at"]))
 		}
-		version := v.Revision + key
-		if w.previous[v.ID] == version {
-			next[v.ID] = version
+		run := boardRun{basis: v.Revision + key, key: key}
+		if heavy && !s.completedOnly() {
+			run.key += "|" + str(status["at"])
+		}
+		last := w.previous[v.ID]
+		if last.basis == run.basis && last.key == run.key || heavy && w.deferQuote(v.ID, run.basis, cycle) {
+			next[v.ID] = last
 			continue
 		}
 		r, ok := shared[key]
@@ -172,22 +220,26 @@ func (w *boardWorker) refresh(ctx context.Context, book watchBook, status obj, c
 		}
 		err = r.err
 		if err == nil {
-			watchMu.Lock()
-			current, readErr := loadBook(filepath.Join(dir, "watchlists.json"))
-			if readErr != nil || current.Version != book.Version {
-				watchMu.Unlock()
-				wakeBoards()
+			var current bool
+			current, err = publishIfCurrent(book.Version, v, r.data)
+			if !current && err == nil {
 				return
 			}
-			watchMu.Unlock()
-			err = publishBoard(v.ID, v.Revision, r.data)
 		}
 		if err != nil {
 			boardIssues.Store(v.ID, fmt.Sprint(err))
 			continue
 		}
-		next[v.ID] = version
+		next[v.ID] = run
 		boardIssues.Delete(v.ID)
+	}
+	// One deadline per pass keeps equivalent boards eligible together.
+	after := time.Now().Add(fullBoardInterval)
+	for id, run := range next {
+		if run.after.IsZero() {
+			run.after = after
+			next[id] = run
+		}
 	}
 	w.previous = next
 }
@@ -216,7 +268,13 @@ func runBoards(ctx context.Context) {
 		}
 		stream.mu.RUnlock()
 		w.refresh(ctx, book, status, close)
+		// Flush a coalesced last quote even if the feed goes quiet.
+		var due <-chan time.Time
+		if !w.wake.IsZero() {
+			due = time.After(time.Until(w.wake))
+		}
 		select {
+		case <-due:
 		case <-ctx.Done():
 			return
 		case <-boardWake:

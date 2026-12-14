@@ -78,15 +78,16 @@ func memo[T any](key string, ttl time.Duration, f func() (T, error)) (T, error) 
 		<-e.ready
 		return e.data.(T), e.err
 	}
+	// Live frames have distinct keys. Drop expired sections on insertion
+	// instead of holding their full markets until all 80 slots fill.
+	maps.DeleteFunc(mem, func(_ string, v *entry) bool {
+		return !v.until.IsZero() && !now.Before(v.until)
+	})
 	for len(mem) >= 80 {
 		var first string
 		for k, v := range mem {
 			if v.until.IsZero() {
 				continue
-			}
-			if !now.Before(v.until) {
-				first = k
-				break
 			}
 			if first == "" || v.used.Before(mem[first].used) {
 				first = k

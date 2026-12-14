@@ -47,7 +47,8 @@ func chartMissingValue(t *testing.T, code, day string, field int) bool {
 	raw := make([]byte, recordBytes)
 	p.encode(raw)
 	block := seriesBlock{Count: 1, First: p.Day, Last: p.Day, CRC: crc32.ChecksumIEEE(raw)}
-	seg := &historySegment{Rows: 1, ByCode: map[string][]seriesBlock{code: {block}}}
+	// Decoded blocks are shared by filename and offset across subtests.
+	seg := &historySegment{File: "fixture-" + t.Name() + "-" + day, Rows: 1, ByCode: map[string][]seriesBlock{code: {block}}}
 	shadow := *b
 	shadow.files = append(slices.Clone(b.files), historyFile{historySegment: seg, small: raw})
 	shadow.generation += ":missing:" + day
@@ -111,6 +112,8 @@ func runChartChrome(t *testing.T, mode string) {
 			t.Fatal(err)
 		}
 		if b.covered(prev) {
+			// The replay date itself can already be present in the local book.
+			chartMissingValue(t, code, day, histFactor)
 			memo("scan-factors:"+day, time.Minute, func() (table, error) { return table{}, nil })
 			if mode == "factor" {
 				chartMissingValue(t, code, prev, histFactor)
@@ -133,6 +136,7 @@ func runChartChrome(t *testing.T, mode string) {
 	mux := http.NewServeMux()
 	mux.Handle("/", http.FileServerFS(www))
 	mux.HandleFunc("/api/", api)
+	mux.HandleFunc("/api/versions", versions)
 	if mode == "versions" {
 		// Real SSE, prices and indicators. Advance the clock over closed history.
 		publish := func(hm string) {
@@ -141,7 +145,6 @@ func runChartChrome(t *testing.T, mode string) {
 			stream.finish(f, nil, obj{"date": day, "phase": "盘中", "preferLive": true}, time.Second)
 		}
 		publish("10:30")
-		mux.HandleFunc("/api/versions", versions)
 		mux.HandleFunc("/advance", func(w http.ResponseWriter, r *http.Request) {
 			switch k := r.URL.Query().Get("k"); k {
 			case "10:45", "11:00":

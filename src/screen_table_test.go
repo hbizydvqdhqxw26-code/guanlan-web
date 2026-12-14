@@ -271,16 +271,18 @@ func TestTableHistoricalObservations(t *testing.T) {
 			}
 			if r["suspended"] == true {
 				suspended++
-				if r["price"] != nil || r["pre_close"] == nil {
-					t.Fatal("suspended", r)
+				q := byCode[code]
+				if r["price"] != nil || r["pre_close"] == nil || q == nil || q["close"] != nil || q["updated"] != false {
+					t.Fatal("suspended", r, q)
 				}
+				delete(byCode, code)
 				continue
 			}
 			q := byCode[code]
 			if q == nil || q["close"] != r["price"] || q["pct"] != r["change_pct"] || q["amount"] != r["amount"] {
 				t.Fatal("quote mismatch", r, q)
 			}
-			if until == "" && (r["float_mv"] != optionalCell(q["float_mv"].(*float64)) || r["turnover"] != optionalCell(q["turn"].(*float64)) || r["volume_ratio"] != optionalCell(q["ratio"].(*float64))) {
+			if until == "" && (r["float_mv"] != q["float_mv"] || r["turnover"] != q["turn"] || r["volume_ratio"] != q["ratio"]) {
 				t.Fatal("daily_basic mismatch", r, q)
 			}
 			delete(byCode, code)

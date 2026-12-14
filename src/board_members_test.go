@@ -236,3 +236,54 @@ func TestCompletedBoardDependencyClock(t *testing.T) {
 		}
 	}
 }
+
+func TestBoardCommitAfterEditOrDelete(t *testing.T) {
+	for _, op := range []string{"save", "delete"} {
+		t.Run(op, func(t *testing.T) {
+			historyFixture(t)
+			c := watchChange{Op: "create", Kind: "board", ID: "changed", Name: "changed", Screen: json.RawMessage(`{"scope":{"kind":"all"},"rules":[],"visible":[],"sort":"code","order":"asc"}`)}
+			b, e := watchTransaction(&c)
+			if e != nil {
+				t.Fatal(e)
+			}
+			done := make(chan struct{})
+			var committed bool
+			var err error
+			resume := make(chan struct{})
+			go func() {
+				defer close(done)
+				<-resume
+				committed, err = publishIfCurrent(b.Version, b.Boards[0], obj{"date": "20261211", "decisions": decisions{}})
+			}()
+			c.Op = op
+			c.Screen = json.RawMessage(`{"scope":{"kind":"all"},"rules":[],"where":{"field":"price","min":20},"visible":[],"sort":"code","order":"asc"}`)
+			updated, e := watchTransaction(&c)
+			close(resume)
+			<-done
+			if e != nil || err != nil || committed {
+				t.Fatal(e, err, committed)
+			}
+			if _, e = os.Stat(boardDir(c.ID)); !os.IsNotExist(e) {
+				t.Fatal("stale version written", e)
+			}
+			if op == "save" {
+				ok, e := publishIfCurrent(updated.Version, updated.Boards[0], obj{"date": "20261211", "decisions": decisions{}})
+				if !ok || e != nil {
+					t.Fatal(ok, e)
+				}
+			}
+		})
+	}
+}
+
+func TestFullBoardCoalescing(t *testing.T) {
+	at := time.Now()
+	first := at.Add(fullBoardInterval)
+	w := boardWorker{previous: map[string]boardRun{"one": {basis: "a", after: first}, "two": {basis: "b", after: first.Add(time.Second)}}}
+	if w.deferQuote("one", "changed", at) || w.deferQuote("new", "a", at) || w.deferQuote("one", "a", first) {
+		t.Fatal("new inputs or trailing update delayed")
+	}
+	if !w.deferQuote("two", "b", at) || !w.deferQuote("one", "a", at) || !w.wake.Equal(first) {
+		t.Fatal("lost earliest pending quote", w.wake)
+	}
+}

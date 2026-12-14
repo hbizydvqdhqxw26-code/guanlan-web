@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	studies "guanlanweb/studies"
 	"net/url"
@@ -42,6 +43,10 @@ func probeContinuous(t *testing.T, b *historyBook, dates []string) {
 	rows := facts.selectRows(dates, codes, s, "", obj{})
 	if len(rows) < 5000 {
 		t.Fatal(len(rows))
+	}
+	if os.Getenv("GUANLAN_BOARD_LOAD") != "" {
+		probeBoardLoad(t, b, dates, point, rows, s)
+		return
 	}
 	orig := make([]float64, len(rows))
 	for i, r := range rows {
@@ -245,4 +250,134 @@ func probeContinuous(t *testing.T, b *historyBook, dates []string) {
 		t.Logf("board %s matches all %d members and %d unknown", id, len(want), state.Unknown)
 	}
 	t.Log("three boards blocked", netCalls.Load()-reads)
+}
+
+// Drive the existing feed and board worker with changing heads from the local
+// cross section. No network, wall-clock sessions or user watchlists required.
+func probeBoardLoad(t *testing.T, b *historyBook, dates []string, point *deskObservation, rows []*securityRow, s tableRequest) {
+	day := dates[0]
+	q := &scanInputs{book: b, end: dateID(dates[1]), local: true}
+	for j, i := range []int{0, 1, 0} {
+		q.end = dateID(dates[1+i])
+		for _, r := range rows {
+			r.date = dates[i]
+		}
+		before := studies.MACDHistorySteps.Load()
+		out, e := q.run(s, rows, dates)
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Log("query", dates[i], "steps", studies.MACDHistorySteps.Load()-before, out.actions)
+		if j == 2 && studies.MACDHistorySteps.Load() != before {
+			t.Fatal("history scan rewound live state")
+		}
+	}
+	clock, err := time.ParseInLocation("20060102 15:04", day+" 10:32", sh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := now
+	now = func() time.Time { return clock }
+	defer func() { now = saved }()
+	delete(mem, "calendar"+day)
+	memo("calendar"+day, time.Hour, func() ([]string, error) { return dates, nil })
+	const a = "exist(cross(macd_dif(),macd_dea()),5) and exist(td_bottom_confirm,5)"
+	const k = "macd_dif()>macd_dea() and kdj_k(9,3,3)>kdj_d(9,3,3)"
+	for i, expr := range []string{a, k, a, "macd_dif()>macd_dea()"} {
+		id := fmt.Sprintf("load%d", i)
+		screen := obj{"scope": obj{"kind": "all"}, "visible": []string{"amount"}, "sort": "amount", "order": "desc", "formulas": []obj{{"id": "fx1", "expr": expr, "kind": "bool"}}, "rules": []obj{{"field": "fx1", "op": "yes"}}, "where": obj{"field": "fx1", "eq": true}}
+		if _, err := watchTransaction(&watchChange{Op: "create", Kind: "board", ID: id, Name: id, Screen: toJSON(screen)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heap := func() uint64 { var m runtime.MemStats; runtime.ReadMemStats(&m); return m.HeapAlloc >> 20 }
+	start, cpu, reads, steps, peak := time.Now(), processSeconds(), netCalls.Load(), studies.MACDHistorySteps.Load(), heap()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	defer func() { cancel(); <-done }()
+	var timings []time.Duration
+	var publish time.Duration
+	n := 24
+	switch os.Getenv("GUANLAN_BOARD_LOAD") {
+	case "short":
+		n = 12
+	case "soak":
+		n = 90
+	}
+	for i := range n {
+		begin := time.Now()
+		f := &frame{date: day, rows: slices.Clone(point.rows), identity: point.identity, stats: point.stats, total: len(rows), end: clock.Add(time.Duration(i*2-180) * time.Second).Format("15:04:05")}
+		f.at = iso(day) + " " + f.end + ".000"
+		f.digest[0] = byte(i + 1)
+		for j := range f.rows {
+			f.rows[j].Close *= 1 + float64(i)*0.0003
+		}
+		then := time.Now()
+		stream.finish(f, nil, obj{"date": day, "phase": "盘中"}, time.Millisecond)
+		publish = max(publish, time.Since(then))
+		if i == 0 {
+			go func() { defer close(done); runBoards(ctx) }()
+		}
+		time.Sleep(250 * time.Millisecond)
+		beginRead := time.Now()
+		table, e := screenTable(dates, day, url.Values{"view": {"table"}, "asof": {f.at}, "fields": {"code,price"}, "sort": {"price"}, "limit": {"50"}})
+		if e != nil || table["count"] != len(rows) {
+			t.Fatal(e, table["count"])
+		}
+		timings = append(timings, time.Since(beginRead))
+		for time.Since(begin) < 2*time.Second {
+			peak = max(peak, heap())
+			time.Sleep(50 * time.Millisecond)
+		}
+		if i%4 == 3 {
+			stamps := []string{}
+			for j := range 4 {
+				id := fmt.Sprintf("load%d", j)
+				r, _ := readBoard(id)
+				issue, _ := boardIssues.Load(id)
+				stamps = append(stamps, fmt.Sprintf("%s/%d/%v", r.AsOf, len(r.Codes), issue))
+			}
+			t.Logf("frame %d since=%v cpu=%.3f peak=%d end=%d steps=%d blocked=%d boards=%v", i+1, time.Since(start), processSeconds()-cpu, peak, heap(), studies.MACDHistorySteps.Load()-steps, netCalls.Load()-reads, stamps)
+		}
+	}
+	cancel()
+	<-done
+	slices.Sort(timings)
+	t.Logf("frames=%d maxPublish=%v tableMedian=%v tableMax=%v wall=%v cpu=%.3f peak=%d end=%d steps=%d blocked=%d", stream.version, publish, timings[n/2], timings[n-1], time.Since(start), processSeconds()-cpu, peak, heap(), studies.MACDHistorySteps.Load()-steps, netCalls.Load()-reads)
+	if netCalls.Load() != reads {
+		t.Error("unexpected provider call")
+	}
+	if int(stream.version) != n {
+		t.Fatal("frames lost")
+	}
+	for i := range 4 {
+		id := fmt.Sprintf("load%d", i)
+		r, e := readBoard(id)
+		if e != nil || r.AsOf == "" {
+			t.Errorf("no observation %s %v", id, e)
+		}
+	}
+	first, _ := readBoard("load0")
+	twin, _ := readBoard("load2")
+	if first.AsOf != twin.AsOf || !slices.Equal(first.Codes, twin.Codes) {
+		t.Fatal("duplicate boards diverged")
+	}
+	if n > 12 && first.AsOf <= iso(day)+" 10:29:00.000" {
+		t.Fatal("coalesced update not published")
+	}
+	runtime.GC() // only after measurement
+	t.Log("postGC", heap())
+}
+
+func TestExpireOldSectionsOnMiss(t *testing.T) {
+	old := mem
+	defer func() { mem = old }()
+	active := &entry{ready: make(chan struct{})}
+	mem = map[string]*entry{"pending": active}
+	read := func() (tableFacts, error) { return tableFacts{}, nil }
+	memo("old", -time.Second, read)
+	memo("current", time.Minute, read)
+	if mem["old"] != nil || mem["current"] == nil || mem["pending"] != active {
+		t.Fatal("expired section retained or pending/current computation evicted")
+	}
 }

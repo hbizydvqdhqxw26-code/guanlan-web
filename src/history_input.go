@@ -234,7 +234,14 @@ func (q *scanInputs) evaluate(s tableRequest, r *securityRow, gaps historyGaps) 
 		v, _ := dailyStates.LoadOrStore(code, &dailyMACD{})
 		slot = v.(*dailyMACD)
 		slot.mu.Lock()
-		defer slot.mu.Unlock()
+		if q.end < slot.through {
+			// A lookback must not rewind the most recent completed prefix,
+			// even briefly while a live scan is waiting for this security.
+			slot.mu.Unlock()
+			slot = &dailyMACD{}
+		} else {
+			defer slot.mu.Unlock()
+		}
 	}
 	base := 1.
 	mask := p.columns

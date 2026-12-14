@@ -79,21 +79,31 @@ func TestRankingObservations(t *testing.T) {
 		for _, q := range point.quotes {
 			byCode[q.Code] = q
 		}
-		for _, r := range out["rows"].([]obj) {
+		rows := out["rows"].([]obj)
+		if len(rows) != 5583 || len(byCode) != 5579 {
+			t.Fatal(point.until, "listed/traded", len(rows), len(byCode))
+		}
+		for _, r := range rows {
 			code := str(r["code"])
 			q, ok := byCode[code]
-			if !ok || r["close"] != q.Close || r["pct"] != q.Pct || r["amount"] != q.Amount {
+			if !ok {
+				if r["close"] != nil || r["pct"] != nil || r["amount"] != nil || r["updated"] != false {
+					t.Fatal("untraded quote", r)
+				}
+				continue
+			}
+			if r["close"] != q.Close || r["pct"] != q.Pct || r["amount"] != q.Amount {
 				t.Fatal(point.until, "changed quote", r)
 			}
 			if point.until == "" {
-				if r["float_mv"] != q.Cap || r["industry"] != q.Industry || r["turn"] != q.Turn || r["ratio"] != q.Ratio {
+				if r["float_mv"] != optionalCell(q.Cap) || r["industry"] != nil || r["turn"] != optionalCell(q.Turn) || r["ratio"] != optionalCell(q.Ratio) {
 					t.Fatal("daily fields", r)
 				}
 			} else {
-				if r["industry"] != nil || r["ratio"] != (*float64)(nil) || r["priceSource"] != "stk_mins" || q.Cap != nil || q.Turn != nil {
+				if r["industry"] != nil || r["ratio"] != nil || r["priceSource"] != "stk_mins" || q.Cap != nil || q.Turn != nil {
 					t.Fatal("replay source, shared quote or closing fields", r)
 				}
-				if code == "300750.SZ" && (*r["turn"].(*float64) != q.Shares/4260617083.*100 || *r["float_mv"].(*float64) != q.Close*4260617083.) {
+				if code == "300750.SZ" && (r["turn"].(float64) != q.Shares/4260617083.*100 || r["float_mv"].(float64) != q.Close*4260617083.) {
 					t.Fatal("replay equity", r)
 				}
 			}
