@@ -29,7 +29,7 @@ func Calculate(s *Series, studies Parameters) (Lines, error) {
 				if err != nil {
 					return
 				}
-				cache[expr] = nullableCustomValues(v)
+				cache[expr] = NullableValues(v)
 			}
 			out[key] = cache[expr]
 		}

@@ -1,11 +1,12 @@
 import type { QuoteTimes } from '../../lib/contract.ts'
 import { get, type Observation, type Point } from '../../core/backend.ts'
-import type { Field } from './model.ts'
+import { pageSize, type Field } from './model.ts'
 
 export type Security = QuoteTimes & {
   code: string
   name: string | null
   priceSource?: string | null
+  _proof?: [Field, '满足' | '不满足' | '未知', number | boolean | null][]
   updated?: boolean
 } & Partial<Record<Field, number | boolean | string | null>>
 
@@ -59,11 +60,17 @@ export async function requestPage(args: Args) {
   if ((args.asof && result.asof !== args.asof) || (result.live && !result.asof && !result.error))
     throw new Error(expired)
   if (
+    (args.whole && result.rows.length !== result.count) ||
     result.offset !== Number(args.offset) ||
     result.rows.length !== Math.max(0, Math.min(result.limit, result.count - result.offset))
   )
     throw new Error('证券分页不完整，请刷新后重试')
   return result
+}
+
+export function resultPage(full: Result, page: number): Result {
+  const offset = page * pageSize
+  return { ...full, pageId: undefined, offset, limit: pageSize, rows: full.rows.slice(offset, offset + pageSize) }
 }
 
 export function partialMessage(data: Result) {
@@ -76,13 +83,18 @@ export function partialMessage(data: Result) {
   return null
 }
 
-// Pin the list to the *rendered* response, even if the next publication has arrived.
-export async function chartList(args: Args, shown: Result) {
+// Consumers of a completed selection never re-query an expired observation.
+export function chartList(shown: Result) {
   if (shown.error) throw new Error(shown.error)
-  const rows = await completeRows({ ...args, fields: 'code,name' }, shown)
-  if (shown.rows.some((r, i) => r.code !== rows[shown.offset + i]?.code))
-    throw new Error('筛选名单已变化，请刷新筛选结果后重试')
-  return rows.map((r) => ({ code: r.code, name: r.name || r.code }))
+  if (
+    shown.offset ||
+    shown.rows.length !== shown.count ||
+    (shown.live && !shown.asof) ||
+    shown.rows.some((r) => !r.code) ||
+    new Set(shown.rows.map((r) => r.code)).size !== shown.count
+  )
+    throw new Error('筛选名单已变化或不完整，请刷新筛选结果后重试')
+  return shown.rows.map((r) => ({ code: r.code, name: r.name || r.code }))
 }
 
 // Distribution samples cover all matches of the search and remaining active rules.
@@ -143,6 +155,7 @@ export async function completeRows(args: Args, shown: Result, first?: Result) {
       list.push(r)
     }
   }
-  if (list.length !== shown.count) throw new Error(changed)
+  if (list.length !== shown.count || shown.rows.some((r, i) => r.code !== list[shown.offset + i]?.code))
+    throw new Error(changed)
   return list
 }

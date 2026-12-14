@@ -163,6 +163,11 @@ func TestG12ResearchPage(t *testing.T) {
 		if post(args, nil, false).Code == 200 {
 			t.Fatal("unintended write")
 		}
+		all, err := screenTable([]string{day, "19991231"}, day, url.Values{"view": {"table"}, "asof": {f.at}, "fields": {"code,price"}, "limit": {"1"}, "whole": {"1"}, "where": {`{"any":[{"field":"price","min":10}]}`}})
+		if err != nil || len(all["rows"].([]obj)) != 50 {
+			t.Fatal(err)
+		}
+		frozen := toJSON(researchPage{day, all["observation"].(obj), all["fields"].([]string), all["rows"].([]obj)})
 		recent, _ := archiveQuery(url.Values{"date": {day}, "asof": {f.at}})
 		if recent["status"] != "recent" {
 			t.Fatal("recent window")
@@ -208,6 +213,14 @@ func TestG12ResearchPage(t *testing.T) {
 		p := researchPage{day, m, original["fields"].([]string), original["rows"].([]obj)}
 		if post("id="+id, toJSON(p), true).Code != 200 {
 			t.Fatal("unchanged page must be idempotent")
+		}
+		// No original frame remains when the user finally saves the full result.
+		if rec := post("id="+str(all["pageId"]), frozen, true); rec.Code != 200 {
+			t.Fatal(rec.Body.String())
+		}
+		savedAll, e := archiveQuery(url.Values{"date": {day}, "id": {str(all["pageId"])}})
+		if e != nil || len(savedAll["rows"].([]obj)) != 50 || savedAll["rows"].([]obj)[0]["price"] != 11. || savedAll["observation"].(obj)["version"] != f.at {
+			t.Fatal(e)
 		}
 		p.Rows[0]["price"] = 100.
 		if post("id="+id, toJSON(p), true).Code == 200 || netCalls.Load() != calls {

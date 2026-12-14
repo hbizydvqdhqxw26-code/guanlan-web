@@ -1,6 +1,10 @@
 package screener
 
-import "fmt"
+import (
+	"fmt"
+	"maps"
+	"slices"
+)
 
 // DailyInputs inspects the compiled tree. RequiredBars estimates warm-up,
 // but recursive studies must start at the same prefix as the chart.
@@ -119,3 +123,21 @@ func (p *Program) DailyInputs(snapshot func(string) bool, columns ...func(string
 
 func DailyWindow(id string) int  { return derivedRequiredBars[id] }
 func SourceField(id string) bool { return sourceRequiredBars[id] > 0 }
+
+// Chart function signatures share their real parameter defaults with validation.
+func ChartExamples() map[string]string {
+	out := map[string]string{}
+	for name, study := range chartStudies {
+		args := ""
+		for i, v := range study.defaults {
+			if i > 0 {
+				args += ", "
+			}
+			args += fmt.Sprint(v)
+		}
+		out[name] = name + "(" + args + ")"
+	}
+	return out
+}
+
+func FormulaFields() []string { return slices.Sorted(maps.Keys(allowedIdents)) }

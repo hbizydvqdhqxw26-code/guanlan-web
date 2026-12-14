@@ -134,11 +134,15 @@ export function ChartView({ sel, panel, maximized }: ChartProps) {
     { id: 'book', label: '盘口', render: () => <Book code={sel.code} /> },
   ]
   const [star,setStar]=useState<{code:string;remove:boolean}>()
+  const [signalIndex,chooseSignal]=useState(0)
+  const signals=(!panel && !blind && !detached)?sel.signals:undefined
+  const signal=signals?.[signalIndex]
   const chart = (
     <>
     <SuperchartShowroomView
       key={blind ? 'blind' : 'market'}
       embedded
+      screenSignal={signal}
       liveMarket
       maximized={maximized}
       onToggleFullscreen={panel ? () => {
@@ -189,6 +193,13 @@ export function ChartView({ sel, panel, maximized }: ChartProps) {
           {selected.name} · {tsCode(sel.code)}
         </b>
         <span className="text-muted">↑ ↓ 切换</span>
+        {!!signals?.length && <label className="inline-flex min-w-0 items-center gap-2 text-accent">
+          选股信号
+          <select className="bg-panel max-w-48" aria-label="选股信号" value={signalIndex} onChange={e=>chooseSignal(Number(e.target.value))}>
+            {signals.map((x,i)=><option key={i} value={i}>{x.label}</option>)}
+            <option value={-1}>关闭信号</option>
+          </select>
+        </label>}
         {blind && <span className="ml-auto num">{iso(point.date)} · {point.until || '收盘'}　历史盲训</span>}
       </div>
       <div className="flex-1 min-h-0 bg-panel">{chart}</div>

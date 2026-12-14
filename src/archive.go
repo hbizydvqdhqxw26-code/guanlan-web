@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -65,7 +66,7 @@ func (p researchPage) store(id string) (obj, error) {
 	}
 	data := toJSON(p)
 	if !slices.Contains([]string{"original", "close", "closing", "reconstruction"}, str(p.Observation["kind"])) || str(p.Observation["source"]) == "" ||
-		!strings.HasPrefix(str(p.Observation["marketAt"]), iso(p.Date)+" ") || len(p.Rows) == 0 || len(p.Rows) > 6000 || !slices.Contains(p.Fields, "code") || str(p.Observation["version"]) == "" || id != contentID(data) {
+		!strings.HasPrefix(str(p.Observation["marketAt"]), iso(p.Date)+" ") || len(p.Rows) == 0 || len(data) > 32<<20 || !slices.Contains(p.Fields, "code") || str(p.Observation["version"]) == "" || id != contentID(data) {
 		return nil, fmt.Errorf("研究截面缺少字段、原始时点或版本已变化")
 	}
 	codes := map[string]bool{}
@@ -120,7 +121,19 @@ func saveResearch(w http.ResponseWriter, r *http.Request) (obj, error) {
 	if decoder.Decode(&page) != nil || decoder.Decode(new(any)) != io.EOF {
 		return nil, fmt.Errorf("研究截面格式无效")
 	}
-	return page.store(args.Get("id"))
+	id := args.Get("id")
+	if args.Has("offset") || args.Has("limit") {
+		// Slice the verified complete response locally even after its frame expires.
+		first, e1 := strconv.Atoi(args.Get("offset"))
+		count, e2 := strconv.Atoi(args.Get("limit"))
+		if e1 != nil || e2 != nil || first < 0 || first >= len(page.Rows) || count < 1 || count > 6000 || page.Observation == nil || id != contentID(toJSON(page)) {
+			return nil, fmt.Errorf("研究截面范围无效或内容已变化")
+		}
+		page.Observation["resultId"], page.Observation["offset"], page.Observation["total"] = id, first, len(page.Rows)
+		page.Rows = page.Rows[first:min(len(page.Rows), first+count)]
+		id = contentID(toJSON(page))
+	}
+	return page.store(id)
 }
 
 var sampleName = regexp.MustCompile("^[0-9a-f]{32}$")

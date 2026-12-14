@@ -92,7 +92,6 @@ type compiledCustomOutput struct {
 type customStep struct {
 	slot int
 	expr node
-	kind string
 }
 
 // CompiledCustomIndicator is immutable. Evaluation only mutates a stock's private working view.
@@ -247,7 +246,7 @@ func (b *customCompiler) compileDefinitions(spec CustomIndicatorSpec) {
 		}
 		ast, bars := b.compileExpression(v.Expression, "变量 "+v.Key, false)
 		if ast != nil {
-			b.vars[key] = b.addStep(i, ast, bars, "")
+			b.vars[key] = b.addStep(i, ast, bars)
 		}
 	}
 	for _, key := range outputKeys {
@@ -296,15 +295,15 @@ func (b *customCompiler) compileOutput(key string, entry *customOutputBinding) n
 	}
 	ast, bars := b.compileExpression(o.Expression, "输出 "+key, true)
 	if ast != nil {
-		entry.ast = b.addStep(entry.slot, ast, bars, o.Type)
+		entry.ast = b.addStep(entry.slot, ast, bars)
 	}
 	return entry.ast
 }
 
-func (b *customCompiler) addStep(slot int, ast node, bars int, kind string) node {
-	b.compiled.steps = append(b.compiled.steps, customStep{slot: slot, expr: ast, kind: kind})
+func (b *customCompiler) addStep(slot int, ast node, bars int) node {
+	b.compiled.steps = append(b.compiled.steps, customStep{slot: slot, expr: ast})
 	b.locals[slot] = ast
-	if value, ok := ast.(numNode); ok && kind != "marker" {
+	if value, ok := ast.(numNode); ok {
 		return value
 	}
 	return localNode{index: slot, bars: bars}
@@ -492,17 +491,7 @@ type customIndicatorCacheEntry struct {
 
 func (c *CompiledCustomIndicator) evaluate(s *Series) {
 	for _, step := range c.steps {
-		values := evalNode(step.expr, s)
-		if step.kind == "marker" {
-			signals := nanSlice(s.Len())
-			for i, value := range values {
-				if finite(value) && value != 0 {
-					signals[i] = value
-				}
-			}
-			values = signals
-		}
-		s.customLocals[step.slot] = values
+		s.customLocals[step.slot] = evalNode(step.expr, s)
 	}
 }
 
@@ -558,7 +547,16 @@ func EvalCustomIndicator(c *CompiledCustomIndicator, s *Series, evalIdx int) Eva
 			Values: make([]*float64, end),
 		}
 		if view != nil {
-			out.Values = nullableCustomValues(view.customLocals[output.slot])
+			out.Values = NullableValues(view.customLocals[output.slot])
+			// A zero is a known non-hit for formulas. Suppress its glyph only
+			// on the marker wire, after all formula consumers have run.
+			if output.kind == "marker" {
+				for i, v := range out.Values {
+					if v != nil && *v == 0 {
+						out.Values[i] = nil
+					}
+				}
+			}
 			if output.kind == "cond_bar" {
 				out.Colors = customRuleColors(view, out.Values, output.rules)[start:]
 			}
@@ -569,7 +567,8 @@ func EvalCustomIndicator(c *CompiledCustomIndicator, s *Series, evalIdx int) Eva
 	return result
 }
 
-func nullableCustomValues(values []float64) []*float64 {
+// NullableValues prepares a chart line, preserving zero and omitting unknowns.
+func NullableValues(values []float64) []*float64 {
 	numbers := make([]float64, len(values))
 	out := make([]*float64, len(values))
 	for i, value := range values {

@@ -9,7 +9,7 @@ type Readout = {
   rows: Row[]
   fields?: Field[]
   samples?: Sample[]
-  observation?: Observation
+  observation?: Observation & { formulas?: string; where?: string; unknown?:number; miss?:number; scopeCount?:number; total?:number; offset?:number }
   reason?: string
 }
 const tape = {
@@ -19,6 +19,27 @@ const tape = {
 }
 function display(v: unknown) {
   return v == null ? '—' : typeof v === 'boolean' ? (v ? '是' : '否') : String(v)
+}
+
+// Read only the saved definition. Rendering it never consults today's formula library.
+type Clause = {any?:Clause[]; all?:Clause[]; field:Field;eq?:boolean;min?:number;max?:number;strict?:boolean}
+function describe(c:Clause):string {
+  const children=c.any??c.all
+  if(children) {
+    const expression=children.map(describe).join(c.any?' 或 ':' 且 ')
+    return children.length>1?'（'+expression+'）':expression
+  }
+  const col=columns[c.field]
+  const label=col?.[0]??c.field
+  if(c.eq!=null)return label+' = '+display(c.eq)
+  const unit=col?units[col[1]]:''
+  return label+' '+[c.min!=null?(c.strict?'> ':'≥ ')+c.min+unit:'',c.max!=null?(c.strict?'< ':'≤ ')+c.max+unit:''].filter(Boolean).join(' 且 ')
+}
+function definition(raw:string,kind:'formulas'|'where'){
+  try{
+    const value=JSON.parse(raw)
+    return kind==='where'?describe(value):value.map((f:{id:string;expr:string})=>f.id+' = '+f.expr).join('　')
+  }catch{return raw}
 }
 
 export function ObservationArchive({ date, rebuild }: { date: string; rebuild?: () => void }) {
@@ -69,7 +90,13 @@ export function ObservationArchive({ date, rebuild }: { date: string; rebuild?: 
         <button disabled={!rebuild} className="ml-auto text-link" onClick={() => { setOpen(false); rebuild?.() }}>进入历史重建</button>
       </div>
       {m && <p className="mb-2 text-xs">{observationLabels[m.kind]} · 市场 {m.marketAt} · 取得 {m.acquiredAt || '未知'} · {m.source} · 版本 {m.version} {m.board}</p>}
-      {error || (!data ? '读取中…' : !count ? '该日未留存观察点' :
+      {id && m?.scopeCount!=null && <details className="mb-2 text-xs">
+      <summary className="cursor-pointer text-accent">选股依据 · 范围 {m.scopeCount} · 命中 {m.total??count} · 不满足 {m.miss} · 未知 {m.unknown}
+        {m.offset!=null && ' · 已存第 '+(m.offset+1)+'–'+(m.offset+count)+' 只'}</summary>
+      {m.formulas && <p className="break-all">公式 <code>{definition(m.formulas,'formulas')}</code></p>}
+      {m.where && <p className="break-all">条件 <code>{definition(m.where,'where')}</code></p>}
+    </details>}
+    {error || (!data ? '读取中…' : !count ? '该日未留存观察点' :
         <table className="num w-full whitespace-nowrap text-right text-xs">
           <thead className="sticky top-0 bg-float"><tr>{headers.map(([key, title]) => <th key={key} className="p-2">{title}</th>)}</tr></thead>
           <tbody>{Array.from({ length: Math.min(100, count-offset) }, (_, i) => {

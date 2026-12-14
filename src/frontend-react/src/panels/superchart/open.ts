@@ -7,7 +7,9 @@ export interface Target {
   code: string
   name: string
 }
+export interface ChartSignal {label:string;expr:string;signal:string;predicate?:string}
 interface ChartSelection {
+  signals?:ChartSignal[]
   code: string
   list: Target[]
   title: string
@@ -17,7 +19,7 @@ interface ChartSelection {
 const key = 'guanlan.chart.last.v1'
 export const chartSelection = createStore<ChartSelection | null>(null)
 
-export function openChart(item: Target, rows: readonly Target[], title: string, day: string, until?: string) {
+export function openChart(item: Target, rows: readonly Target[], title: string, day: string, until?: string, signals?:ChartSignal[]) {
   const list = Array.from(
     new Map(
       rows.map((r) => {
@@ -29,7 +31,7 @@ export function openChart(item: Target, rows: readonly Target[], title: string, 
   const code = normalizeCode(item.code)
   if (!code) return
   if (!list.some((r) => r.code === code)) list.unshift({ code, name: item.name })
-  chartSelection.set({ code, list, title, day, until })
+  chartSelection.set({ code, list, title, day, until, signals })
 }
 export function resumeChart() {
   const initial = { code: 'sz300750', name: '宁德时代' }

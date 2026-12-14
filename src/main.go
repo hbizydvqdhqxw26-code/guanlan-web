@@ -44,11 +44,15 @@ var help = `观澜 Web • 本机行情研究
   papers code=300750.SZ kind=notice|report
   screen q=宁德 sector=电气设备 pool=zt nost=1 minpct=2 minamount=5 sort=amount order=desc limit=100 offset=0
   chart code=300750.SZ period=D|W|M|1|5|15|30|60 adj=qfq|hfq|raw count=420 [date=YYYYMMDD] [until=11:00] [studies=JSON] [custom=id,id] | indicators
+  screen view=functions  可用函数、字段与自定义指标示例
+  screen view=validate formulas=JSON  校验单个公式，输出字段依赖与日 K 窗口
   screen view=conditions  证券表的条件类型、预设与口径
   screen view=table [date=20261211] [until=11:00|asof=版本] [codes=300750.SZ,000001.SZ] [board=BK1033.DC] [venue=创业板]
     fields=code,name,price,change_pct,amount,float_mv,turnover sort=amount order=desc offset=0 limit=100
     q=名称或代码 exchange=SZ is_st=false suspended=false minamount=100000000 maxfloat_mv=15000000000 minturnover=3
-    表模式按上市身份取范围，金额和市值阈值为元，成交量为手，百分比为百分数。未知条件单列计数。
+    whole=1 一次返回完整命中名单，where=JSON 的逐条判定见每行 _proof。单股预览指定 codes 及公式列。
+  chart 的前复权日 K 可附 signal=单个公式数组JSON [predicate=该公式条件JSON]，命中标记见 custom 的 @screen。
+  表模式按上市身份取范围，金额和市值阈值为元，成交量为手，百分比为百分数。未知条件单列计数。
   stock code=300750.SZ period=D|W|M adj=raw|qfq|hfq
   minute code=300750.SZ | book code=300750.SZ (仅最新)
   history-data status | prepare input=来源清单.json | revise input=修订清单.json | read code=... from=... date=... | update date=... | fill from=... date=... [codes=...] [fields=daily,adj_factor,suspend_d] [config=...]
@@ -65,6 +69,14 @@ var validCode = regexp.MustCompile(`^[0-9]{6}\.(SH|SZ|BJ)$`)
 func query(route string, p url.Values) (any, error) {
 	if route == "archive" {
 		return archiveQuery(p)
+	}
+	if route == "screen" {
+		switch p.Get("view") {
+		case "functions":
+			return screenFunctions()
+		case "validate":
+			return formulaInfo(p.Get("formulas"))
+		}
 	}
 	tableView := route == "screen" && p.Get("view") == "table"
 	if p.Has("until") && !tableView && !slices.Contains([]string{"observe", "cycle", "pulse", "trend", "market", "indices", "sentiment", "minute", "desk", "chart", "stock"}, route) {

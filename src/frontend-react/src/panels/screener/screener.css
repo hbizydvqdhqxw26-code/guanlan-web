@@ -287,7 +287,7 @@
 .screen-chip[data-disabled='true'] {
   color: var(--faint);
 }
-.screen-chip[data-disabled='true'] button:nth-child(2) {
+.screen-chip[data-disabled='true'] button:nth-of-type(2) {
   text-decoration: line-through;
 }
 .screen-chip [role='checkbox'] {
@@ -669,4 +669,79 @@
   .condition-switch {
     top: 4px;
   }
+}
+
+.scan-library summary,
+.scan-proof summary {
+  cursor: pointer;
+  color: var(--accent);
+  width: fit-content;
+}
+.scan-library[open] summary {
+  margin-bottom: 6px;
+}
+.scan-library input.condition-input {
+  width: 100%;
+  text-align: left;
+}
+.scan-library > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr));
+  max-height: 125px;
+  overflow: auto;
+  gap: 2px;
+  margin-top: 4px;
+  scrollbar-width: thin;
+}
+.scan-library button {
+  text-align: left;
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: var(--tile);
+  overflow-wrap: anywhere;
+}
+.scan-library code {
+  display: block;
+  color: var(--muted);
+}
+.scan-library button:hover {
+  color: var(--accent);
+  background: var(--hover);
+}
+.scan-formula button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.scan-diagnostics {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.scan-formula input[aria-label='预览证券代码'] {
+  flex: none;
+  width: 100px;
+}
+.scan-formula output {
+  overflow-wrap: anywhere;
+}
+.scan-group {
+  width: 40px;
+  background: transparent;
+  font-size: 10px;
+  color: var(--muted);
+}
+.scan-group option {
+  background: var(--panel);
+}
+.scan-proof {
+  padding: 2px 12px 4px;
+  font-size: 11px;
+  max-height: 25%;
+  overflow: auto;
+  flex: none;
+}
+.scan-proof > div {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  margin: 4px 0;
 }

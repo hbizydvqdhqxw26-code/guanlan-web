@@ -1,4 +1,4 @@
-import { useState, useLayoutEffect, useRef } from 'react'
+import { useState } from 'react'
 import {
   Bookmark,
   BookmarkPlus,
@@ -14,33 +14,25 @@ import {
 import { type WatchSpec, useWatch } from '../../core/desk'
 import { showToast } from '../../core/toast'
 import { Actions, BulkWatchlistPicker, EditDialog, type Edit, type PickList } from '../watchlist/Actions'
-import { chartList, type Result } from './query'
-import { defaults, type Settings } from './model'
+import { type Result } from './query'
+import { defaults, pageSize, type Settings } from './model'
 
 export type Source = { kind: 'plan' | 'board'; id: string }
 
 type Props = {
   settings: Settings
   shown: Result | null
-  args: Parameters<typeof chartList>[0]
   selected: Set<string>
   clear: () => void
   source?: Source
   replace: (s: Settings, source?: Source) => void
 }
 
-export function Transfers({ settings, shown, args, selected, clear, source, replace }: Props) {
+export function Transfers({ settings, shown, selected, clear, source, replace }: Props) {
   const { data, error } = useWatch()
   const [edit, set] = useState<Edit>()
   const [pick, choose] = useState<PickList>()
   const [busy, wait] = useState(false)
-  const operation = useRef(0)
-  useLayoutEffect(
-    () => () => {
-      operation.current++
-    },
-    [shown?.date, shown?.replay, shown?.cutoff, settings],
-  )
   const plans = data?.plans ?? []
   const plan = source?.kind === 'plan' ? plans.find((p) => p.id === source.id) : undefined
   const board = source?.kind === 'board' ? data?.boards.find((p) => p.id === source.id) : undefined
@@ -62,29 +54,30 @@ export function Transfers({ settings, shown, args, selected, clear, source, repl
       done: (id) => replace(screen, { kind, id }),
     })
   }
-  async function archivePage() {
+  async function archivePage(slice = false) {
     if (!shown?.pageId || busy) return
     wait(true)
     const { date, fields, rows, observation, pageId } = shown
     try {
-      const res = await fetch('/api/archive?id=' + encodeURIComponent(pageId), {
+      const suffix = slice ? '&offset=' + settings.page * pageSize + '&limit=' + pageSize : ''
+      const res = await fetch('/api/archive?id=' + encodeURIComponent(pageId) + suffix, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Guanlan': 'archive' },
         body: JSON.stringify({ date, fields, rows, observation }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || res.statusText)
-      showToast('已保存本页 ' + data.count + ' 只，可在「观察归档」查看 ' + pageId.slice(0, 8))
+      showToast(
+        (slice ? '已保存本页 ' : '已保存全部命中 ') + data.count + ' 只，可在「观察归档」查看 ' + data.id.slice(0, 8),
+      )
     } catch (err) {
       showToast('保存失败 · ' + (err as Error).message)
     } finally {
       wait(false)
     }
   }
-  async function transfer(all: boolean, scope: boolean) {
+  function transfer(all: boolean, scope: boolean) {
     if (!shown || busy) return
-    wait(true)
-    const token = ++operation.current
     const note =
       shown.date +
       ' ' +
@@ -94,19 +87,12 @@ export function Transfers({ settings, shown, args, selected, clear, source, repl
       ' 只 · 未知 ' +
       shown.unknown +
       ' 只未纳入'
-    try {
-      const codes = all ? (await chartList(args, shown)).map((r) => r.code) : [...selected]
-      if (scope && token !== operation.current) throw new Error('观察或筛选条件已切换，请重新选择范围')
-      if (!codes.length) throw new Error('没有可以保存的证券')
-      if (scope) {
-        replace({ ...defaults, scope: { kind: 'codes', codes } })
-        showToast('下一轮从 ' + codes.length + ' 只开始，已清空上轮条件')
-      } else choose({ codes, title: all ? '全部命中存入固定分组' : '勾选证券加入分组', fixed: true, note })
-    } catch (e) {
-      showToast((e as Error).message, { tone: 'error' })
-    } finally {
-      wait(false)
-    }
+    const codes = all ? shown.rows.map((r) => r.code) : [...selected]
+    if (!codes.length) return
+    if (scope) {
+      replace({ ...defaults, scope: { kind: 'codes', codes } })
+      showToast('下一轮沿用 ' + codes.length + ' 只证券，按当前行情重新筛选')
+    } else choose({ codes, title: all ? '全部命中存入固定分组' : '勾选证券加入分组', fixed: true, note })
   }
   return (
     <div className="screen-pair list-transfers">
@@ -189,10 +175,16 @@ export function Transfers({ settings, shown, args, selected, clear, source, repl
         }
       >
         <small>{shown ? '确定命中 ' + count + ' · 未知 ' + shown.unknown + ' 只不纳入' : '等待有效结果'}</small>
-        <button disabled={!shown?.rows.length || !shown.pageId || busy} onClick={archivePage}>
+        <button disabled={!shown?.rows.length || !shown.pageId || busy} onClick={() => archivePage()}>
           <Save />
-          保存本页研究截面 · {shown?.rows.length ?? 0} 只
+          保存全部命中研究截面 · {shown?.rows.length ?? 0} 只
         </button>
+        {count > pageSize && (
+          <button disabled={!shown?.pageId || busy} onClick={() => archivePage(true)}>
+            <Save />
+            保存本页研究截面 · 第 {settings.page + 1} 页
+          </button>
+        )}
         <button disabled={!count || busy} onClick={() => transfer(true, false)}>
           <FolderPlus />
           全部命中存入分组 · {count}

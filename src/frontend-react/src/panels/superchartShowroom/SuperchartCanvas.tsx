@@ -1769,7 +1769,7 @@ export function SuperchartCanvas({
                   return (
                     <span key={sr.key} className="inline-flex items-center gap-1">
                       <span style={{color: `var(${CUSTOM_INDICATOR_COLOR_TOKENS[tone]})`}}>{sr.label || sr.key}</span>
-                      {val != null && Number.isFinite(val) && (
+                      {res.id==='@screen' ? <span className="text-fg">{val==null?'—':sr.key==='hit'?(val?'是':'否'):Number(val.toPrecision(6))}</span> : val != null && Number.isFinite(val) && (
                         <span className="text-fg">{Math.abs(val) >= 1000 ? fmtHandsVal(val) : val.toFixed(2)}</span>
                       )}
                     </span>
@@ -1780,12 +1780,12 @@ export function SuperchartCanvas({
                 )}
               </div>
               <div className="pointer-events-auto mr-[68px] flex items-center gap-0.5 rounded px-1 py-0.5 text-faint opacity-60 transition-opacity hover:bg-panel/80 hover:opacity-100 group-hover:opacity-100">
-                {onEditCustomIndicator && (
+                {res.id!=='@screen' && onEditCustomIndicator && (
                   <button type="button" onClick={() => onEditCustomIndicator(res.id)} className="ib h-4 w-4" title="编辑自定义指标">
                     <Settings2 size={10} />
                   </button>
                 )}
-                {onRemoveCustomIndicator && (
+                {res.id!=='@screen' && onRemoveCustomIndicator && (
                   <button type="button" onClick={() => onRemoveCustomIndicator(res.id)} className="ib h-4 w-4 hover:text-[var(--red)]" title="移除自定义副图">
                     <X size={10} />
                   </button>

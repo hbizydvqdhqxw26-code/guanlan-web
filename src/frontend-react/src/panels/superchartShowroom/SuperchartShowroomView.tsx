@@ -208,6 +208,7 @@ const STORAGE_DRAWINGS_KEY = 'guanlan.showroom.drawings.v1'
 const VIS_CYCLE: readonly DrawingVisibility[] = ['all', 'current', 'gte']
 
 export interface SuperchartShowroomViewProps {
+  screenSignal?:import('../superchart/open').ChartSignal
   symbol: SymbolRef
   universe: readonly WatchItem[]
   themeKey: string
@@ -280,6 +281,7 @@ export function SuperchartShowroomView({
   onAddToUniverse,
   onOpenStockContext,
   jumpRequest = null,
+  screenSignal,
 }: SuperchartShowroomViewProps) {
   const {point:searchPoint, blind}=useScene()
   const run=useStore(blindRun,s=>s)
@@ -312,8 +314,8 @@ export function SuperchartShowroomView({
     } catch {}
   }, [activeCustomIds])
   const prefs=useMemo(()=>readStoredJson<Partial<{klt:Period,reqAdjust:RequestedAdjust,studies:ProChartStudyState,layoutMode:ChartLayoutMode,candleStyle:CandleStyle,settings:ChartShowroomSettings,paneSymbols:[string,string,string]}>>('guanlan.chart.prefs',{}),[])
-  const [klt, setKlt] = useState<Period>(prefs.klt??'101')
-  const [reqAdjust, setReqAdjust] = useState<RequestedAdjust>(prefs.reqAdjust??'qfq')
+  const [klt, setKlt] = useState<Period>(screenSignal?'101':prefs.klt??'101')
+  const [reqAdjust, setReqAdjust] = useState<RequestedAdjust>(screenSignal?'qfq':prefs.reqAdjust??'qfq')
   const [candleStyle, setCandleStyle] = useState<CandleStyle>(prefs.candleStyle??'candle')
   const [priceScaleMode, setPriceScaleMode] = useState<PriceScaleModeId>('normal')
   const [autoScale, setAutoScale] = useState(true)
@@ -484,9 +486,9 @@ export function SuperchartShowroomView({
     setCompareTargets(prev => prev.filter(t => t.code.toLowerCase() !== symbol.code.toLowerCase()))
   }, [symbol.code])
 
-  useEffect(()=>{try{localStorage.setItem('guanlan.chart.prefs',JSON.stringify({klt,reqAdjust,studies,layoutMode,candleStyle,settings,paneSymbols}))}catch{}},[klt,reqAdjust,studies,layoutMode,candleStyle,settings,paneSymbols])
+  useEffect(()=>{if(screenSignal)return;try{localStorage.setItem('guanlan.chart.prefs',JSON.stringify({klt,reqAdjust,studies,layoutMode,candleStyle,settings,paneSymbols}))}catch{}},[klt,reqAdjust,studies,layoutMode,candleStyle,settings,paneSymbols])
   const activeIds=activeCustomIds.filter(id=>customSpecsById.has(id))
-  const feed = useKlineTemplate(symbol, klt, reqAdjust,studies,activeIds,activeIds.map(id=>customSpecsById.get(id)?.updatedAt).join(','))
+  const feed = useKlineTemplate(symbol, klt, reqAdjust,studies,activeIds,activeIds.map(id=>customSpecsById.get(id)?.updatedAt).join(','),blind?undefined:screenSignal)
   const d = feed.data
   const bars = d?.bars ?? EMPTY_RAW_BARS
   const std = d?.std ?? EMPTY_RAW_BARS
@@ -1903,6 +1905,17 @@ export function SuperchartShowroomView({
           {d.minuteStatus ? '已闭合至 '+d.through : d.unfinished ? '末柱未完成 · '+d.through+' '+d.cutoff : '末柱 '+d.through}
           {d.quote && <b className="ml-4">现价 {fmtPrice(d.quote.price,digits)} · {d.quote.time}</b>}
           {d.minuteStatus && d.live && '　未闭合分钟不参与计算'}
+        </div>
+      )}
+      {!blind && screenSignal && !stale && d && (
+        <div className="flex gap-3 items-center bg-tile px-3 py-1 text-xs border-b border-line" data-scan-signal="">
+          <b className="text-accent shrink-0">{screenSignal.label}</b>
+          <code className="truncate" title={screenSignal.expr}>{screenSignal.expr}</code>
+          {d.signalNote && <span className="text-warn">{d.signalNote}</span>}
+          {d.custom?.find(x=>x.id==='@screen')?.series.map(line=>{
+            if(line.key!=='hit') return null
+            return <span key={line.key} className="shrink-0 text-muted">所示日 K · 单公式命中 {line.values.filter(v=>v===1).length} 次 · 未知 {line.values.filter(v=>v==null).length} 次</span>
+          })}
         </div>
       )}
       {!stale && d?.partialNote && (

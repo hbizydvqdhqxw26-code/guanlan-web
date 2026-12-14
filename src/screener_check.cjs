@@ -70,9 +70,13 @@ fs.mkdirSync(out, { recursive: true })
     await txt(a.locator('.condition-options'), value).click()
     await ready()
   }
+  function bound(query,field,key){
+    const v=JSON.parse(query.get('where')||'{}').any?.flatMap(g=>g.all).find(x=>x.field===field)?.[key]
+    return v==null?null:String(v)
+  }
   const confirmed = async (min, initial) => {
     const url = requests.at(-1)
-    assert.equal(url.searchParams.get('minturnover'), min)
+    assert.equal(bound(url.searchParams,'turnover','min'), min)
     const v = await api('screen?' + url.searchParams)
     assert.ok((await foot(a)).includes('命中 ' + v.count))
     if (initial) assert.equal(v.count, initial)
@@ -138,7 +142,7 @@ fs.mkdirSync(out, { recursive: true })
     await label(a, '应用条件').click()
     await ready()
     const interval = await confirmed(lo)
-    assert.equal(requests.at(-1).searchParams.get('maxturnover'), hi)
+    assert.equal(bound(requests.at(-1).searchParams,'turnover','max'), hi)
     await shot('interval')
     assert.deepEqual(distributions.slice(previous), ['code,turnover'])
     console.log({ paused, adjusted, lo, hi, interval })
@@ -274,7 +278,7 @@ fs.mkdirSync(out, { recursive: true })
   const foot = (el) => el.locator('.screen-foot').innerText()
   try {
     await init()
-    assert.match(await foot(a), /范围 5583\s+命中 5583\s+未知 0/)
+    assert.match(await foot(a), /范围 5583\s+命中 5583\s+不满足 \d+\s+未知 0/)
     assert.equal(await rows().count(), 80)
     await shot('normal')
     await label(a, '添加条件').click()
@@ -298,12 +302,12 @@ fs.mkdirSync(out, { recursive: true })
     await txt(a, '清空条件').click()
     await choose(a, '快速列配置', '基础行情')
     await combo()
-    assert.match(await foot(a), /命中 1077\s+未知 4/)
+    assert.match(await foot(a), /命中 1077\s+不满足 \d+\s+未知 4/)
     await shot('combo')
     const query = requests.at(-1).searchParams
-    assert.equal(query.get('minamount'), '100000000')
-    assert.equal(query.get('maxfloat_mv'), '15000000000')
-    assert.equal(query.get('minturnover'), '3')
+    assert.equal(bound(query,'amount','min'), '100000000')
+    assert.equal(bound(query,'float_mv','max'), '15000000000')
+    assert.equal(bound(query,'turnover','min'), '3')
     assert.equal(query.get('sort'), 'change_pct')
     assert.equal(query.get('order'), 'desc')
     const front = await api('screen?' + requests.at(-1).searchParams)
@@ -325,11 +329,8 @@ fs.mkdirSync(out, { recursive: true })
     await pos.waitFor()
     assert.equal(await pos.innerText(), '81 / 1077')
     const nav = await p.evaluate(() => JSON.parse(localStorage.getItem('guanlan.chart.last.v1')))
-    const lists = requests.slice(beforeChart).filter((u) => u.searchParams.get('limit') === '6000')
-    assert.equal(lists.length, 1)
-    const [q] = lists
-    assert.equal(q.searchParams.get('fields'), 'code,name')
-    const full = await api('screen?' + q.searchParams)
+    assert.equal(requests.length,beforeChart)
+    const full=front
     assert.deepEqual(
       nav.list.map((r) => r.code),
       full.rows.map((r) => r.code.slice(-2).toLowerCase() + r.code.slice(0, 6)),
@@ -349,7 +350,7 @@ fs.mkdirSync(out, { recursive: true })
     for (const group of ['日内量价', '身份与估值', '基础行情']) {
       await choose(a, '快速列配置', group)
       await ready()
-      assert.match(await foot(a), /范围 5583\s+命中 1077\s+未知 4\s+2 \/ 14/)
+      assert.match(await foot(a), /范围 5583\s+命中 1077\s+不满足 \d+\s+未知 4\s+2 \/ 14/)
       assert.equal(await first(), '300695.SZ')
     }
     await require('./replay_controls.cjs').setObservation(p, '11:00')

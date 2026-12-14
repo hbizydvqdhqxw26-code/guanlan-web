@@ -895,28 +895,8 @@ func evalCall(c callNode, s *Series) []float64 {
 			}
 		}
 		return out
-	case "cross_up", "cross":
-		a := evalNode(c.args[0], s)
-		b := evalNode(c.args[1], s)
-		out := nanSlice(n)
-		for i := 1; i < n; i++ {
-			if math.IsNaN(a[i-1]) || math.IsNaN(b[i-1]) || math.IsNaN(a[i]) || math.IsNaN(b[i]) {
-				continue
-			}
-			out[i] = boolNum(a[i-1] <= b[i-1] && a[i] > b[i])
-		}
-		return out
-	case "cross_down":
-		a := evalNode(c.args[0], s)
-		b := evalNode(c.args[1], s)
-		out := nanSlice(n)
-		for i := 1; i < n; i++ {
-			if math.IsNaN(a[i-1]) || math.IsNaN(b[i-1]) || math.IsNaN(a[i]) || math.IsNaN(b[i]) {
-				continue
-			}
-			out[i] = boolNum(a[i-1] >= b[i-1] && a[i] < b[i])
-		}
-		return out
+	case "cross_up", "cross", "cross_down":
+		return crossing(evalNode(c.args[0], s), evalNode(c.args[1], s), c.name == "cross_down")
 	case "abs":
 		x := evalNode(c.args[0], s)
 		out := make([]float64, n)
@@ -1625,4 +1605,38 @@ func (s *Series) macdLine(fast, slow, signal, index int) []float64 {
 			return lineSet{a, b, c}
 		}, x)
 	})
+}
+
+func crossing(a, b []float64, down bool) []float64 {
+	if down {
+		a, b = b, a
+	}
+	out := nanSlice(len(a))
+	for i := 1; i < len(a); i++ {
+		if math.IsNaN(a[i-1]) || math.IsNaN(b[i-1]) || math.IsNaN(a[i]) || math.IsNaN(b[i]) {
+			continue
+		}
+		out[i] = boolNum(a[i-1] <= b[i-1] && a[i] > b[i])
+	}
+	return out
+}
+
+// EvalPlot preserves both operands of a comparison/crossing for the chart.
+// Keep the same causal prefix and evaluate each operand only once.
+func (p *Program) EvalPlot(s *Series) (values, left, right []float64) {
+	view, offset := s.prefix(s.Len())
+	switch x := p.root.(type) {
+	case binaryNode:
+		switch x.op {
+		case tokGT, tokGE, tokLT, tokLE, tokEQ, tokNE:
+			a, b := evalNode(x.left, view), evalNode(x.right, view)
+			return evalBinary(x.op, a, b)[offset:], a[offset:], b[offset:]
+		}
+	case callNode:
+		if x.name == "cross" || x.name == "cross_up" || x.name == "cross_down" {
+			a, b := evalNode(x.args[0], view), evalNode(x.args[1], view)
+			return crossing(a, b, x.name == "cross_down")[offset:], a[offset:], b[offset:]
+		}
+	}
+	return p.EvalValues(s), nil, nil
 }

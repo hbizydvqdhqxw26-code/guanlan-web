@@ -12,6 +12,7 @@ type Editor = 'industry' | 'concept' | 'codes' | 'fields'
 export function Toolbar({
   panel,
   asof,
+  previewCode,
   watch,
   groups: watchGroups,
   actions,
@@ -25,6 +26,7 @@ export function Toolbar({
   groups: { name: string; id: string }[]
   actions: ReactNode
   asof?: string
+  previewCode?: string
   active: Field | null
   pick: (field: Field | null) => void
   settings: Settings
@@ -162,7 +164,15 @@ export function Toolbar({
         {actions}
       </div>
       {s.q && text !== s.q && <span className="truncate px-3 text-xs text-muted">当前搜索 · {s.q}</span>}
-      <Conditions settings={s} active={active} pick={pick} watch={watch} asof={asof} patch={update} />
+      <Conditions
+        previewCode={previewCode}
+        settings={s}
+        active={active}
+        pick={pick}
+        watch={watch}
+        asof={asof}
+        patch={update}
+      />
       {editor === 'fields' && (
         <FieldEditor settings={s} visible={s.visible} apply={(visible) => apply({ visible })} close={close} />
       )}

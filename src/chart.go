@@ -651,6 +651,15 @@ func chartQuery(dates []string, day, code string, p url.Values) (obj, error) {
 		return nil, e
 	}
 	out := c.metadata(data)
+	if p.Has("signal") {
+		plot, note := screenPlot(c, data, start, p.Get("signal"), p.Get("predicate"))
+		if plot != nil {
+			custom = append(custom, *plot)
+		}
+		if note != "" {
+			out["signalNote"] = note
+		}
+	}
 	out["bars"], out["rows"], out["series"], out["custom"], out["prefix"] = bars, data.rows()[start:], lines, custom, start
 	return out, nil
 }

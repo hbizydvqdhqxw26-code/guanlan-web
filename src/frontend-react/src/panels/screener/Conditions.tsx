@@ -12,6 +12,7 @@ import {
   newRule,
   ruleLabel,
   ruleError,
+  moveRule,
   column,
   formulaTitle,
   sampleArgs,
@@ -30,10 +31,11 @@ interface Props {
   pick: (field: Field | null) => void
   patch: (settings: Partial<Settings>) => void
   asof?: string
+  previewCode?: string
   watch?: string[]
 }
 
-export function Conditions({ settings: s, active, pick, patch, watch, asof }: Props) {
+export function Conditions({ settings: s, active, pick, patch, watch, asof, previewCode }: Props) {
   const update = (rules: Rule[]) => patch({ rules })
   const [template, choose] = useState('')
   function start(name: string) {
@@ -84,10 +86,7 @@ export function Conditions({ settings: s, active, pick, patch, watch, asof }: Pr
       {(!active || s.rules.length > 0) && (
         <div className="screen-rules" ref={lane}>
           {s.rules.length > 0 ? (
-            <span
-              className="condition-label"
-              title="点击条件之间的且或或切换。且优先，同组全部满足，不同组满足任一即可"
-            >
+            <span className="condition-label" title="点击且或按钮切换连接方式。组内条件全部满足，组间满足任一即可。">
               已启用 {s.rules.filter((r) => r.enabled !== false).length}/{s.rules.length}
             </span>
           ) : (
@@ -110,6 +109,22 @@ export function Conditions({ settings: s, active, pick, patch, watch, asof }: Pr
                   </button>
                 )}
                 <span className="screen-chip" data-current={r.field === active} data-disabled={!enabled}>
+                  {s.rules.length > 1 && (
+                    <select
+                      className="scan-group"
+                      aria-label={name + '所在组'}
+                      title="将条件移动到其他组，组内全部满足，组间满足任一"
+                      value={s.rules.slice(1, i + 1).filter((x) => x.or).length}
+                      onChange={(e) => update(moveRule(s.rules, i, Number(e.target.value)))}
+                    >
+                      {Array.from({ length: 1 + s.rules.slice(1).filter((x) => x.or).length }, (_, j) => (
+                        <option key={j} value={j}>
+                          组{j + 1}
+                        </option>
+                      ))}
+                      <option value={-1}>新建组</option>
+                    </select>
+                  )}
                   <button
                     role="checkbox"
                     aria-checked={enabled}
@@ -168,6 +183,8 @@ export function Conditions({ settings: s, active, pick, patch, watch, asof }: Pr
                   key={active + template}
                   id={active as FormulaID}
                   initial={template}
+                  previewCode={previewCode}
+                  asof={asof}
                   s={s}
                   update={patch}
                   close={() => pick(null)}

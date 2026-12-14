@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   categories,
+  moveRule,
+  chartSignals,
   sampleArgs,
   scanActive,
   withoutRule,
@@ -16,7 +18,7 @@ import {
   ruleError,
   scopeArgs,
 } from './model.ts'
-import { chartList, partialMessage, requestPage } from './query.ts'
+import { completeRows, resultPage, chartList, partialMessage, requestPage } from './query.ts'
 
 test('股票筛选 · 普通字段与近期表现，列顺序独立于查询顺序，隐藏字段仍可筛选和排序', () => {
   const fields = Object.values(categories).flat()
@@ -119,7 +121,7 @@ test('股票筛选 · 依照返回分页大小取完同一快照名单，保留�
     const rows = offset ? shown.rows : [{ code: '000001.SZ' }, { code: '601988.SH' }]
     return respond({ ...shown, offset, limit: 2, rows })
   })
-  const list = await chartList(args, shown)
+  const list = await completeRows({ ...args, fields: 'code,name' }, shown)
   assert.deepEqual(offsets, [0, 2])
   assert.deepEqual(
     list.map((r) => r.code),
@@ -145,7 +147,7 @@ test('股票筛选 · 拒绝过期、换版、重复、漏行或页内顺序变�
     { rows: [shown.rows[0], ...response.rows.slice(1)] },
   ]) {
     packet = respond({ ...response, ...patch })
-    await assert.rejects(chartList(args, shown), /刷新/)
+    await assert.rejects(completeRows({ ...args, fields: 'code,name' }, shown), /刷新/)
   }
   packet = respond({ error: '快照已过期，请刷新后再查看' }, 422)
   await assert.rejects(requestPage({ ...args, asof: stamp }), (e) => !e.retryable && e.message.includes('刷新筛选'))
@@ -256,7 +258,11 @@ test('实例公式只发送实际依赖，隐藏排序列保留公式与版本�
 test('筛选和自选只提示范围或本页行情问题，历史输入诊断不随名单进入图表', async (t) => {
   const result = {
     ...shown,
-    offset: 0, limit: 6000, count: 1, scopeCount: 5583, unknown: 87,
+    offset: 0,
+    limit: 6000,
+    count: 1,
+    scopeCount: 5583,
+    unknown: 87,
     rows: [{ code: '000592.SZ', name: '平潭发展', price: 6.99, fx1: null, fx2: null, fx3: true }],
     history: { factorMissing: 68 },
     historyError: '历史输入缺口',
@@ -269,5 +275,52 @@ test('筛选和自选只提示范围或本页行情问题，历史输入诊断�
   assert.equal(partialMessage({ ...result, supplemented: true }), null)
   assert.match(partialMessage({ ...result, supplemented: true, rows: [{ priceSource: 'rt_k' }] }), /补充报价/)
   t.mock.method(globalThis, 'fetch', async () => respond(result))
-  assert.deepEqual(await chartList(args, result), [{ code: '000592.SZ', name: '平潭发展' }])
+  assert.deepEqual(chartList(result), [{ code: '000592.SZ', name: '平潭发展' }])
+})
+
+test('完整结果在过期后仍使用同一名单，翻页、图表不请求旧版本', async (t) => {
+  const p = pageArgs(defaults, undefined, true)
+  assert.deepEqual(p, pageArgs({ ...defaults, page: 1 }, undefined, true))
+  const rows = Array.from({ length: 101 }, (_, i) => ({ code: String(i + 1).padStart(6, '0') + '.SZ' }))
+  const full = { ...shown, count: 101, offset: 0, limit: 101, rows, pageId: 'content' }
+  t.mock.method(globalThis, 'fetch', () => {
+    throw new Error('快照已过期')
+  })
+  assert.throws(() => chartList(shown), /不完整/)
+  const second = resultPage(full, 1)
+  assert.equal(second.offset, 80)
+  assert.equal(second.pageId, undefined)
+  assert.deepEqual(second.rows, rows.slice(80))
+  assert.deepEqual(
+    chartList(full).map((x) => x.code),
+    rows.map((x) => x.code),
+  )
+  assert.equal(full.pageId, 'content')
+  assert.throws(() => chartList({ ...full, rows: rows.map(() => rows[0]) }), /变化/)
+})
+test('移动组首和末项不会合并其余分组，图表沿用严格边界', () => {
+  const a = { ...newRule('price'), value: '0' }
+  const b = { ...newRule('turnover'), value: '3' }
+  const c = { ...newRule('amount'), field: 'fx1', value: '3', unit: '', op: 'gt', or: true }
+  const rules = moveRule([a, b, c], 0, 1)
+  const s = {
+    ...defaults,
+    rules,
+    formulas: [{ id: 'fx1', expr: 'ma(close,3)', kind: 'number', name: '均价', params: [] }],
+  }
+  const where = JSON.parse(pageArgs(s, undefined, true).where)
+  assert.deepEqual(
+    where.any.map((g) => g.all.map((r) => r.field)),
+    [['turnover'], ['fx1', 'price']],
+  )
+  assert.deepEqual(JSON.parse(chartSignals(s)[0].predicate), where.any[1].all[0])
+  assert.deepEqual(where.any[1].all[0], { field: 'fx1', min: 3, strict: true })
+  assert.deepEqual(
+    moveRule(rules, 0, 1).map((r) => r.or),
+    [false, false, false],
+  )
+  assert.deepEqual(
+    moveRule(rules, 2, -1).map((r) => r.or),
+    [false, true, true],
+  )
 })

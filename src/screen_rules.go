@@ -137,33 +137,54 @@ func (f tableFilter) validate(s *tableRequest, depth int) error {
 	return nil
 }
 
-func (f tableFilter) matches(r *securityRow) studies.EvalOutcome {
+func (f tableFilter) test(v any) studies.EvalOutcome {
+	if v == nil {
+		return studies.EvalUnknown
+	}
+	if f.Strict && (f.Min != nil && v == *f.Min || f.Max != nil && v == *f.Max) {
+		return studies.EvalMiss
+	}
+	if f.Eq != nil && v != *f.Eq || f.Min != nil && v.(float64) < *f.Min || f.Max != nil && v.(float64) > *f.Max {
+		return studies.EvalMiss
+	}
+	return studies.EvalHit
+}
+
+// Retain the actual predicate input (which may differ from the last displayed price).
+// Only an explicit explanation needs to walk past a decisive AND/OR child.
+func (f tableFilter) evaluate(r *securityRow, proof *[][]any) studies.EvalOutcome {
 	if f.Field != "" {
 		v := r.value(f.Field)
-		if v == nil {
-			return studies.EvalUnknown
+		state := f.test(v)
+		if proof != nil {
+			label := "未知"
+			if state == studies.EvalHit {
+				label = "满足"
+			} else if state == studies.EvalMiss {
+				label = "不满足"
+			}
+			*proof = append(*proof, []any{f.Field, label, v})
 		}
-		if f.Strict && (f.Min != nil && v == *f.Min || f.Max != nil && v == *f.Max) {
-			return studies.EvalMiss
-		}
-		if f.Eq != nil && v != *f.Eq || f.Min != nil && v.(float64) < *f.Min || f.Max != nil && v.(float64) > *f.Max {
-			return studies.EvalMiss
-		}
-		return studies.EvalHit
+		return state
 	}
-	children, done, fallback := f.All, studies.EvalMiss, studies.EvalHit
+	children, done, result := f.All, studies.EvalMiss, studies.EvalHit
 	if f.Any != nil {
-		children, done, fallback = f.Any, studies.EvalHit, studies.EvalMiss
+		children, done, result = f.Any, studies.EvalHit, studies.EvalMiss
 	}
 	for _, child := range children {
-		switch child.matches(r) {
+		switch child.evaluate(r, proof) {
 		case done:
-			return done
+			if proof == nil {
+				return done
+			}
+			result = done
 		case studies.EvalUnknown:
-			fallback = studies.EvalUnknown
+			if result != done {
+				result = studies.EvalUnknown
+			}
 		}
 	}
-	return fallback
+	return result
 }
 
 type scanPlan struct {

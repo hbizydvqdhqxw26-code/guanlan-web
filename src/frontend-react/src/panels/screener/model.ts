@@ -293,29 +293,51 @@ export function scanActive(s: Settings) {
 
 // An OR starts another branch. Inside a branch all active rules must match.
 // Dropping a disabled first leaf must not accidentally join its two neighbours.
-export function filterArgs(s: Settings, omit?: Field): Record<string, string> {
+export function ruleGroups(s: Settings, omit?: Field) {
   const branches: Rule[][] = [[]]
   for (const r of s.rules) {
     if (r.or) branches.push([])
     if (r.enabled !== false && r.field !== omit) branches[branches.length - 1].push(r)
   }
-  const groups = branches.filter((b) => b.length)
+  return branches
+}
+
+function ruleClause(r: Rule) {
+  const wire = predicates([r])
+  return {
+    field: r.field,
+    strict: r.op === 'gt' || r.op === 'lt' || undefined,
+    eq: wire[r.field] == null ? undefined : wire[r.field] === 'true',
+    min: wire['min' + r.field] == null ? undefined : Number(wire['min' + r.field]),
+    max: wire['max' + r.field] == null ? undefined : Number(wire['max' + r.field]),
+  }
+}
+
+export function chartSignals(s: Settings) {
+  return (s.formulas ?? []).flatMap((f) => {
+    const rule = s.rules.find((r) => r.enabled !== false && r.field === f.id)
+    if (!rule && s.sort !== f.id && !s.visible.includes(f.id)) return []
+    const { id, kind, expr } = f
+    return [
+      {
+        label: rule ? ruleLabel(rule, s) : formulaTitle(f),
+        expr,
+        signal: JSON.stringify([{ id, kind, expr }]),
+        predicate: rule ? JSON.stringify(ruleClause(rule)) : undefined,
+      },
+    ]
+  })
+}
+
+export function filterArgs(s: Settings, omit?: Field, explain = false): Record<string, string> {
+  const groups = ruleGroups(s, omit).filter((group) => group.length)
   const args: Record<string, string> =
-    groups.length <= 1 && !groups[0]?.some((r) => r.op === 'gt' || r.op === 'lt')
+    (!explain || !groups.length) && groups.length <= 1 && !groups[0]?.some((r) => r.op === 'gt' || r.op === 'lt')
       ? predicates(groups[0] ?? [])
       : {
           where: JSON.stringify({
             any: groups.map((group) => ({
-              all: group.map((r) => {
-                const wire = predicates([r])
-                return {
-                  field: r.field,
-                  strict: r.op === 'gt' || r.op === 'lt' || undefined,
-                  eq: wire[r.field] == null ? undefined : wire[r.field] === 'true',
-                  min: wire['min' + r.field] == null ? undefined : Number(wire['min' + r.field]),
-                  max: wire['max' + r.field] == null ? undefined : Number(wire['max' + r.field]),
-                }
-              }),
+              all: group.map(ruleClause),
             })),
           }),
         }
@@ -330,6 +352,17 @@ export function sampleArgs(s: Settings, field: Field, watch?: string[]) {
   return scope && { ...scope, ...filterArgs(s, field), q: s.q }
 }
 
+export function moveRule(rules: Rule[], index: number, to: number): Rule[] {
+  const groups: Rule[][] = [[]]
+  for (const r of rules) {
+    if (r.or && r !== rules[0]) groups.push([])
+    if (r !== rules[index]) groups.at(-1)!.push(r)
+  }
+  if (to === -1) groups.push([rules[index]])
+  else groups[to].push(rules[index])
+  return groups.filter((g) => g.length).flatMap((g, i) => g.map((r, j) => ({ ...r, or: i > 0 && j === 0 })))
+}
+
 export function withoutRule(rules: Rule[], f: Field) {
   const index = rules.findIndex((r) => r.field === f)
   if (index < 0) return rules
@@ -339,18 +372,19 @@ export function withoutRule(rules: Rule[], f: Field) {
   return next
 }
 
-export function pageArgs(s: Settings, watch?: string[]) {
+export function pageArgs(s: Settings, watch?: string[], whole = false) {
   const scope = scopeArgs(s.scope, watch)
   if (!scope) return null
   return {
     view: 'table',
     ...scope,
-    ...filterArgs(s),
+    ...filterArgs(s, undefined, whole),
+    ...(whole ? { whole: '1' } : {}),
     q: s.q,
     sort: s.sort,
     order: s.order,
     fields: ['code', 'name', ...s.visible.slice().sort()].join(','),
-    offset: String(s.page * pageSize),
+    offset: whole ? '0' : String(s.page * pageSize),
     limit: String(pageSize),
   }
 }

@@ -16,7 +16,7 @@ import {
   dirClass,
   normalizeCode,
 } from '../../lib/format'
-import { filterable, ruleLabel, column, columns, units, pageSize, type Field, type Settings } from './model'
+import { filterable, ruleGroups, ruleLabel, column, columns, units, pageSize, type Field, type Settings } from './model'
 import type { Security, Result } from './query'
 
 function cell(field: Field, value: Security[Field]) {
@@ -66,6 +66,8 @@ interface Props {
 export function Results({ data, settings, edit, selected, sort, select, menu, move, check, watch }: Props) {
   const { visible, order, sort: by, page } = settings
   const { count, rows, unknown, scopeCount, excluded } = data
+  const focus = rows.find((r) => r.code === selected) ?? rows[0]
+  const groups = ruleGroups(settings)
   const pages = Math.max(1, Math.ceil(count / pageSize))
   const [viewport, measure] = useState(0)
   // Keep whole columns between the frozen identity and both scroll endpoints.
@@ -78,6 +80,8 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
   const slot = !watch && width > space ? Math.max(widest, space / Math.max(1, Math.floor(space / widest))) : 0
   const missing = visible.filter((f) => rows.length && rows.every((r) => r[f] == null))
   const notes = [
+    data.historyError ?? '',
+    data.history?.factorMissing ? '复权因子缺失 ' + data.history.factorMissing + ' 只' : '',
     excluded.length ? '已排除 ' + excluded.length + ' 只' : '',
     missing.length ? '本页缺 ' + missing.map((f) => column(f, settings)[0]).join('、') : '',
   ]
@@ -116,6 +120,39 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
   }
   return (
     <>
+      {focus?._proof && (
+        <details className="scan-proof">
+          <summary>
+            命中依据 · {focus.name || focus.code} · {groups.filter((g) => g.length).length} 个有效组，组内全部满足
+          </summary>
+          {groups.map((group, i) => {
+            if (!group.length) return null
+            const evidence = group.map((r) => focus._proof!.find((v) => v[0] === r.field))
+            const state = evidence.every((x) => x?.[1] === '满足')
+              ? '命中'
+              : evidence.some((x) => x?.[1] === '不满足')
+                ? '未命中'
+                : '未知'
+            return (
+              <div key={i}>
+                <b className={state === '命中' ? 'text-accent' : 'text-muted'}>
+                  组{i + 1} {state}
+                </b>
+                {group.map((r, j) => {
+                  const [, status, v] = evidence[j] ?? [r.field, '未知', null]
+                  const value = cell(r.field, v)
+                  return (
+                    <span key={r.field}>
+                      {ruleLabel(r, settings)} <strong>{status}</strong>（<span title={String(v ?? '—')}>{value}</span>
+                      ）
+                    </span>
+                  )
+                })}
+              </div>
+            )
+          })}
+        </details>
+      )}
       {notes && (
         <div className="truncate px-3 pb-1 text-[11px] text-muted" title={[notes, excluded.join('、')].join(' ')}>
           {notes}
@@ -189,7 +226,11 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
                   onClick={() => select(row)}
                   onContextMenu={(e) => menu(row, e)}
                 >
-                  <td title={[row.name, row.code, row.priceSource, row.sourceTime ?? row.tradeTime].filter(Boolean).join(' · ')}>
+                  <td
+                    title={[row.name, row.code, row.priceSource, row.sourceTime ?? row.tradeTime]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  >
                     <div className="flex items-center gap-1.5">
                       {check && (
                         <input
@@ -210,7 +251,10 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
                         }
                       >
                         {row.updated === false && (
-                          <span className="num flex-none text-[11px] text-faint" title={'本轮未更新 · 上次 ' + (lastQuoteTime(row) ?? '—')}>
+                          <span
+                            className="num flex-none text-[11px] text-faint"
+                            title={'本轮未更新 · 上次 ' + (lastQuoteTime(row) ?? '—')}
+                          >
                             旧 {lastQuoteTime(row)?.slice(11, 16)}
                           </span>
                         )}
@@ -234,7 +278,12 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
                         data-field={f}
                         className={(text ? 'truncate ' : 'num ') + tone}
                         data-align={format === 'text' ? 'left' : undefined}
-                        title={label + ' ' + raw + (row.sourceTime ? ' · 源时间 ' + row.sourceTime : row.tradeTime ? ' · ' + row.tradeTime : '')}
+                        title={
+                          label +
+                          ' ' +
+                          raw +
+                          (row.sourceTime ? ' · 源时间 ' + row.sourceTime : row.tradeTime ? ' · ' + row.tradeTime : '')
+                        }
                       >
                         {cell(f, value)}
                       </td>
@@ -264,7 +313,11 @@ export function Results({ data, settings, edit, selected, sort, select, menu, mo
             <span>
               命中 <b className="text-accent">{count}</b>
             </span>
-            {data.miss != null && <span>不满足 <b>{data.miss}</b></span>}
+            {data.miss != null && (
+              <span>
+                不满足 <b>{data.miss}</b>
+              </span>
+            )}
             <span title="缺少计算条件所需的读数">
               未知 <b>{unknown}</b>
             </span>

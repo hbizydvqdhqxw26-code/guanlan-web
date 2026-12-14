@@ -215,6 +215,10 @@ func parseTableRequest(p url.Values) (tableRequest, error) {
 		v := strings.TrimSpace(values[0])
 		switch k {
 		case "formulas", "where", "view", "date", "asof", "until", "q", "board", "venue", "exchange", "codes":
+		case "whole":
+			if v != "1" || p.Get("offset") != "" && p.Get("offset") != "0" {
+				return s, fmt.Errorf("完整结果须从首行开始")
+			}
 		case "fields":
 			s.fields = nil
 			for _, name := range strings.Split(v, ",") {
@@ -336,9 +340,12 @@ func tableScope(u *universe, point *deskObservation, p url.Values) ([]string, []
 // The same accessor supplies predicates, sort keys and the returned cells.
 // False dominates an unknown value in an AND, independent of parameter order.
 func (s tableRequest) matches(r *securityRow) studies.EvalOutcome {
+	return s.matchWithProof(r, nil)
+}
+func (s tableRequest) matchWithProof(r *securityRow, proof *[][]any) studies.EvalOutcome {
 	result := studies.EvalHit
 	if s.where != nil {
-		result = s.where.matches(r)
+		result = s.where.evaluate(r, proof)
 		if result == studies.EvalMiss {
 			return result
 		}
@@ -401,6 +408,10 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	if err != nil {
 		return nil, err
 	}
+	whole := p.Get("whole") == "1"
+	if whole {
+		spec.limit = max(1, len(scope))
+	}
 	out := obj{"date": day, "cutoff": point.until, "anchor": point.anchor, "live": point.live(), "replay": point.replay,
 		"scopeCount": len(scope), "excluded": excluded, "offset": spec.offset, "limit": spec.limit,
 		"directoryIncomplete": u.directoryIncomplete, "suspensionUnknown": u.suspensionUnknown || u.suspended == nil}
@@ -416,8 +427,9 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	candidates := facts.selectRows(dates, scope, spec, search, out)
 	total := len(candidates)
 	type hit struct {
-		row *securityRow
-		key any
+		row   *securityRow
+		key   any
+		proof [][]any
 	}
 	hits := make([]hit, 0, len(scope))
 	unknown := 0
@@ -427,9 +439,14 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 		spec.history(dates, point, candidates, out)
 	}
 	for _, row := range candidates {
-		switch spec.matches(row) {
+		var trace [][]any
+		var proof *[][]any
+		if whole && spec.where != nil {
+			proof = &trace
+		}
+		switch spec.matchWithProof(row, proof) {
 		case studies.EvalHit:
-			hits = append(hits, hit{row, row.value(spec.sort)})
+			hits = append(hits, hit{row, row.value(spec.sort), trace})
 		case studies.EvalUnknown:
 			unknown++
 		}
@@ -448,11 +465,26 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	rows := make([]obj, 0, len(page))
 	for _, h := range page {
 		cells, _ := facts.cells(h.row, spec.fields)
+		if len(h.proof) > 0 {
+			cells["_proof"] = h.proof
+		}
 		rows = append(rows, cells)
 	}
 	meta := point.observation(point.live(), rows)
 	meta["cutoff"], meta["anchor"] = point.until, point.anchor
-	for _, field := range []string{"board", "formulas", "where", "sort", "order"} {
+	keys := []string{"board", "formulas", "where", "sort", "order"}
+	if whole {
+		keys = append(keys, "exchange", "venue", "codes", "q")
+		for _, rule := range spec.conditions {
+			if rule.op == "=" {
+				keys = append(keys, rule.field)
+			} else {
+				keys = append(keys, rule.op+rule.field)
+			}
+		}
+		meta["listHash"], meta["scopeCount"], meta["unknown"], meta["miss"] = out["listHash"], len(scope), unknown, total-len(hits)-unknown
+	}
+	for _, field := range keys {
 		if p.Has(field) {
 			meta[field] = p.Get(field)
 		}

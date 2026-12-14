@@ -49,6 +49,7 @@ export type RequestedAdjust = 'none' | 'qfq' | 'hfq'
 export const displayAdjustLabel = (a: RequestedAdjust) => ({ none: '不复权', qfq: '前复权', hfq: '后复权' })[a]
 export type Lines = Record<string, Record<string, (number | null)[]>>
 interface ChartResult {
+  signalNote?:string
   code: string
   requestedAdjust: RequestedAdjust
   factorDate: string
@@ -115,6 +116,7 @@ export function useKlineTemplate(
   studies?: ProChartStudyState,
   custom: string[] = [],
   revision = '',
+  signal?:import('../superchart/open').ChartSignal,
 ) {
   const { symbolPoint } = useScene()
   const rank = rankVersion(sym, symbolPoint.asof)
@@ -128,6 +130,7 @@ export function useKlineTemplate(
   // Without custom parameters let chartQuery supply its standard study set.
   const params = studies && Object.fromEntries([...studies.overlays, ...studies.panes].map((x) => [x.id, x.params]))
   const args = {
+    signal:signal?.signal,predicate:signal?.predicate,
     ...point, code, period: klt, adj, count: String(count),
     studies: JSON.stringify(params), custom: custom.join(','),
   }
