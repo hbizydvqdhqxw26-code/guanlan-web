@@ -34,16 +34,17 @@ export function useDesk<T>(view: string, params: Record<string, string | undefin
   const version = individual ? args.asof :
     !args.asof || view === 'flow' || (view === 'kline' && params.board) ? undefined :
     view === 'sparks' || params.group === 'sw' ? snapshot.data?.cutoff : args.asof
+  const versioned = individual || view === 'stocks'
   const feed = useVersionedFeed<T & Envelope>(
     key, version,
     async () => {
       const data = await get<T & Envelope>('desk', args)
-      if (individual && (data.code !== params.code || (args.asof && data.at !== args.asof)))
+      if ((individual && data.code !== params.code) || (versioned && args.asof && data.at !== args.asof))
         throw new Error('行情标的或版本不符')
       return { data, asOf: iso(data.date) + ' ' + (data.asOf || data.cutoff + ':00') }
     },
     120000,
-    individual ? (data) => data.at : undefined,
+    versioned ? (data) => data.at : undefined,
   )
   return feed
 }

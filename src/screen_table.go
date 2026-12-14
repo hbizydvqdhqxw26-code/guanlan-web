@@ -420,7 +420,7 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	}
 	search := strings.ToUpper(strings.TrimSpace(p.Get("q")))
 	facts := point.tableFacts(u, scope, spec, search != "", out)
-	if spec.needs("volume_ratio_rt") && len(scope) > 0 {
+	if spec.needs("volume_ratio_rt") && len(scope) > 0 && len(point.rows) > 0 {
 		facts.pace = point.volumePace(dates)
 	}
 	type hit struct {

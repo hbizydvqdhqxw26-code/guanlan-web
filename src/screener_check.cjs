@@ -317,14 +317,17 @@ fs.mkdirSync(out, { recursive: true })
     await a.locator('tr[aria-selected=true][data-row-code="' + front.rows[79].code + '"]').waitFor()
     await p.keyboard.press('ArrowDown')
     await a.locator('tr[aria-selected=true][data-row-code="300695.SZ"]').waitFor()
+    // The initial workspace may also read an existing watchlist with limit=6000.
+    const beforeChart = requests.length
     await rows().first().click({ button: 'right' })
     await txt(p.getByRole('menu'), '超级图表').click()
     const pos = p.locator('[data-chart-position]')
     await pos.waitFor()
     assert.equal(await pos.innerText(), '81 / 1077')
     const nav = await p.evaluate(() => JSON.parse(localStorage.getItem('guanlan.chart.last.v1')))
-    assert.equal(requests.filter((u) => u.searchParams.get('limit') === '6000').length, 1)
-    const q = requests.findLast((u) => u.searchParams.get('limit') === '6000')
+    const lists = requests.slice(beforeChart).filter((u) => u.searchParams.get('limit') === '6000')
+    assert.equal(lists.length, 1)
+    const [q] = lists
     assert.equal(q.searchParams.get('fields'), 'code,name')
     const full = await api('screen?' + q.searchParams)
     assert.deepEqual(

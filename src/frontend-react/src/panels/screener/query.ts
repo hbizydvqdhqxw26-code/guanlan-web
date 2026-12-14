@@ -122,7 +122,7 @@ export async function completeRows(args: Args, shown: Result, first?: Result) {
             limit: '6000',
           })
     if (
-      page.error ||
+      page.error !== shown.error ||
       !page.rows.length ||
       page.live !== shown.live ||
       page.asof !== shown.asof ||

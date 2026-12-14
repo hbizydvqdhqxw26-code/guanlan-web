@@ -26,16 +26,19 @@ export type MemberList = {
   asof?: string
   calculated: string
   partial?: string
+  sampleOnly?: boolean
 }
 
 // Only active board readers enter this queue. Identical observations join the
 // query before queuing, including a simultaneous manual and automatic refresh.
 let tail = Promise.resolve()
 export function members(params: ReturnType<typeof boardQuery>, point: Point) {
-  return queryClient.fetchQuery({
+  return queryClient.fetchQuery<MemberList>({
     queryKey: ['board-members', params, point],
     retry: false,
-    staleTime: Infinity,
+    // A partial close or replay can acquire more quotes. A formula with
+    // unknowns on a complete market does not warrant a second read.
+    staleTime: (query) => (!point.asof && query.state.data?.sampleOnly ? 0 : Infinity),
     gcTime: 300000,
     queryFn: () => {
       const run = tail.then(async (): Promise<MemberList> => {
@@ -58,7 +61,14 @@ export function members(params: ReturnType<typeof boardQuery>, point: Point) {
           calculated: new Date().toISOString(),
           codes: rows.map((r) => r.code),
           unknown: first.unknown,
-          partial: first.directoryIncomplete ? '目录未核全' : undefined,
+          sampleOnly: first.sampleOnly,
+          partial: first.directoryIncomplete
+            ? '目录未核全'
+            : first.supplemented
+              ? '收盘过渡 · 含实时补充报价'
+              : first.sampleOnly
+                ? '行情仅覆盖部分证券'
+                : undefined,
         }
       })
       tail = run.then(

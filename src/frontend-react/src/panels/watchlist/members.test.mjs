@@ -59,3 +59,31 @@ test('成员版本共用、不同板块串行、失败可重试、回放和实�
   assert.deepEqual((await members(params, v1)).codes, ['300750.SZ'])
   assert.equal(calls, 5)
 })
+
+test('无版本的回放可在补齐后手动重读，同期订阅共用请求，行情缺口不冒充零命中', async (t) => {
+  const params = boardQuery({ ...board, screen: defaults }, [])
+  const point = { date: '20261211', until: '11:00' }
+  let calls = 0
+  t.after(() => queryClient.clear())
+  t.mock.method(globalThis, 'fetch', async () => {
+    ++calls
+    const rows = calls === 2 ? [{ code: '300750.SZ' }] : []
+    return Response.json({
+      date: point.date, cutoff: point.until, replay: true, live: false,
+      offset: 0, limit: 6000, rows, count: rows.length, unknown: calls === 1 ? 1 : 0,
+      sampleOnly: calls === 1,
+      history: { factorMissing: 68 },
+      error: calls === 3 ? '分钟覆盖不足' : undefined,
+    })
+  })
+  const partial = await members(params, point)
+  assert.ok(partial.partial)
+  assert.equal(partial.unknown, 1)
+  const [a, b] = await Promise.all([members(params, point), members(params, point)])
+  assert.deepEqual(a.codes, ['300750.SZ'])
+  assert.deepEqual(b, a)
+  assert.deepEqual(await members(params, point), a)
+  assert.equal(calls, 2)
+  await assert.rejects(members({ ...params, venue: 'SZ' }, point), /分钟覆盖不足/)
+  assert.equal(calls, 3)
+})
