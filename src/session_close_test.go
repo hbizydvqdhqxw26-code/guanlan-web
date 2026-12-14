@@ -129,7 +129,7 @@ func TestCloseConsumptionBySymbol(t *testing.T) {
 				memo("idx"+ix[0]+day, time.Minute, func() ([]obj, error) { return []obj{{"date": day, "close": 1.}}, nil })
 			}
 			partial := n < 2
-			if currentFeed(days, day, nil) != partial {
+			if currentFeed(days, day, "", nil) != partial {
 				t.Error("snapshot availability", n)
 			}
 			v, e := observe(days, day, nil)
@@ -183,7 +183,7 @@ func TestCloseConsumptionBySymbol(t *testing.T) {
 					memo("chart-table:"+api+string(toJSON(p))+fields, time.Minute, func() (table, error) { return table{}, nil })
 				}
 				c, err := chartPoint(days, day, a, url.Values{"adj": {"raw"}})
-				bars, be := c.daily()
+				bars, be := c.daily(nil)
 				if err != nil || be != nil || len(bars.bars) != 1 || bars.bars[0].RawClose != 11 {
 					t.Error("daily fallback", err, be, bars)
 				}

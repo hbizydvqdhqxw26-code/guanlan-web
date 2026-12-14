@@ -52,10 +52,9 @@ type minuteFile struct {
 }
 type minuteDay struct {
 	minuteFile
-	once    sync.Once
-	regular table
-	labels  map[string]string
-	totals  map[string]minutePoint
+	once            sync.Once
+	regular         table
+	source, mixedAt string
 }
 type minuteSlot struct {
 	asset          *minuteDay
@@ -223,19 +222,27 @@ func (k minuteKey) validRow(row []any) bool {
 
 // Each revision creates an immutable view. A late realtime response can
 // fill missing bars, never overwrite an already published historical bar.
-func (k minuteKey) merge(prev *minuteDay, rows [][]any, official bool, stamp string) *minuteDay {
-	counts := map[string]int{}
+func (k minuteKey) merge(prev *minuteDay, rows [][]any, official bool, stamp string) (*minuteDay, bool) {
+	unique := make(map[string][]any, len(rows))
+	partial := false
 	for _, r := range rows {
-		if k.validRow(r) {
-			counts[str(r[1])]++
-		}
-	}
-	next := prev
-	for _, r := range rows {
-		if !k.validRow(r) || counts[str(r[1])] != 1 {
+		if !k.validRow(r) {
+			partial = true
 			continue
 		}
 		clock := str(r[1])[11:16]
+		if _, dup := unique[clock]; dup {
+			unique[clock] = nil
+			partial = true
+		} else {
+			unique[clock] = r
+		}
+	}
+	next := prev
+	for clock, r := range unique {
+		if r == nil {
+			continue
+		}
 		old := prev.Bars[clock]
 		if old.Official && !official {
 			continue
@@ -264,7 +271,7 @@ func (k minuteKey) merge(prev *minuteDay, rows [][]any, official bool, stamp str
 		}
 		next.Bars[clock] = minuteRecord{r, official, stamp}
 	}
-	return next
+	return next, partial
 }
 
 func (s *minuteSlot) publish(k minuteKey, next *minuteDay) {
@@ -339,7 +346,7 @@ func fetchMinuteSpan(keys []minuteKey, span minuteSpan, legacy bool) (map[minute
 			continue
 		}
 		k := minuteKey{str(r[0]), strings.ReplaceAll(stamp[:10], "-", ""), first.period, first.index}
-		if !allowed[k] || !k.validRow(r) {
+		if !allowed[k] {
 			partial = true
 			continue
 		}
@@ -366,6 +373,14 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 	byKey := map[minuteKey]int{}
 	var partial bool
 	var failure error
+	// The initial day and a lagging tail use the same realtime response.
+	readLive := func(i int, k minuteKey) {
+		if rt, err := currentBars(k.realtime(), k.code, k.day, req.through, k.period, req.current); err == nil {
+			var rejected bool
+			assets[i], rejected = k.merge(assets[i], rt.Items, false, now().Format(time.DateTime))
+			partial = partial || rejected || rt.Has_more
+		}
+	}
 	attempted := make([]bool, len(keys))
 	for i, k := range keys {
 		s := slots[i]
@@ -396,18 +411,10 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 			continue
 		}
 		attempted[i] = true
-		if !req.batch && !req.force && (daySequence(k.day, req.through) || tryLive && req.through == "15:00") {
-			// Only the day endpoint supports an initial intraday backfill.
-			// Subsequent requests first try the uncovered historical intervals.
-			if len(s.asset.Bars) == 0 {
-				rt, e := currentBars(k.realtime(), k.code, k.day, req.through, k.period, req.current)
-				if e == nil {
-					assets[i] = k.merge(assets[i], rt.Items, false, now().Format(time.DateTime))
-					if len(assets[i].Bars) > 0 {
-						partial = partial || rt.Has_more
-						continue
-					}
-				}
+		if len(s.asset.Bars) == 0 && !req.batch && !req.force && (daySequence(k.day, req.through) || tryLive && req.through == "15:00") {
+			readLive(i, k)
+			if len(assets[i].Bars) > 0 {
+				continue
 			}
 		}
 		if tryLive && now().Before(s.retry) {
@@ -448,7 +455,8 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 			partial = partial || incomplete
 			for _, k := range batch {
 				i := byKey[k]
-				assets[i] = k.merge(assets[i], received[k], true, stamp)
+				assets[i], incomplete = k.merge(assets[i], received[k], true, stamp)
+				partial = partial || incomplete
 			}
 		}
 	}
@@ -459,9 +467,12 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 		// Intraday historical data can lag the already closed slot.
 		lag := len(s.asset.Bars) > 0 && daySequence(k.day, req.through)
 		coldClose := len(assets[i].Bars) == 0 && k.day == today() && req.through == "15:00"
-		if attempted[i] && !req.batch && !req.force && req.current && len(wanted) > 0 && (lag || coldClose) && len(k.spans(assets[i], req.from, req.through)) > 0 {
-			if rt, e := currentBars(k.realtime(), k.code, k.day, req.through, k.period, true); e == nil {
-				assets[i] = k.merge(assets[i], rt.Items, false, now().Format(time.DateTime))
+		missing := attempted[i] && len(k.spans(assets[i], req.from, req.through)) > 0
+		if missing && !req.batch && !req.force && req.current && len(wanted) > 0 && (lag || coldClose) {
+			before := assets[i]
+			readLive(i, k)
+			if before != assets[i] {
+				missing = len(k.spans(assets[i], req.from, req.through)) > 0
 			}
 		}
 		count += len(assets[i].Bars)
@@ -472,7 +483,6 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 		if !attempted[i] {
 			continue
 		}
-		missing := len(k.spans(assets[i], req.from, req.through)) > 0
 		partial = partial || missing
 		if req.repair {
 			s.attempts = min(s.attempts+1, 3)
@@ -503,10 +513,26 @@ func (k minuteKey) view(a *minuteDay, through string) (table, string) {
 		for _, t := range slices.Sorted(maps.Keys(a.Bars)) {
 			raw.Items = append(raw.Items, a.Bars[t].Row)
 		}
-		a.regular, a.labels = regularMinutes(k.feed(), k.code, k.period, raw)
+		feed := k.feed()
+		a.regular, a.regular.rawTimes = regularMinutes(feed, k.code, k.period, raw)
+		// A prefix becomes mixed exactly at the first change of source.
+		for _, r := range a.regular.Items {
+			stamp := str(r[1])
+			actual := cmp.Or(a.regular.rawTimes[stamp], stamp)
+			label := feed
+			if !a.Bars[actual[11:16]].Official {
+				label = k.realtime() + "_daily"
+			}
+			if a.source == "" {
+				a.source = label
+			} else if a.source != label {
+				a.mixedAt = stamp
+				break
+			}
+		}
 		if len(a.regular.Items) > 0 {
 			step, _ := strconv.Atoi(k.period)
-			a.totals = minuteTotals(k.day, a.regular.Items, a.Anchors, step)
+			a.regular.totals = minuteTotals(k.day, a.regular.Items, a.Anchors, step)
 			minuteCalculations.Add(1)
 		}
 	})
@@ -517,21 +543,11 @@ func (k minuteKey) view(a *minuteDay, through string) (table, string) {
 		n++
 	}
 	t.Items = t.Items[:n:n]
-	t.totals, t.rawTimes = a.totals, a.labels
-	source := ""
-	for _, r := range t.Items {
-		stamp := str(r[1])
-		actual := cmp.Or(a.labels[stamp], stamp)
-		label := k.feed()
-		if !a.Bars[actual[11:16]].Official {
-			label = k.realtime() + "_daily"
-		}
-		if source == "" {
-			source = label
-		} else if source != label {
-			source = k.realtime() + "_daily + " + k.feed()
-			break
-		}
+	source := a.source
+	if n == 0 {
+		source = ""
+	} else if a.mixedAt != "" && end >= a.mixedAt {
+		source = k.realtime() + "_daily + " + k.feed()
 	}
 	return t, source
 }
@@ -557,6 +573,13 @@ func (k minuteKey) validAnchor(stamp string, a minuteAnchor) bool {
 		finite(a.Shares) && finite(a.Amount) && a.Shares >= 0 && a.Amount >= 0 && (a.Shares == 0) == (a.Amount == 0)
 }
 
+func (q *minutePoint) setAverage() {
+	q.average = 0
+	if !q.MissingAmount && !q.MissingVolume {
+		q.average, _ = studies.TradeAverage(q.Amount, q.Shares)
+	}
+}
+
 func minuteTotals(day string, items [][]any, anchors map[string]minuteAnchor, step int) map[string]minutePoint {
 	out := make(map[string]minutePoint, len(items))
 	if len(items) == 0 {
@@ -573,7 +596,7 @@ func minuteTotals(day string, items [][]any, anchors map[string]minuteAnchor, st
 		bars[clock] = readMinutePoint(r)
 		last = max(last, clock)
 	}
-	var q minuteState
+	var q minutePoint
 	for _, clock := range sessionKeys(step, last) {
 		b, ok := bars[clock]
 		if !ok {
@@ -581,18 +604,14 @@ func minuteTotals(day string, items [][]any, anchors map[string]minuteAnchor, st
 		} else {
 			q.accumulate(b)
 		}
-		if a, ok := anchors[clock]; ok && (q.missingVolume || q.missingAmount) {
-			q.amount, q.shares = a.Amount, a.Shares
-			q.missingVolume, q.missingAmount = false, false
+		if a, ok := anchors[clock]; ok && (q.MissingVolume || q.MissingAmount) {
+			q.Amount, q.Shares = a.Amount, a.Shares
+			q.MissingVolume, q.MissingAmount = false, false
 		}
 		if ok {
-			pt := q.point(b.Code)
-			if !pt.MissingVolume && !pt.MissingAmount {
-				if avg, ok := studies.TradeAverage(pt.Amount, pt.Shares); ok {
-					pt.average = avg
-				}
-			}
-			out[clock] = pt
+			q.Code = b.Code
+			q.setAverage()
+			out[clock] = q
 		}
 	}
 	return out

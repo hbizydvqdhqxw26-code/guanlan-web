@@ -2,6 +2,7 @@ package screener
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"time"
 )
@@ -78,8 +79,6 @@ type SourceIndicatorOptions struct {
 	Now          time.Time // zero means historical/offline; never changes the real volume series
 }
 
-// ComputeChartSourceIndicators computes the four-group source indicator rows for chart rendering
-// from the same Go single-source formulas used by the screener.
 func validChartOHLC(o, h, l, c float64) bool {
 	if !finite(c) || c <= 0 {
 		return false
@@ -93,8 +92,15 @@ func validChartOHLC(o, h, l, c float64) bool {
 	return true
 }
 
+// ComputeChartSourceIndicators accepts raw bars from callers without a prepared series.
 func ComputeChartSourceIndicators(code string, bars []BarInput, opts SourceIndicatorOptions) []SourceIndicatorRow {
-	n := len(bars)
+	return NewSeriesFromBars(code, bars).ChartSourceIndicators(opts)
+}
+
+// Reuse the chart's input. Masking invalid bars must not change the candles
+// or other readers' formulas.
+func (s *Series) ChartSourceIndicators(opts SourceIndicatorOptions) []SourceIndicatorRow {
+	n := s.Len()
 	if n == 0 {
 		return []SourceIndicatorRow{}
 	}
@@ -119,40 +125,33 @@ func ComputeChartSourceIndicators(code string, bars []BarInput, opts SourceIndic
 	}
 	hasIncompleteBasis := basis == "provider-qfq" && (verifiedFrom > 0 || verifiedEnd < n)
 
-	s := NewSeriesFromBars(code, bars)
+	shared := s
 	lastDate := ""
-	for i := range n {
-		badDate := bars[i].Date != "" && lastDate != "" && bars[i].Date <= lastDate
-		if !badDate && bars[i].Date != "" {
-			lastDate = bars[i].Date
+	for i, date := range s.Dates {
+		badDate := date != "" && lastDate != "" && date <= lastDate
+		if !badDate && date != "" {
+			lastDate = date
 		}
-		if badDate || !validChartOHLC(s.Open[i], s.High[i], s.Low[i], s.Close[i]) {
-			s.Open[i], s.High[i], s.Low[i], s.Close[i] = math.NaN(), math.NaN(), math.NaN(), math.NaN()
-			if len(s.avgPrice) > i {
-				s.avgPrice[i] = math.NaN()
-			}
+		bad := badDate || !validChartOHLC(s.Open[i], s.High[i], s.Low[i], s.Close[i])
+		if !bad && !(hasIncompleteBasis && (i < verifiedFrom || i >= verifiedEnd)) {
+			continue
+		}
+		if s == shared {
+			s = shared.sliceBars(0, n)
+			s.Open, s.High, s.Low, s.Close = slices.Clone(s.Open), slices.Clone(s.High), slices.Clone(s.Low), slices.Clone(s.Close)
+			s.avgPrice, s.MarketGap = slices.Clone(s.avgPrice), slices.Clone(s.MarketGap)
+		}
+		s.Open[i], s.High[i], s.Low[i], s.Close[i] = math.NaN(), math.NaN(), math.NaN(), math.NaN()
+		if len(s.avgPrice) > i {
+			s.avgPrice[i] = math.NaN()
+		}
+		if bad {
 			if s.MarketGap == nil {
 				s.MarketGap = make([]bool, n)
 			}
 			s.MarketGap[i] = true
 		}
 	}
-	if hasIncompleteBasis {
-		// Fence off unverified adjusted prices before recursive price studies consume them.
-		// Raw OHLC, volume, amount, and turnover remain independent of this range.
-		for i := range n {
-			if i < verifiedFrom || i >= verifiedEnd {
-				s.Open[i] = math.NaN()
-				s.High[i] = math.NaN()
-				s.Low[i] = math.NaN()
-				s.Close[i] = math.NaN()
-				if len(s.avgPrice) > i {
-					s.avgPrice[i] = math.NaN()
-				}
-			}
-		}
-	}
-
 	turnover := evalIdent("turnover", s)
 	aux := &sourceChartAux{}
 	calc := computeSourceIndicatorBarsWithAux(s, turnover, aux)
@@ -527,7 +526,7 @@ func ComputeChartSourceIndicators(code string, bars []BarInput, opts SourceIndic
 		localNow := opts.Now.In(time.FixedZone("CST", 8*3600))
 		minute := localNow.Hour()*60 + localNow.Minute()
 
-		date := bars[n-1].Date
+		date := s.Dates[n-1]
 		if len(date) >= len(time.DateOnly) && date[:len(time.DateOnly)] == localNow.Format(time.DateOnly) &&
 			minute >= 570 && minute < 900 && opts.TradingDay {
 			elapsed := min(120, minute-570) + max(0, minute-780)

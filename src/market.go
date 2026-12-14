@@ -327,8 +327,8 @@ func (d *dayData) summarizeDay(bands table) {
 	for _, r := range bands.Items {
 		if i, ok := d.ByCode[str(r[0])]; ok {
 			q := &d.Rows[i]
-			up, down := limitPrices(r)
-			if e := q.events(up, down, unbounded(r)); up > 0 && e.upper != nil {
+			up, down, free := limitPrices(r)
+			if e := q.events(up, down, free); up > 0 && e.upper != nil {
 				q.classifyBin(e.upper == true, e.lower == true)
 			}
 		}

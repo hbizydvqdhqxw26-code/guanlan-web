@@ -51,6 +51,18 @@ type entry struct {
 var mu sync.Mutex
 var mem = map[string]*entry{}
 
+// Reuse a completed, unexpired projection without starting a different query.
+func published[T any](key string) (T, bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	if e := mem[key]; e != nil && e.err == nil && time.Now().Before(e.until) {
+		v, ok := e.data.(T)
+		return v, ok
+	}
+	var zero T
+	return zero, false
+}
+
 // A bounded working set of immutable computations. Concurrent tabs wait on the same result.
 func memo[T any](key string, ttl time.Duration, f func() (T, error)) (T, error) {
 	mu.Lock()

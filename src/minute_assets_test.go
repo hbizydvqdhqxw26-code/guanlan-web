@@ -373,13 +373,13 @@ func TestG14IntradayIsolation(t *testing.T) {
 	if e != nil || len(v.Items) != 2 || !v.Has_more || v.Items[1][1] != iso(k.day)+" 09:32:00" {
 		t.Fatal(e, v)
 	}
-	a := k.merge(&minuteDay{minuteFile: minuteFile{Bars: map[string]minuteRecord{}}}, v.Items, false, "first")
-	a = k.merge(a, [][]any{minuteBar("09:32", 12, 100., 1200.)}, true, "published")
-	b := k.merge(a, v.Items, false, "late")
+	a, _ := k.merge(&minuteDay{minuteFile: minuteFile{Bars: map[string]minuteRecord{}}}, v.Items, false, "first")
+	a, _ = k.merge(a, [][]any{minuteBar("09:32", 12, 100., 1200.)}, true, "published")
+	b, _ := k.merge(a, v.Items, false, "late")
 	if b != a || b.Bars["09:32"].Row[5] != 12. {
 		t.Fatal("realtime rolled back official bar")
 	}
-	c := k.merge(b, [][]any{{k.code, iso(k.day) + " 09:32:00", nil, nil, nil, nil, nil, 1201.}}, true, "correction")
+	c, _ := k.merge(b, [][]any{{k.code, iso(k.day) + " 09:32:00", nil, nil, nil, nil, nil, 1201.}}, true, "correction")
 	if len(c.Bars) != 2 || c.Bars["09:32"].Row[5] != 12. || c.Bars["09:32"].Row[7] != 1201. || b.Bars["09:32"].Row[7] != 1200. {
 		t.Fatal("field correction damaged original")
 	}

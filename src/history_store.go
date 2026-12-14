@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -312,32 +313,26 @@ func (b *historyBook) points(code string, lo, hi uint32) ([]dailyPoint, error) {
 	var out []dailyPoint
 	for _, part := range b.files {
 		blocks := part.ByCode[code]
-		if len(blocks) == 0 || blocks[0].First > hi || blocks[len(blocks)-1].Last < lo {
+		// Segments and their blocks are written in session order.
+		first := sort.Search(len(blocks), func(i int) bool { return blocks[i].Last >= lo })
+		end := sort.Search(len(blocks), func(i int) bool { return blocks[i].First > hi })
+		if first >= end {
 			continue
 		}
 		start := len(out)
-		n := 0
-		for _, q := range blocks {
-			if q.First <= hi && q.Last >= lo {
-				n += q.Count
-			}
+		if end-first > 1 {
+			out = slices.Grow(out, (end-first)*256)
 		}
-		if lo == hi {
-			n = 1
-		}
-		out = slices.Grow(out, n)
-		for _, q := range blocks {
-			if q.First > hi || q.Last < lo {
-				continue
-			}
+		for _, q := range blocks[first:end] {
 			rows, e := b.block(part, q)
 			if e != nil {
 				return nil, e
 			}
-			for _, pt := range rows {
-				if pt.Day >= lo && pt.Day <= hi {
-					out = append(out, pt)
-				}
+			// Copy the selected range. Callers can merge revisions in place.
+			i := sort.Search(len(rows), func(i int) bool { return rows[i].Day >= lo })
+			j := sort.Search(len(rows), func(i int) bool { return rows[i].Day > hi })
+			if i < j {
+				out = append(out, rows[i:j]...)
 			}
 		}
 		if start > 0 && len(out) > start && out[start].Day <= out[start-1].Day {

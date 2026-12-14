@@ -77,7 +77,7 @@ func runChartChrome(t *testing.T, mode string) {
 		k := minuteKey{code, day, "1", false}
 		slots, release := reserveMinutes([]minuteKey{k})
 		old := slots[0].asset
-		slots[0].asset = k.merge(&minuteDay{minuteFile: minuteFile{Bars: map[string]minuteRecord{}}}, rows.Items, true, "fixture")
+		slots[0].asset, _ = k.merge(&minuteDay{minuteFile: minuteFile{Bars: map[string]minuteRecord{}}}, rows.Items, true, "fixture")
 		slots[0].request = minuteRead{from: "09:00", through: "11:00"}
 		slots[0].retry = now().Add(time.Hour)
 		release()

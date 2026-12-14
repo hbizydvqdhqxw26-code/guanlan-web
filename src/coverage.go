@@ -34,7 +34,10 @@ func listingDay(day, listed string) bool {
 	return listed != "" && listed == day
 }
 
-func firstSession(code, day string) bool {
+func listingSession(code, day, listed string) bool {
+	if listed != "" {
+		return listingDay(day, listed)
+	}
 	cat, err := catalog()
 	return err == nil && listingDay(day, cat.Names[code].Listed)
 }

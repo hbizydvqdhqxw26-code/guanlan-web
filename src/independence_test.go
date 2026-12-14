@@ -251,7 +251,8 @@ func processTestInterval(clock string, bars map[string]minutePoint, state map[st
 	for code, b := range bars {
 		q := *state[code]
 		q.accumulate(b)
-		totals[code] = q.point(code)
+		q.Code = code
+		totals[code] = q.minutePoint
 	}
 	return processMinute(clock, totals, state, prior)
 }

@@ -200,7 +200,7 @@ func TestSharedFrameCandle(t *testing.T) {
 			t.Fatal(e)
 		}
 		last := v.bars[len(v.bars)-1]
-		ma := *v.rows[len(v.rows)-1].MA5
+		ma := *v.rows()[len(v.rows())-1].MA5
 		if last.Date != b.Date || last.Close != tickClose || i > 0 && (last.Close == prev || ma == prevLine) || c.metadata(v)["at"] != f.at {
 			t.Fatal("stale frame", last, ma)
 		}
@@ -311,7 +311,7 @@ func TestHistoricalAdjustmentAndPrefix(t *testing.T) {
 			}
 		}
 		rows := studies.ComputeChartSourceIndicators(code, full.bars[:size], studies.SourceIndicatorOptions{Period: "101", PriceBasis: "qfq"})
-		if !bytes.Equal(toJSON(rows[size-1]), toJSON(full.rows[size-1])) {
+		if !bytes.Equal(toJSON(rows[size-1]), toJSON(full.rows()[size-1])) {
 			t.Logf("row mismatch %d", size)
 			t.Fail()
 		}

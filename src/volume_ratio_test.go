@@ -40,19 +40,18 @@ func TestReplayCumulativeFields(t *testing.T) {
 	q := minuteState{}
 	q.accumulate(minutePoint{Close: 8, Open: 8, Low: 7})
 	q.accumulate(minutePoint{Close: 11, Open: 10, Low: 9, Amount: 1000, Shares: 100})
-	var next minuteState
-	next.resume(q.point("a"))
+	next := q
 	next.accumulate(minutePoint{Close: 12, Open: 11, Low: 10, Shares: 0, MissingVolume: true, Amount: 1100})
-	if next.open != 10 || next.low != 9 || next.high != 12 || next.amount != 2100 || next.shares != 0 || !next.missingVolume {
+	if next.Open != 10 || next.Low != 9 || next.High != 12 || next.Amount != 2100 || next.Shares != 0 || !next.MissingVolume {
 		t.Fatal(next)
 	}
 	q.accumulate(minutePoint{Close: 9, Low: 8, MissingAmount: true, Shares: 200})
-	if q.shares != 300 || q.low != 8 || !q.missingAmount || q.amount != 0 {
+	if q.Shares != 300 || q.Low != 8 || !q.MissingAmount || q.Amount != 0 {
 		t.Fatal(q)
 	}
 	q.gap()
 	q.accumulate(minutePoint{Close: 12, Low: 11, Amount: 1200, Shares: 100})
-	if q.last != 12 || q.open != 10 || q.low != 0 || q.shares != 0 || q.amount != 0 {
+	if q.Close != 12 || q.Open != 10 || q.Low != 0 || q.Shares != 0 || q.Amount != 0 {
 		t.Fatal(q)
 	}
 }

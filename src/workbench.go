@@ -143,6 +143,14 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		}
 		switch kind {
 		case "search", "stocks":
+			search := strings.ToUpper(strings.TrimSpace(p.Get("q")))
+			if kind == "search" && search == "" {
+				out["rows"] = []obj{}
+				if point.live() {
+					out["asof"] = point.at
+				}
+				break
+			}
 			t, e := point.section()
 			if e != nil {
 				return nil, e
@@ -150,7 +158,6 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			if point.live() {
 				out["asof"] = point.at
 			}
-			search := strings.ToUpper(strings.TrimSpace(p.Get("q")))
 			spec := tableRequest{fields: []string{"name", "industry", "float_mv", "turnover", "volume_ratio", "volume_ratio_rt"}}
 			if kind == "search" {
 				spec.fields = []string{"name"}
@@ -158,10 +165,8 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			choices := t.selectRows(dates, slices.Collect(maps.Keys(t.u.listed)), spec, search, out)
 			rows := make([]obj, 0, len(choices))
 			if kind == "search" {
-				for _, r := range choices {
-					if search != "" && len(rows) < 30 {
-						rows = append(rows, obj{"code": r.Code, "name": r.Name})
-					}
+				for _, r := range choices[:min(30, len(choices))] {
+					rows = append(rows, obj{"code": r.Code, "name": r.Name})
 				}
 			} else {
 				slices.SortFunc(choices, func(a, b *securityRow) int {
@@ -330,7 +335,7 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 		f, err = replayFrame(day, anchor, until)
 	} else if closingObservation(day, p) && (kind == "stocks" || kind == "members" || kind == "search" || kind == "table") {
 		d, err = closingQuotes(day)
-	} else if !(kind == "flow" && closingObservation(day, p)) && currentFeed(dates, day, p) {
+	} else if !(kind == "flow" && closingObservation(day, p)) && currentFeed(dates, day, "", p) {
 		anchor = previousDay(dates, day)
 		f, err = stream.read(stamp)
 		if err == nil {
@@ -396,7 +401,7 @@ func (c chartWindow) deskMinute() (obj, error) {
 		ref, source, first := c.tick.Prev, c.tick.RefSource, c.tick.FirstDay
 		if !c.live {
 			ref, source = stockReference(c.day, c.code)
-			first = firstSession(c.code, c.day)
+			first = listingSession(c.code, c.day, "")
 		}
 		if ref > 0 {
 			// The minute axis takes a reference, including the issue price on day one.

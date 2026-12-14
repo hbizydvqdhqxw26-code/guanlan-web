@@ -29,6 +29,7 @@ type tableFacts struct {
 	st           map[string]bool
 	stUnknown    bool
 	limits       map[string][2]float64
+	free         map[string]bool
 	refs         map[string]float64
 	pace         volumePace
 }
@@ -60,7 +61,7 @@ func (p *deskObservation) section() (tableFacts, error) {
 			}
 		}
 		t := tableFacts{deskObservation: p, u: u, byCode: make(map[string]*securityRow, len(u.listed)),
-			last: maps.Clone(p.carried), st: p.st, stUnknown: p.stPartial || p.st == nil, shares: p.shares, limits: p.limits, historical: p.replay || p.date != today()}
+			last: maps.Clone(p.carried), st: p.st, stUnknown: p.stPartial || p.st == nil, shares: p.shares, limits: p.limits, free: p.free, historical: p.replay || p.date != today()}
 		if cv, ok := p.stats["coverage"].(coverage); ok {
 			t.refs = cv.untradedRefs
 		} else if p.live() {
@@ -94,7 +95,7 @@ func (p *deskObservation) section() (tableFacts, error) {
 // Optional evidence is resolved for the requested scope only. Query-specific
 // values and formulas always go on private copies.
 func (t tableFacts) selectRows(dates, scope []string, spec tableRequest, search string, out obj) []*securityRow {
-	p, u := t.deskObservation, t.u
+	p := t.deskObservation
 	supplements := t.supplemented
 	if supplements > 0 {
 		out["supplemented"], out["sampleOnly"] = true, true
@@ -103,8 +104,12 @@ func (t tableFacts) selectRows(dates, scope []string, spec tableRequest, search 
 	if p.live() && p.coverage.Listed > 0 {
 		out["coverage"], out["sampleOnly"] = p.coverage, p.coverage.err() != nil
 	}
-	if t.limits == nil && (spec.needs("limit_up") || spec.needs("limit_down") || spec.needs("limit_up_dist_pct") || spec.anyOf("is_zt", "is_dt", "opened", "touched") || spec.plan.events) {
-		t.limits = dailyLimits(p.date, u.bands)
+	if t.limits == nil && (spec.anyOf("limit_up", "limit_down", "limit_up_dist_pct", "is_zt", "is_dt", "opened", "touched") || spec.plan.events) {
+		bands := t.u.bands
+		if len(bands.Items) == 0 && !p.live() {
+			bands, _ = priceBands(p.date)
+		}
+		t.limits, t.free = dailyLimits(p.date, bands)
 	}
 	if !p.live() && len(scope) > 0 {
 		if t.historical && (spec.needs("name") || search != "") {
@@ -188,9 +193,8 @@ func (t *tableFacts) base(c string) *securityRow {
 	if !quoted {
 		r = &securityRow{}
 	}
-	r.date, r.listed, r.equity = t.date, t.u.listDates[c], t.shares[c]
-	r.st, r.suspended = membership(t.st, c, t.stUnknown), membership(t.u.suspended, c, t.u.suspensionUnknown)
-	r.up, r.down = t.limits[c][0], t.limits[c][1]
+	r.date, r.listed = t.date, t.u.listDates[c]
+	r.suspended = membership(t.u.suspended, c, t.u.suspensionUnknown)
 	if quoted {
 		if r.Close > 0 && !r.retained && t.sample != nil {
 			r.deltas = obj{}
@@ -241,7 +245,9 @@ func (t *tableFacts) row(c string) *securityRow {
 	r.st = membership(t.st, c, t.stUnknown)
 	r.up, r.down = t.limits[c][0], t.limits[c][1]
 	r.equity = t.shares[c]
-	r.ratioRT = t.pace.ratio(r.quote)
+	if t.pace.mean != nil {
+		r.ratioRT = t.pace.ratio(r.quote)
+	}
 	if row := t.withoutTrade[c]; row != nil {
 		r.applyBasic(row)
 	}
@@ -253,7 +259,9 @@ func (t *tableFacts) row(c string) *securityRow {
 	}
 	// Preserve daily_basic values and already published realtime calculations.
 	// Replay applies its dated capital to this private copy.
-	r.applyFloating(r.floating)
+	if r.floating > 0 && (r.Turn == nil || r.Cap == nil) {
+		r.applyFloating(r.floating)
+	}
 	if r.TotalCap == nil && r.Close > 0 && r.total > 0 {
 		mv := r.Close * r.total
 		r.TotalCap = &mv
@@ -395,7 +403,7 @@ func (t tableFacts) display(r *securityRow) quote {
 	}
 	return r.quote
 }
-func (t tableFacts) cells(r *securityRow, fields []string) obj {
+func (t tableFacts) cells(r *securityRow, fields []string) (obj, quote) {
 	x := make(obj, len(fields))
 	q := t.display(r)
 	for _, id := range fields {
@@ -417,7 +425,7 @@ func (t tableFacts) cells(r *securityRow, fields []string) obj {
 			x["updated"] = false
 		}
 	}
-	return x
+	return x, q
 }
 
 func (p *deskObservation) memberSet(board string) (map[string]bool, error) {
@@ -432,8 +440,7 @@ func (p *deskObservation) memberSet(board string) (map[string]bool, error) {
 // Keep the two public wire formats. The filter and both projections consume
 // the same typed fields; a carried price never supplies a current delta.
 func (t tableFacts) deskRow(r *securityRow, member bool) obj {
-	x := t.cells(r, []string{"code", "name", "price", "change_pct", "amount", "float_mv", "volume_ratio"})
-	q := t.display(r)
+	x, q := t.cells(r, []string{"code", "name", "price", "change_pct", "amount", "float_mv", "volume_ratio"})
 	if x["priceSource"] == nil {
 		t.describePrice(q, x)
 	}

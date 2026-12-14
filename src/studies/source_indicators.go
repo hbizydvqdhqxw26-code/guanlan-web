@@ -52,19 +52,6 @@ func (s *Series) sourceLine(name string) []float64 {
 	return s.sourceCache[name]
 }
 
-// The four source studies mirror panels/dayk/sourceIndicators.ts. Numeric
-// outputs use the chart's rounding. A false chart flag is published as 0 once
-// its inputs are available; warming and missing inputs remain NaN in formulas.
-func computeSourceIndicators(s *Series) map[string][]float64 {
-	turnover := evalIdent("turnover", s)
-	for i := range min(s.Len(), len(s.Suspended)) {
-		if s.suspendedAt(i) {
-			return computeSourceIndicatorsWithoutSuspensions(s, turnover, "")
-		}
-	}
-	return computeSourceIndicatorBars(s, turnover)
-}
-
 func computeSourceIndicatorsWithoutSuspensions(s *Series, turnover []float64, family string) map[string][]float64 {
 	// Keep missing market days in the sequence so they still interrupt windows.
 	tradedIdx := make([]int, 0, s.Len())
@@ -110,10 +97,6 @@ func computeSourceIndicatorsWithoutSuspensions(s *Series, turnover []float64, fa
 		out[name] = aligned
 	}
 	return out
-}
-
-func computeSourceIndicatorBars(s *Series, turnover []float64) map[string][]float64 {
-	return computeSourceIndicatorBarsWithAux(s, turnover, nil)
 }
 
 type sourceChartAux struct {

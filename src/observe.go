@@ -230,14 +230,20 @@ func parseFrame(u *universe, t table, at string) (*frame, error) {
 }
 
 // Daily exchange price bands, not a rounded percent threshold.
-func dailyLimits(day string, bounds table) map[string][2]float64 {
+func dailyLimits(day string, bounds table) (map[string][2]float64, map[string]bool) {
 	limits := make(map[string][2]float64, len(bounds.Items))
+	free := map[string]bool{}
 	for _, r := range bounds.Items {
-		if up, down := limitPrices(r); r[1] == day && up > 0 {
+		if len(r) != 5 || r[1] != day {
+			continue
+		}
+		if up, down, unlimited := limitPrices(r); unlimited {
+			free[str(r[0])] = true
+		} else if up > 0 {
 			limits[str(r[0])] = [2]float64{up, down}
 		}
 	}
-	return limits
+	return limits, free
 }
 
 // Today's intraday streak can only use the previous published closing pool.
@@ -245,13 +251,7 @@ func (f *frame) enrich(prior []poolRow, bounds table) {
 	f.banded = map[string]bool{}
 	f.limitCoverage = 0
 	touchSample := 0
-	f.free = map[string]bool{}
-	for _, r := range bounds.Items {
-		if unbounded(r) && r[1] == f.date {
-			f.free[str(r[0])] = true
-		}
-	}
-	f.limits = dailyLimits(f.date, bounds)
+	f.limits, f.free = dailyLimits(f.date, bounds)
 	p := poolSet{Rows: map[string][]poolRow{}, Estimated: true, decided: f.banded, PriorError: f.priorError}
 	prev := indexPool(prior, f.priorError != "")
 	pct := map[string]float64{}
@@ -451,7 +451,7 @@ func replayFrame(day, prev, until string) (*frame, error) {
 			}
 			if !x.MissingVolume && x.Shares > 0 {
 				q.Shares, q.Vol = x.Shares, studies.Hands(x.Shares)
-				q.VWAP, _ = studies.TradeAverage(q.Amount, q.Shares)
+				q.VWAP = x.average
 			}
 			q.basis(u, nil, false)
 			f.rows = append(f.rows, q)
@@ -541,7 +541,7 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 	}
 	until := cutoff(day, now())
 	replay := p.Has("until")
-	live := explicit || currentFeed(dates, day, p)
+	live := explicit || currentFeed(dates, day, "", p)
 	if p.Get("asof") != "" && (!live || replay) {
 		return nil, fmt.Errorf("原始发布版本请用 archive date=%s asof=版本 查询，历史重建另用 until", day)
 	}
@@ -771,23 +771,31 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 }
 
 // Explicit cutoffs are always historical, including an earlier point today.
-func currentFeed(dates []string, day string, p url.Values) bool {
+func currentFeed(dates []string, day, code string, p url.Values) bool {
 	if p.Has("until") || day != today() || day != dates[0] {
 		return false
 	}
 	if p.Get("asof") != "" || cutoff(day, now()) < "15:00" {
 		return true
 	}
-	// Closing coverage and the availability of any one stock are independent.
-	if f, e := latest(); e == nil && f.date == day {
-		_, cv, err := observedDaily(day)
-		return err != nil || cv.err() != nil
+	// Use the same accepted rows for coverage and per-symbol handoff.
+	// Never start dayFor here. Its pools and fundamentals are independent.
+	f, e := latest()
+	if e != nil || f.date != day {
+		return false
 	}
-	return false
-}
-
-func symbolFeed(dates []string, day, code string, p url.Values) bool {
-	return currentFeed(dates, day, p) && (!closingObservation(day, p) || benchmarkCode(code) || dailyRecord(day, code) == nil)
+	stock := code != "" && !benchmarkCode(code)
+	if d, ok := published[*dayData]("day" + day); ok && d != nil {
+		if cv, ok := d.Summary["coverage"].(coverage); ok {
+			_, official := d.ByCode[code]
+			return cv.err() != nil && (!stock || !official)
+		}
+	}
+	daily, cv, err := observedDaily(day)
+	if err == nil && cv.err() == nil {
+		return false
+	}
+	return !stock || !slices.ContainsFunc(daily.Items, func(r []any) bool { return r[0] == code })
 }
 
 func closingObservation(day string, p url.Values) bool {

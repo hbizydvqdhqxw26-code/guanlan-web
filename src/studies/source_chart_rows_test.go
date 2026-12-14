@@ -217,3 +217,15 @@ func TestFieldGlossaryPreservesEnhancedSubtermsAndStudyCaveat(t *testing.T) {
 		}
 	}
 }
+
+func TestChartMaskKeepsSharedCandles(t *testing.T) {
+	bars := sourceGoldenFixtureBars(60)
+	bars[15].Date = bars[14].Date
+	bars[15].HasAvgPrice, bars[15].AvgPrice = true, 15.
+	input := NewSeriesFromBars("test", bars)
+	first, duplicate := input.Open[0], input.Close[15]
+	rows := input.ChartSourceIndicators(SourceIndicatorOptions{PriceBasis: "provider-qfq", VerifiedFrom: 10, VerifiedEnd: 55})
+	if len(rows) != 60 || input.Open[0] != first || input.Close[15] != duplicate || input.avgPrice[15] != 15 || input.MarketGap != nil {
+		t.Fatal("source study changed the shared candle input")
+	}
+}

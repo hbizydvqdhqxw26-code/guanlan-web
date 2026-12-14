@@ -276,7 +276,7 @@ func TestG12SavedReconstructionAndRepair(t *testing.T) {
 		return researchPage{assetDay, f.observation(false, rows), []string{"code", "price"}, rows}
 	}
 	first := cut()
-	id := contentID(first)
+	id := contentID(toJSON(first))
 	if _, err := first.store(id); err != nil {
 		t.Fatal(err)
 	}

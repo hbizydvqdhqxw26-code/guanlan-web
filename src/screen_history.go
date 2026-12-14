@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"maps"
@@ -177,7 +176,7 @@ func (p scanPlan) appendDay(d scanDay, h map[string][]scanBar, wanted map[string
 			}
 			// An unexplained hole occupies its slot, unlike a confirmed suspension.
 		} else {
-			b = dailyScanBar(v)
+			b = dailyScanBar(rawChartBar(v, false))
 			b.factor = factor
 			if pair := bands[c]; pair != nil {
 				b.bindLimit(pair)
@@ -188,21 +187,20 @@ func (p scanPlan) appendDay(d scanDay, h map[string][]scanBar, wanted map[string
 }
 
 func (b *scanBar) bindLimit(pair []any) {
-	up, down := limitPrices(pair)
-	e := (quote{Close: b.close, High: b.high}).events(up, down, unbounded(pair))
+	up, down, free := limitPrices(pair)
+	e := (quote{Close: b.close, High: b.high}).events(up, down, free)
 	b.up, b.down = scalar(e.upper), scalar(e.lower)
 	if !(b.prev > 0) {
 		b.prev = num(pair[2])
 	}
 }
 
-func dailyScanBar(v []any) scanBar {
-	b := rawChartBar(v, false)
-	return scanBar{str(v[1]), b.RawOpen, b.RawHigh, b.RawLow, b.RawClose, b.PrevClose, b.Volume, b.Amount, 0, math.NaN(), math.NaN()}
+func dailyScanBar(b studies.BarInput) scanBar {
+	return scanBar{strings.ReplaceAll(b.Date, "-", ""), b.RawOpen, b.RawHigh, b.RawLow, b.RawClose, b.PrevClose, b.Volume, b.Amount, 0, math.NaN(), math.NaN()}
 }
 
 func (p scanPlan) needsEarlier(h []scanBar) bool {
-	if p.full || len(h) < p.bars {
+	if len(h) < p.bars {
 		return true
 	}
 	if p.streak {
@@ -214,53 +212,6 @@ func (p scanPlan) needsEarlier(h []scanBar) bool {
 		return true
 	}
 	return false
-}
-
-// Reuse the chart's raw ranges for a small recursive study. No chart, minute,
-// realtime or daily_basic endpoint is called. Large sets use market dates.
-func (p scanPlan) prefix(w chartWindow, head scanBar) ([]scanBar, error) {
-	q := params{"ts_code": w.code, "start_date": firstHistoryDay(w.day), "end_date": w.anchor}
-	raw, e := chartTable("daily", q, dailyFields, w.anchor)
-	if e != nil {
-		return nil, e
-	}
-	fac := map[string]float64{}
-	if p.prices {
-		q["end_date"] = w.day
-		adj, err := chartTable("adj_factor", q, factorColumns, w.day)
-		if err != nil {
-			// Price adjustment may fail independently of raw volume.
-			adj = table{}
-		}
-		for _, r := range adj.Items {
-			if r[0] != w.code || str(r[1]) > w.day {
-				continue
-			}
-			d := str(r[1])
-			if _, dup := fac[d]; dup {
-				fac[d] = math.NaN()
-			} else {
-				fac[d] = positiveField(r[2])
-			}
-		}
-	}
-	head.factor = fac[w.day]
-	h := []scanBar{head}
-	for _, r := range raw.Items {
-		if r[0] != w.code || str(r[1]) >= w.day || str(r[1]) < q["start_date"] || r[8] == 0.0 && r[9] == 0.0 {
-			continue
-		}
-		b := dailyScanBar(r)
-		b.factor = fac[b.day]
-		h = append(h, b)
-	}
-	slices.SortFunc(h, func(a, b scanBar) int { return cmp.Compare(b.day, a.day) })
-	for i := 1; i < len(h); i++ {
-		if h[i].day == h[i-1].day {
-			return nil, fmt.Errorf("%s 日线重复", w.code)
-		}
-	}
-	return h, nil
 }
 
 func scanDates(dates []string, w chartWindow, older bool) ([]string, error) {
@@ -298,19 +249,29 @@ func (p scanPlan) load(dates []string, w chartWindow, rows []*securityRow, incom
 	if p.bars <= 1 && !p.full {
 		return h, nil
 	}
-	if p.full && len(rows) <= 12 && p.eventBars <= 500 && !slices.ContainsFunc(rows, func(r *securityRow) bool { return strings.HasSuffix(r.Code, ".BJ") }) {
+	if p.full {
+		w.adjust = "none"
+		if p.prices {
+			w.adjust = "qfq"
+		}
 		for _, r := range rows {
 			if r.Close <= 0 {
 				continue
 			}
 			w.code = r.Code
-			v, err := p.prefix(w, h[r.Code][0])
+			var raw chartSeries
+			fac, _, err := w.rangeBars(&raw, "daily", false)
 			if err != nil {
 				incomplete[r.Code] = true
 				warning = err
 				continue
 			}
-			h[r.Code] = v
+			h[r.Code][0].factor = fac[w.day]
+			for _, bar := range slices.Backward(raw.bars) {
+				b := dailyScanBar(bar)
+				b.factor = fac[b.day]
+				h[r.Code] = append(h[r.Code], b)
+			}
 		}
 		// Limit events have their own finite dependency even alongside a
 		// deep recursive price study. Resolve each required date only once.
@@ -338,7 +299,7 @@ func (p scanPlan) load(dates []string, w chartWindow, rows []*securityRow, incom
 		}
 		return h, warning
 	}
-	needsOlder := p.full || len(dates)-slices.Index(dates, w.day) < p.bars
+	needsOlder := len(dates)-slices.Index(dates, w.day) < p.bars
 	if needsOlder && len(dates) > 0 {
 		needsOlder = slices.ContainsFunc(rows, func(r *securityRow) bool { return r.listed < dates[len(dates)-1] })
 	}
@@ -360,7 +321,7 @@ func (p scanPlan) load(dates []string, w chartWindow, rows []*securityRow, incom
 		if len(wanted) == 0 {
 			break
 		}
-		if i > 0 && len(rows) > 12 && len(wanted) <= 12 && !p.full {
+		if i > 0 && len(rows) > 12 && len(wanted) <= 12 {
 			for _, r := range rows {
 				if wanted[r.Code] {
 					tail, e := p.tail(r, days[i:], h[r.Code])
@@ -374,9 +335,7 @@ func (p scanPlan) load(dates []string, w chartWindow, rows []*securityRow, incom
 			break
 		}
 		n := min(4, len(days)-i)
-		if !p.full {
-			n = min(n, max(1, p.bars-i))
-		}
+		n = min(n, max(1, p.bars-i))
 		batch := make([]scanDay, n)
 		plan := p
 		plan.events = false
@@ -436,18 +395,13 @@ func (s tableRequest) history(dates []string, point *deskObservation, rows []*se
 	evaluate := func() (scanResult, error) {
 		computed = true
 		if prepared {
-			var warning error
-			book, warning = s.plan.complete(book, w, rows)
-			book = book.withSessions(dates, w.day)
 			q, e := newScanInputs(book, w, s.plan)
-			result, warn := q.run(s, rows)
+			result, warn := q.run(s, rows, dates)
+			book = q.book
 			if warn != nil {
 				return result, warn
 			}
-			if e != nil {
-				return result, e
-			}
-			return result, warning
+			return result, e
 		}
 		incomplete := map[string]bool{}
 		fallback := s.plan

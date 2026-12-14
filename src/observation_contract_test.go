@@ -237,11 +237,14 @@ func TestG04EventConsumers(t *testing.T) {
 					v = pt.prices()
 					v.retained = tc.retained
 				}
-				u := &universe{day: day, bands: bands}
+				u := &universe{day: day, bands: bands, listed: map[string]bool{stockA: true}}
 				f := &frame{date: day, identity: u, rows: []quote{v}, st: map[string]bool{}, replay: replay}
 				f.enrich(nil, bands)
-				facts := tableFacts{deskObservation: &deskObservation{frame: f, anchor: "20261210"}, u: u}
-				row := &securityRow{quote: f.rows[0], up: tc.up, down: tc.down}
+				facts, err := (&deskObservation{frame: f, anchor: "20261210"}).section()
+				if err != nil {
+					t.Fatal(err)
+				}
+				row := facts.row(stockA)
 				facts.attachMarket(nil, tableRequest{fields: []string{"is_zt", "is_dt", "touched", "opened"}}, []*securityRow{row}, obj{})
 				got := priceEvent{row.value("is_zt"), row.value("is_dt"), row.value("touched"), row.value("opened")}
 				if got != tc.want {
@@ -260,7 +263,7 @@ func TestG04EventConsumers(t *testing.T) {
 				}
 			}
 			if tc.last > 0 && !tc.retained && !tc.free {
-				q := &minuteState{ref: 10, up: tc.up, down: tc.down, high: tc.seen}
+				q := &minuteState{ref: 10, up: tc.up, down: tc.down, minutePoint: minutePoint{High: tc.seen}}
 				result := processTestInterval("10:15", map[string]minutePoint{stockA: {Close: tc.last, High: tc.high, Amount: 1000}}, map[string]*minuteState{stockA: q}, 0)
 				for field, want := range map[string]any{"atUp": tc.want.upper, "atDown": tc.want.lower, "touched": tc.want.touched, "offHigh": tc.want.opened} {
 					if result[field] != eventCount(want) {

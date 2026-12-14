@@ -121,12 +121,12 @@ func TestHistorySuspensionsAndIncrementalPrefix(t *testing.T) {
 	r.date = "20261211"
 	r.Close = 15
 	s := tableRequest{plan: scanPlan{full: true, prices: true}}
-	_, _, action, e := q.evaluate(s, r)
+	_, _, action, e := q.evaluate(s, r, nil)
 	if action != "built" || e != nil {
 		t.Fatal(action, e)
 	}
 	r.Close = 16
-	_, _, action, e = q.evaluate(s, r)
+	_, _, action, e = q.evaluate(s, r, nil)
 	if action != "reused" || e != nil {
 		t.Fatal(action, e)
 	}
@@ -140,17 +140,17 @@ func TestHistorySuspensionsAndIncrementalPrefix(t *testing.T) {
 	}
 	q.end = 20261211
 	r.date = "20261214"
-	n, _, action, e := q.evaluate(s, r)
+	n, _, action, e := q.evaluate(s, r, nil)
 	if e != nil || action != "extended" || n != 5 {
 		t.Fatal(n, action, e)
 	}
 	q.factors[c] = 2
-	_, _, action, _ = q.evaluate(s, r)
+	_, _, action, _ = q.evaluate(s, r, nil)
 	if action != "built" {
 		t.Fatal("basis change ignored")
 	}
 	q.book = historyImport(t, price("20261209", 12))
-	_, _, action, _ = q.evaluate(s, r)
+	_, _, action, _ = q.evaluate(s, r, nil)
 	if action != "built" {
 		t.Fatal("repair ignored")
 	}

@@ -1,7 +1,6 @@
 package screener
 
 import (
-	"math"
 	"sync"
 )
 
@@ -77,11 +76,4 @@ func (s *Series) evalCustomReference(name string, bound *CompiledCustomIndicator
 		}
 	})
 	return entry.values[output.slot][start:end]
-}
-
-func ptrNonNegOrNaN(p *float64) float64 {
-	if p == nil || *p < 0 || math.IsNaN(*p) || math.IsInf(*p, 0) {
-		return math.NaN()
-	}
-	return *p
 }

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	studies "guanlanweb/studies"
@@ -23,15 +24,16 @@ type chartWindow struct {
 }
 type chartSeries struct {
 	// Read-only full prefix for chart, desk and subsequent scans.
-	input              *studies.Series
-	factorDate, adjust string
-	generation         int64
-	bars               []studies.BarInput
-	rows               []studies.SourceIndicatorRow
-	source, note       string
-	rawTimes           map[string]string
-	minuteTime         string
-	minuteClose        float64
+	input                   *studies.Series
+	factorDate, adjust      string
+	generation              int64
+	bars                    []studies.BarInput
+	rows                    func() []studies.SourceIndicatorRow
+	listed                  string
+	source, note, inputNote string
+	rawTimes                map[string]string
+	minuteTime              string
+	minuteClose             float64
 }
 
 func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, error) {
@@ -77,7 +79,7 @@ func chartPoint(dates []string, day, code string, p url.Values) (chartWindow, er
 			}
 		}
 	}
-	c.live = symbolFeed(dates, day, code, p)
+	c.live = currentFeed(dates, day, code, p)
 	if p.Has("until") {
 		if p.Has("asof") || !validEnd(p.Get("until"), replayCeiling(day)) {
 			return c, fmt.Errorf("无效回放时点")
@@ -186,7 +188,7 @@ func rawChartBar(r []any, index bool) studies.BarInput {
 }
 
 // The fixed prefix, including corporate actions, is independent of visible page count.
-func (c chartWindow) daily() (chartSeries, error) {
+func (c chartWindow) daily(book *historyBook) (chartSeries, error) {
 	feed := "daily"
 	if c.index {
 		feed = "index_daily"
@@ -198,10 +200,6 @@ func (c chartWindow) daily() (chartSeries, error) {
 	var intradayErr, loadErr error
 	var fac map[string]float64
 	var missing int
-	book, err := openHistory()
-	if err != nil {
-		return out, err
-	}
 	if !c.index {
 		book = book.withSessions(c.sessions, end)
 	}
@@ -214,7 +212,7 @@ func (c chartWindow) daily() (chartSeries, error) {
 		if indexed {
 			fac, missing, loadErr = c.indexedBars(&out, book)
 		} else {
-			fac, missing, loadErr = c.legacyBars(&out, feed)
+			fac, missing, loadErr = c.rangeBars(&out, feed, true)
 		}
 	})
 	if loadErr != nil && !(dynamicFeed != "" && strings.Contains(loadErr.Error(), "暂无记录")) {
@@ -272,14 +270,10 @@ func (c chartWindow) daily() (chartSeries, error) {
 		out.note += "末笔成交日 " + iso(last) + "，观察日缺行情或停牌。"
 	}
 
-	if !c.index && missing > 0 {
+	if !c.index && c.period == "101" && missing > 0 {
 		out.note += fmt.Sprintf("%d 根缺换手，依赖项留空。", missing)
 	}
-	if c.period != "101" {
-		out.bars = aggregateChart(out.bars, c.period)
-		out.source += " 聚合"
-		out.note += "聚合周期不计算日换手。"
-	}
+	out.inputNote = out.note
 	return out, nil
 }
 
@@ -476,25 +470,41 @@ func (c chartWindow) minutes() (chartSeries, error) {
 }
 
 func (c chartWindow) series() (chartSeries, error) {
-	key := "chart-series:" + strings.Join([]string{c.code, c.day, c.next, c.anchor, c.at, c.until, c.period, c.adjust}, "|")
+	var book *historyBook
 	if !c.minute() && !c.index {
-		book, err := openHistory()
+		var err error
+		book, err = openHistory()
 		if err != nil {
 			return chartSeries{}, err
 		}
-		key += ":" + book.key()
+	}
+	// The next session affects only the unfinished flag, never the input bars.
+	key := func(period string) string {
+		return "chart-series:" + strings.Join([]string{c.code, c.day, c.previous, c.anchor, c.at, c.until, period, c.adjust}, "|") + ":" + book.key()
 	}
 	age := 10 * time.Minute
 	if c.live {
 		age = 30 * time.Second
 	}
-	return memo(key, postTTL(c.day, age), func() (chartSeries, error) {
+	ttl := postTTL(c.day, age)
+	return memo(key(c.period), ttl, func() (chartSeries, error) {
 		var data chartSeries
 		var e error
 		if c.minute() {
 			data, e = c.minutes()
+		} else if c.period == "101" {
+			data, e = c.daily(book)
 		} else {
-			data, e = c.daily()
+			// Week/month do not require turnover or daily trading references.
+			// A cold aggregate must not trigger daily-only repairs.
+			day, ok := published[chartSeries](key("101"))
+			if !ok {
+				day, e = memo(key("aggregate"), ttl, func() (chartSeries, error) { return c.daily(book) })
+			}
+			if e == nil {
+				data = chartSeries{bars: aggregateChart(day.bars, c.period), factorDate: day.factorDate, adjust: day.adjust,
+					source: day.source + " 聚合", note: day.inputNote + "聚合周期不计算日换手。"}
+			}
 		}
 		if e != nil {
 			return data, e
@@ -536,16 +546,19 @@ func (c chartWindow) series() (chartSeries, error) {
 				}
 			}
 		}
-		data.rows = studies.ComputeChartSourceIndicators(c.code, data.bars, studies.SourceIndicatorOptions{Period: c.period, PriceBasis: basis})
+		input, period := data.input, c.period
+		data.rows = sync.OnceValue(func() []studies.SourceIndicatorRow {
+			return input.ChartSourceIndicators(studies.SourceIndicatorOptions{Period: period, PriceBasis: basis})
+		})
 		return data, nil
 	})
 }
 
-func (c chartWindow) describeCandle(b obj, i int, r studies.BarInput, prev float64) {
+func (c chartWindow) describeCandle(b obj, i int, r studies.BarInput, prev float64, listed string) {
 	if c.index || c.period != "101" || !(prev > 0) {
 		return
 	}
-	if i == 0 && firstSession(c.code, strings.ReplaceAll(r.Date, "-", "")) {
+	if i == 0 && listingSession(c.code, strings.ReplaceAll(r.Date, "-", ""), listed) {
 		markListing(b, prev)
 		b["referenceSource"] = r.ReferenceSource
 	} else if r.ReferenceSource == "stk_limit.pre_close" || r.ReferenceSource == "rt_k.pre_close" {
@@ -630,7 +643,7 @@ func chartQuery(dates []string, day, code string, p url.Values) (obj, error) {
 				b["tradeTime"] = stamp
 			}
 		}
-		c.describeCandle(b, i, r, prev)
+		c.describeCandle(b, i, r, prev, data.listed)
 		bars = append(bars, b)
 	}
 	custom, e := chartCustom(s, p.Get("custom"), start)
@@ -638,11 +651,13 @@ func chartQuery(dates []string, day, code string, p url.Values) (obj, error) {
 		return nil, e
 	}
 	out := c.metadata(data)
-	out["bars"], out["rows"], out["series"], out["custom"], out["prefix"] = bars, data.rows[start:], lines, custom, start
+	out["bars"], out["rows"], out["series"], out["custom"], out["prefix"] = bars, data.rows()[start:], lines, custom, start
 	return out, nil
 }
 
-func (c chartWindow) legacyBars(out *chartSeries, feed string) (map[string]float64, int, error) {
+// Empty/short local book or index. A scan supplies its own observation
+// and does not request chart-only turnover or import today's final bar.
+func (c chartWindow) rangeBars(out *chartSeries, feed string, includeHead bool) (map[string]float64, int, error) {
 	end := c.anchor
 	p := params{"ts_code": c.code, "start_date": firstHistoryDay(end), "end_date": end}
 	var raw, adj, basic table
@@ -651,15 +666,15 @@ func (c chartWindow) legacyBars(out *chartSeries, feed string) (map[string]float
 		if !c.index && c.adjust != "none" {
 			// adj_factor is published pre-open. Keep today's daily and daily_basic out.
 			factorQuery := params{"ts_code": c.code, "start_date": p["start_date"], "end_date": c.day}
-			adj, ae = chartTable("adj_factor", factorQuery, "ts_code,trade_date,adj_factor", c.day)
+			adj, ae = chartTable("adj_factor", factorQuery, factorColumns, c.day)
 		}
 	}, func() {
-		if !c.index {
-			basic, _ = chartTable("daily_basic", p, "ts_code,trade_date,turnover_rate", end)
+		if includeHead && !c.index && c.period == "101" {
+			basic, _ = chartTable("daily_basic", p, turnoverColumns, end)
 		}
 	})
 	var closingRow []any
-	if !c.index && c.day == end && end == today() {
+	if includeHead && !c.index && c.day == end && end == today() {
 		closingRow = dailyRecord(end, c.code)
 	}
 	if e != nil {
@@ -696,6 +711,9 @@ func (c chartWindow) legacyBars(out *chartSeries, feed string) (map[string]float
 	missing := 0
 	for _, r := range rows {
 		d := str(r[1])
+		if !includeHead && (d >= c.day || d < p["start_date"] || r[0] != c.code) {
+			continue
+		}
 		if len(d) != 8 || d > end || d <= prev || str(r[0]) != c.code {
 			return nil, 0, fmt.Errorf("日线标的、日期或顺序异常")
 		}

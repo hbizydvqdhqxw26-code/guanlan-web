@@ -875,3 +875,21 @@ func TestScreenRecurrenceIndependentOfWarmupLength(t *testing.T) {
 		}
 	}
 }
+
+func ptrNonNegOrNaN(p *float64) float64 {
+	if p == nil || *p < 0 || math.IsNaN(*p) || math.IsInf(*p, 0) {
+		return math.NaN()
+	}
+	return *p
+}
+
+// Full-family oracle for checking lazy formula evaluation.
+func computeSourceIndicators(s *Series) map[string][]float64 {
+	turnover := evalIdent("turnover", s)
+	for i := range min(s.Len(), len(s.Suspended)) {
+		if s.suspendedAt(i) {
+			return computeSourceIndicatorsWithoutSuspensions(s, turnover, "")
+		}
+	}
+	return computeSourceIndicatorBarsWithAux(s, turnover, nil)
+}

@@ -18,24 +18,20 @@ func priceBands(day string) (table, error) {
 	})
 }
 
-// Explicit no-limit sentinel pairs from the three exchange feeds.
-// A missing or malformed limit row does not establish an unbounded session.
-func unbounded(row []any) bool {
+// Explicit exchange sentinels are not prices. An absent or malformed
+// pair is unknown and must not be classified as an unbounded session.
+func limitPrices(row []any) (up, down float64, free bool) {
 	if len(row) != 5 || !numberPresent(row[3]) || !numberPresent(row[4]) {
-		return false
+		return 0, 0, false
 	}
-	up, down := num(row[3]), num(row[4])
-	return (up == 999999.999 || up == 99999.999) && down == 0.01 || up == 99999.99 && down == 0
-}
-
-// Only unadjusted observations use the day's published stk_limit pair.
-// An unbounded session has no price at which a hit can be inferred.
-func limitPrices(row []any) (up, down float64) {
 	up, down = num(row[3]), num(row[4])
-	if !(up > down && down > 0) || unbounded(row) {
-		return 0, 0
+	if (up == 999999.999 || up == 99999.999) && down == 0.01 || up == 99999.99 && down == 0 {
+		return 0, 0, true
 	}
-	return up, down
+	if !(up > down && down > 0) {
+		return 0, 0, false
+	}
+	return up, down, false
 }
 
 // Missing high is not evidence against a hit. A confirmed hit survives a
@@ -135,10 +131,10 @@ func sessionKeys(step int, through string) []string {
 }
 
 type minuteState struct {
-	ref, up, down, high, amount                                              float64
-	open, low, shares, last                                                  float64
-	missingAmount, missingVolume, missingOpen, missingLow, missingHigh, free bool
-	prior                                                                    int
+	minutePoint
+	ref, up, down float64
+	free          bool
+	prior         int
 }
 
 const observationStep = 15
@@ -208,8 +204,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow) 
 	for _, row := range bands.Items {
 		if q := state[str(row[0])]; q != nil {
 			q.ref, _ = reference(nil, false, u.refs[str(row[0])])
-			q.up, q.down = limitPrices(row)
-			q.free = unbounded(row)
+			q.up, q.down, q.free = limitPrices(row)
 		}
 	}
 	if len(codes) == 0 || len(slots) == 0 {
@@ -308,10 +303,10 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow) 
 		result.Received = max(result.Received, receivedAt[timeKey])
 		r["marketAt"], r["acquiredAt"] = iso(day)+" "+timeKey+":00", receivedAt[timeKey]
 		result.Rows = append(result.Rows, r)
-		result.Previous, result.Last = result.Last, make([]minutePoint, 0, len(codes))
+		result.Previous, result.Last = result.Last, result.Previous[:0]
 		for _, c := range codes {
 			if lastSeen[c] != "" {
-				result.Last = append(result.Last, state[c].point(c))
+				result.Last = append(result.Last, state[c].minutePoint)
 			}
 		}
 	}
@@ -319,7 +314,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow) 
 	if len(result.Rows) > 0 {
 		end := str(result.Rows[len(result.Rows)-1]["time"])
 		for c, k := range lastSeen {
-			if k < end && state[c].last > 0 {
+			if k < end && state[c].Close > 0 {
 				if result.RawTimes == nil {
 					result.RawTimes = map[string]string{}
 				}
@@ -392,10 +387,11 @@ func (r *processResult) mergeBJClose(codes []string, last map[string]minutePoint
 			if tail == nil {
 				continue
 			}
-			var merged minuteState
-			merged.resume(last[code])
+			merged := last[code]
+			merged.Code = code
 			merged.accumulate(readMinutePoint(tail))
-			last[code] = merged.point(code)
+			merged.setAverage()
+			last[code] = merged
 			if r.RawTimes == nil {
 				r.RawTimes = map[string]string{}
 			}
@@ -436,67 +432,57 @@ func (b minutePoint) zero() bool {
 	return b.Amount <= 0 && b.Shares <= 0 && !b.MissingAmount && !b.MissingVolume
 }
 
-func (q *minuteState) resume(pt minutePoint) {
-	q.missingHigh = pt.MissingHigh
-	q.amount, q.high, q.open, q.low, q.shares, q.last = pt.Amount, pt.High, pt.Open, pt.Low, pt.Shares, pt.Close
-	q.missingAmount, q.missingVolume, q.missingOpen, q.missingLow = pt.MissingAmount, pt.MissingVolume, pt.MissingOpen, pt.MissingLow
-}
-
-func (q *minuteState) point(code string) minutePoint {
-	return minutePoint{Code: code, Close: q.last, High: q.high, Open: q.open, Low: q.low, Amount: q.amount, Shares: q.shares,
-		MissingHigh: q.missingHigh, MissingAmount: q.missingAmount, MissingVolume: q.missingVolume, MissingOpen: q.missingOpen, MissingLow: q.missingLow}
-}
-
-func (q *minuteState) gap() {
-	q.missingHigh = true
-	q.missingVolume, q.missingAmount, q.missingLow = true, true, true
-	q.amount, q.shares, q.low = 0, 0, 0
-	if q.open == 0 {
-		q.missingOpen = true
+func (q *minutePoint) gap() {
+	q.average = 0
+	q.MissingHigh = true
+	q.MissingVolume, q.MissingAmount, q.MissingLow = true, true, true
+	q.Amount, q.Shares, q.Low = 0, 0, 0
+	if q.Open == 0 {
+		q.MissingOpen = true
 	}
 }
 
-func (q *minuteState) accumulate(b minutePoint) {
+func (q *minutePoint) accumulate(b minutePoint) {
 	if b.zero() {
 		return
 	}
 	if !b.MissingVolume && b.Shares == 0 && b.MissingAmount {
-		q.missingAmount = true
-		q.amount = 0
+		q.MissingAmount = true
+		q.Amount = 0
 		return
 	}
-	if q.open == 0 && !q.missingOpen {
+	if q.Open == 0 && !q.MissingOpen {
 		if b.Open > 0 {
-			q.open = b.Open
+			q.Open = b.Open
 		} else {
-			q.missingOpen = true
+			q.MissingOpen = true
 		}
 	}
 	if b.Low <= 0 {
-		q.missingLow = true
-		q.low = 0
+		q.MissingLow = true
+		q.Low = 0
 	}
-	if !q.missingLow && (q.low == 0 || b.Low < q.low) {
-		q.low = b.Low
+	if !q.MissingLow && (q.Low == 0 || b.Low < q.Low) {
+		q.Low = b.Low
 	}
 	if b.Close > 0 {
-		q.last = b.Close
+		q.Close = b.Close
 	}
 	if b.MissingHigh || b.High <= 0 || b.High < max(b.Close, b.Open) {
-		q.missingHigh = true
+		q.MissingHigh = true
 	}
-	q.high = max(q.high, b.High, b.Close, b.Open)
-	q.missingAmount = q.missingAmount || b.MissingAmount || b.Amount == 0 && b.Shares > 0
-	if q.missingAmount {
-		q.amount = 0
+	q.High = max(q.High, b.High, b.Close, b.Open)
+	q.MissingAmount = q.MissingAmount || b.MissingAmount || b.Amount == 0 && b.Shares > 0
+	if q.MissingAmount {
+		q.Amount = 0
 	} else {
-		q.amount += b.Amount
+		q.Amount += b.Amount
 	}
-	q.missingVolume = q.missingVolume || b.MissingVolume || b.Shares == 0 && b.Amount > 0
-	if q.missingVolume {
-		q.shares = 0
+	q.MissingVolume = q.MissingVolume || b.MissingVolume || b.Shares == 0 && b.Amount > 0
+	if q.MissingVolume {
+		q.Shares = 0
 	} else {
-		q.shares += b.Shares
+		q.Shares += b.Shares
 	}
 }
 
@@ -516,22 +502,21 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 	for c, q := range state {
 		b, ok := g[c]
 		if ok {
-			q.resume(b)
+			q.minutePoint = b
 		}
-		b.Close = q.last
-		if q.amount <= 0 && !q.missingAmount || b.Close <= 0 {
+		if q.Amount <= 0 && !q.MissingAmount || q.Close <= 0 {
 			continue
 		}
-		row := quote{NoPct: q.ref <= 0, Amount: q.amount}
+		row := quote{NoPct: q.ref <= 0, Amount: q.Amount}
 		if !row.NoPct {
-			row.Pct = pct(b.Close, q.ref)
+			row.Pct = pct(q.Close, q.ref)
 		}
 		rows = append(rows, row)
 		if q.prior > 0 && !row.NoPct {
 			sum += row.Pct
 			yCount++
 		}
-		prices := q.point(c).prices()
+		prices := q.prices()
 		prices.retained = !ok
 		e := prices.events(q.up, q.down, q.free)
 		if q.free || e.upper == nil {

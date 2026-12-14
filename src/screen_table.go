@@ -447,7 +447,8 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 	page := hits[start:min(len(hits), start+spec.limit)]
 	rows := make([]obj, 0, len(page))
 	for _, h := range page {
-		rows = append(rows, facts.cells(h.row, spec.fields))
+		cells, _ := facts.cells(h.row, spec.fields)
+		rows = append(rows, cells)
 	}
 	meta := point.observation(point.live(), rows)
 	meta["cutoff"], meta["anchor"] = point.until, point.anchor
@@ -457,7 +458,7 @@ func screenTable(dates []string, day string, p url.Values) (obj, error) {
 		}
 	}
 	out["fields"], out["observation"] = spec.fields, meta
-	out["pageId"] = contentID(researchPage{day, meta, spec.fields, rows})
+	out["pageId"] = contentID(toJSON(researchPage{day, meta, spec.fields, rows}))
 	out["miss"] = total - len(hits) - unknown
 	out["rows"], out["count"], out["unknown"] = rows, len(hits), unknown
 	return out, nil

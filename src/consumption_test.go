@@ -122,7 +122,7 @@ func TestListingDayWithoutPrefix(t *testing.T) {
 	for _, period := range []string{"101", "102", "103"} {
 		c := chartWindow{day: day, code: code, anchor: prev, until: "11:00", period: period, live: true, adjust: "qfq",
 			tick: quote{Code: code, stamp: "11:00:02", FirstDay: true, Prev: 32.52, Open: 47, High: 48, Low: 46, Close: 47.08, Vol: 10, Amount: 47080}}
-		d, e := c.daily()
+		d, e := c.daily(nil)
 		if e != nil || len(d.bars) != 1 || d.bars[0].Close != 47.08 {
 			t.Error(period, d.bars, e)
 		}
@@ -266,7 +266,7 @@ func TestReplayKeepsPricesWhenAmountMissing(t *testing.T) {
 		if r["up"] != 1 || r["atUp"] != 1 {
 			t.Fatal(r)
 		}
-		if r["members"] != nil || r["detail"] != nil || state[code].missingAmount != (i > 0) || state[code].amount != []float64{50, 0, 0}[i] {
+		if r["members"] != nil || r["detail"] != nil || state[code].MissingAmount != (i > 0) || state[code].Amount != []float64{50, 0, 0}[i] {
 			t.Fatal("incorrect cumulative amount", r)
 		}
 	}

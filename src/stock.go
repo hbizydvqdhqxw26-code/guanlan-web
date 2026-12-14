@@ -49,7 +49,7 @@ func stock(dates []string, day, code string, p url.Values) (obj, error) {
 		if prev := s.PrevClose[i]; prev > 0 {
 			b["prev"] = prev
 		}
-		c.describeCandle(b, i, r, s.PrevClose[i])
+		c.describeCandle(b, i, r, s.PrevClose[i], data.listed)
 		bars[i] = b
 	}
 	if err := deskLines(s, bars); err != nil {
@@ -71,12 +71,7 @@ func stock(dates []string, day, code string, p url.Values) (obj, error) {
 // Reuse pool enrichment if the day is already published. Never start or
 // wait for pool, sector or breadth calculations to read a single quote.
 func stockQuote(day, code string) obj {
-	mu.Lock()
-	var ready *dayData
-	if e := mem["day"+day]; e != nil && e.err == nil && time.Now().Before(e.until) {
-		ready, _ = e.data.(*dayData)
-	}
-	mu.Unlock()
+	ready, _ := published[*dayData]("day" + day)
 	if ready != nil {
 		if i, ok := ready.ByCode[code]; ok {
 			return ready.Rows[i].view()
@@ -120,7 +115,11 @@ func deskLines(s *studies.Series, bars []obj) error {
 }
 
 func addOfficialClose(out obj, day, code string) {
-	if r := dailyRecord(day, code); r != nil {
+	if d, ok := published[*dayData]("day" + day); ok && d != nil {
+		if i, found := d.ByCode[code]; found && d.Rows[i].Close > 0 {
+			out["officialClose"] = d.Rows[i].Close
+		}
+	} else if r := dailyRecord(day, code); r != nil {
 		out["officialClose"] = r[5]
 	}
 }

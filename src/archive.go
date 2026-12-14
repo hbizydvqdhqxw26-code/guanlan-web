@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-func contentID(v any) string {
-	h := sha256.Sum256(toJSON(v))
+func contentID(data []byte) string {
+	h := sha256.Sum256(data)
 	return fmt.Sprintf("%x", h[:16])
 }
 
@@ -37,7 +37,7 @@ func (f *frame) observation(live bool, values any) obj {
 		}
 	}
 	if version == "" {
-		version = contentID([]any{kind, f.date, clock, values})
+		version = contentID(toJSON([]any{kind, f.date, clock, values}))
 	}
 	meta := obj{"kind": kind, "source": source, "version": version}
 	if len(f.date) == 8 && clock != "" {
@@ -63,8 +63,9 @@ func (p researchPage) store(id string) (obj, error) {
 	if e != nil {
 		return nil, e
 	}
+	data := toJSON(p)
 	if !slices.Contains([]string{"original", "close", "closing", "reconstruction"}, str(p.Observation["kind"])) || str(p.Observation["source"]) == "" ||
-		!strings.HasPrefix(str(p.Observation["marketAt"]), iso(p.Date)+" ") || len(p.Rows) == 0 || len(p.Rows) > 6000 || !slices.Contains(p.Fields, "code") || str(p.Observation["version"]) == "" || id != contentID(p) {
+		!strings.HasPrefix(str(p.Observation["marketAt"]), iso(p.Date)+" ") || len(p.Rows) == 0 || len(p.Rows) > 6000 || !slices.Contains(p.Fields, "code") || str(p.Observation["version"]) == "" || id != contentID(data) {
 		return nil, fmt.Errorf("研究截面缺少字段、原始时点或版本已变化")
 	}
 	codes := map[string]bool{}
@@ -80,7 +81,7 @@ func (p researchPage) store(id string) (obj, error) {
 	}
 	path := filepath.Join(root, id+".json")
 	if _, e = readSample(path, id); os.IsNotExist(e) {
-		e = writeAtomicFile(path, toJSON(p))
+		e = writeAtomicFile(path, data)
 	}
 	if e != nil {
 		return nil, e
@@ -130,7 +131,7 @@ func readSample(path, id string) (researchPage, error) {
 	if e != nil {
 		return sample, e
 	}
-	if json.Unmarshal(data, &sample) != nil || contentID(sample) != id {
+	if json.Unmarshal(data, &sample) != nil || contentID(toJSON(sample)) != id {
 		return sample, fmt.Errorf("研究截面校验失败")
 	}
 	return sample, nil

@@ -122,6 +122,7 @@ type scanPrefix struct {
 	buffer          *studies.BarBuffer
 	base            float64
 	start, through  uint32
+	checked         uint32 // fields verified through this prefix, never inferred from numeric output
 	length, missing int
 	adjusted        bool
 }
@@ -215,22 +216,29 @@ func (q *scanInputs) bind(code string, s *studies.Series, n int) error {
 	return warning
 }
 
-func (q *scanInputs) evaluate(s tableRequest, r *securityRow) (int, int, string, error) {
+func (q *scanInputs) evaluate(s tableRequest, r *securityRow, gaps historyGaps) (int, int, string, error) {
 	b := q.book
 	p := s.plan
 	code := identifier(b.index.Aliases, r.Code)
 	start := b.start(code, dateID(r.listed))
 	head := observationBar(r)
-	current := head.input()
-	scaleBar(&current, 1)
 	base := 1.
+	mask := p.columns
 	if p.prices {
+		mask |= 1 << histFactor
 		if q.factors != nil {
 			base = q.factors[code]
 		} else {
 			pts, e := b.points(code, dateID(r.date), dateID(r.date))
 			if e != nil {
 				return 0, 0, "", e
+			}
+			if gaps != nil && r.Close > 0 {
+				factor := emptyPoint(dateID(r.date))
+				if len(pts) > 0 {
+					factor = pts[0]
+				}
+				gaps.check(code, factor, 1<<histFactor)
 			}
 			base = 0
 			if len(pts) > 0 && (!math.IsNaN(pts[0].V[histFactor]) || pts[0].Flags&(1<<histFactor) != 0) {
@@ -257,6 +265,11 @@ func (q *scanInputs) evaluate(s tableRequest, r *securityRow) (int, int, string,
 		defer cache.mu.Unlock()
 	}
 	reusable := cache.buffer != nil && cache.adjusted == p.prices && cache.base == base && cache.start == start && cache.through <= q.end && b.matches(code, cache.through, cache.book)
+	// Check the same points that feed the formulas. A different formula may
+	// need columns an earlier scan never checked, even on an unchanged book.
+	if gaps != nil && mask&^cache.checked != 0 {
+		reusable = false
+	}
 	action := "reused"
 	if !reusable || cache.through < q.end {
 		from := start
@@ -282,6 +295,18 @@ func (q *scanInputs) evaluate(s tableRequest, r *securityRow) (int, int, string,
 				}
 				want *= 2
 			}
+		}
+		if gaps != nil {
+			for _, pt := range pts {
+				gaps.check(code, pt, mask)
+			}
+			if len(gaps) > 0 {
+				return 0, 0, "", nil
+			}
+		}
+		cache.checked = 0
+		if gaps != nil {
+			cache.checked = mask
 		}
 		if !reusable {
 			slack := 1
@@ -313,7 +338,12 @@ func (q *scanInputs) evaluate(s tableRequest, r *securityRow) (int, int, string,
 		cache.adjusted = p.prices
 		cache.base, cache.start, cache.through = base, start, q.end
 	}
+	if len(gaps) > 0 {
+		return 0, 0, "", nil
+	}
 	cache.book = b
+	current := head.input()
+	scaleBar(&current, 1)
 	cache.buffer.Put(cache.length, current)
 	view := cache.buffer.View(cache.length + 1)
 	view.IsZT[cache.length], view.IsDT[cache.length] = head.up, head.down
@@ -331,42 +361,70 @@ type scanResult struct {
 	actions       map[string]int
 }
 
-func (q *scanInputs) run(s tableRequest, rows []*securityRow) (scanResult, error) {
+func (q *scanInputs) run(s tableRequest, rows []*securityRow, dates []string) (scanResult, error) {
 	result := scanResult{cells: make(map[string]obj, len(rows)), actions: map[string]int{}}
 	var warning error
-	var mu sync.Mutex
-	jobs := make(chan *securityRow)
-	var wg sync.WaitGroup
-	for range min(6, len(rows)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for r := range jobs {
-				copyRow := *r
-				copyRow.extra = maps.Clone(r.extra)
-				n, missing, action, e := q.evaluate(s, &copyRow)
-				for k := range r.extra {
-					delete(copyRow.extra, k)
+	// Collect only rows needing a repair. Keep the shared fetch budget and
+	// avoid retaining an entire market of daily points between passes.
+	gaps := historyGaps{}
+	var pending []*securityRow
+	pass := func(rows []*securityRow) {
+		var mu sync.Mutex
+		jobs := make(chan *securityRow)
+		var wg sync.WaitGroup
+		for range min(6, len(rows)) {
+			wg.Go(func() {
+				for r := range jobs {
+					copyRow := *r
+					copyRow.extra = maps.Clone(r.extra)
+					var need historyGaps
+					if gaps != nil {
+						need = historyGaps{}
+					}
+					n, missing, action, e := q.evaluate(s, &copyRow, need)
+					for k := range r.extra {
+						delete(copyRow.extra, k)
+					}
+					mu.Lock()
+					if len(need) > 0 && e == nil {
+						for k, days := range need {
+							gaps[k] = append(gaps[k], days...)
+						}
+						pending = append(pending, r)
+						mu.Unlock()
+						continue
+					}
+					if e != nil {
+						warning = fmt.Errorf("%s 历史输入: %w", r.Code, e)
+					}
+					result.cells[r.Code] = copyRow.extra
+					result.bars += n
+					if missing > 0 {
+						result.missing++
+					}
+					result.actions[action]++
+					mu.Unlock()
 				}
-				mu.Lock()
-				if e != nil {
-					warning = fmt.Errorf("%s 历史输入: %w", r.Code, e)
-				}
-				result.cells[r.Code] = copyRow.extra
-				result.bars += n
-				if missing > 0 {
-					result.missing++
-				}
-				result.actions[action]++
-				mu.Unlock()
-			}
-		}()
+			})
+		}
+		for _, r := range rows {
+			jobs <- r
+		}
+		close(jobs)
+		wg.Wait()
 	}
-	for _, r := range rows {
-		jobs <- r
+	pass(rows)
+	if len(pending) > 0 {
+		fresh, err := gaps.fill(q.book)
+		if err != nil {
+			warning = err
+		}
+		if fresh != q.book {
+			q.book = fresh.withSessions(dates, pending[0].date)
+		}
+		gaps = nil
+		pass(pending)
 	}
-	close(jobs)
-	wg.Wait()
 	return result, warning
 }
 
@@ -414,7 +472,8 @@ func (c chartWindow) indexedBars(out *chartSeries, b *historyBook) (map[string]f
 	code := identifier(b.index.Aliases, c.code)
 	var listed uint32
 	if u, e := identities(c.day); e == nil {
-		listed = dateID(u.listDates[code])
+		out.listed = u.listDates[code]
+		listed = dateID(out.listed)
 	} else {
 		out.note += "上市日期未核对，按已取得的证券历史起点读取。"
 	}

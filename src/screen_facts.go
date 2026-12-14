@@ -122,19 +122,7 @@ func (t *tableFacts) attachMarket(dates []string, s tableRequest, rows []*securi
 			out["fundError"] = err.Error()
 		}
 	}
-	free := map[string]bool{}
 	prices := s.anyOf("is_zt", "is_dt", "touched", "opened") || s.plan.events
-	if prices {
-		bands := t.u.bands
-		if !t.live() && len(bands.Items) == 0 {
-			bands, _ = priceBands(t.date)
-		}
-		for _, v := range bands.Items {
-			if unbounded(v) {
-				free[str(v[0])] = true
-			}
-		}
-	}
 	changes := s.anyOf("delta_pct", "delta_amount", "relative", "delta_relative")
 	for _, r := range rows {
 		c := r.Code
@@ -145,7 +133,7 @@ func (t *tableFacts) attachMarket(dates []string, s tableRequest, rows []*securi
 			x["delta_pct"], x["delta_amount"], x["relative"], x["delta_relative"] = v["deltaPct"], v["deltaAmount"], v["relative"], v["deltaRelative"]
 		}
 		if prices {
-			e := r.events(r.up, r.down, free[c])
+			e := r.events(r.up, r.down, t.free[c])
 			x["is_zt"], x["is_dt"], x["touched"], x["opened"] = e.upper, e.lower, e.touched, e.opened
 		}
 		if prev.rows != nil {
