@@ -508,6 +508,7 @@ func (q *quoteFeed) collect(day, prev, phase string, meta obj) (*frame, error) {
 			if err == nil {
 				raw, err = fetchBatch(slices.Sorted(maps.Keys(u.listed)), direct, slices.Collect(maps.Keys(u.suspended))...)
 			}
+			elapsed := time.Since(start)
 			at := now()
 			verified := verifyClock(raw, 2, at)
 			return func() {
@@ -516,7 +517,7 @@ func (q *quoteFeed) collect(day, prev, phase string, meta obj) (*frame, error) {
 					meta["clockWaitMs"] = verified.Sub(at).Milliseconds()
 				}
 				r.u, r.raw, r.stockErr, r.stockReady, r.received = u, raw, err, true, at
-				meta["stockMs"] = at.Sub(start).Milliseconds()
+				meta["stockMs"] = elapsed.Milliseconds()
 				if err != nil {
 					meta["stockError"] = err.Error()
 				}
@@ -529,6 +530,7 @@ func (q *quoteFeed) collect(day, prev, phase string, meta obj) (*frame, error) {
 		func() delivery {
 			start := time.Now()
 			idx, err := direct("rt_idx_k", params{"ts_code": idxCodes}, idxFields)
+			elapsed := time.Since(start)
 			at := now()
 			if err == nil {
 				idx, err = checkIndex(idx, day, phase, verifyClock(idx, 1, at))
@@ -536,7 +538,7 @@ func (q *quoteFeed) collect(day, prev, phase string, meta obj) (*frame, error) {
 				idx = table{}
 			}
 			return func() {
-				meta["indexMs"] = at.Sub(start).Milliseconds()
+				meta["indexMs"] = elapsed.Milliseconds()
 				if err != nil {
 					meta["indexError"] = err.Error()
 				}
@@ -686,6 +688,7 @@ func mergeIndices(old, next table) table {
 }
 
 func (r *quoteRound) project() (*frame, error) {
+	wall := time.Now()
 	st := now()
 	stamp := st.Format("2006-01-02 15:04:05.000000000")
 	f, e := r.stocks()
@@ -731,7 +734,7 @@ func (r *quoteRound) project() (*frame, error) {
 		}
 	}
 	f.digest = sha256.Sum256(toJSON([]any{f.stockDigest, f.factDigest, r.idx.Items}))
-	r.meta["computeMs"] = time.Since(st).Milliseconds()
+	r.meta["computeMs"] = time.Since(wall).Milliseconds()
 	if tm, err := time.ParseInLocation(time.DateTime, iso(r.day)+" "+f.end, sh); err == nil {
 		r.meta["sourceAgeMs"] = st.Sub(tm).Milliseconds()
 		r.meta["spanSeconds"] = clockSec(f.end) - clockSec(f.start)
@@ -999,11 +1002,12 @@ func (q *quoteFeed) due(phase, day string, at time.Time) bool {
 }
 
 func (q *quoteFeed) step() time.Duration {
+	began := time.Now()
 	start := now()
 	days, e := calendar()
 	info := obj{"started": start.Format(time.DateTime)}
 	if e != nil {
-		return q.finish(nil, e, info, time.Since(start))
+		return q.finish(nil, e, info, time.Since(began))
 	}
 	s := session(days)
 	phase := str(s["phase"])

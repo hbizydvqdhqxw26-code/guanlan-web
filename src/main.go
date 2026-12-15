@@ -379,12 +379,12 @@ func api(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Write(b)
 }
-func serve() error {
+func serve(dataName string) error {
 	exe, e := os.Executable()
 	if e != nil {
 		return e
 	}
-	dir = filepath.Join(filepath.Dir(exe), "data")
+	dir = filepath.Join(filepath.Dir(exe), dataName)
 	if e = os.MkdirAll(dir, 0700); e != nil {
 		return e
 	}
@@ -423,6 +423,14 @@ func serve() error {
 	return s.Serve(ln)
 }
 func main() {
+	// A check process has its own CLI target, data and loopback-only input.
+	// No HTTP handler or environment variable can enable this on a running service.
+	if len(os.Args) > 1 && os.Args[1] == "check" {
+		if err := checkCommand(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) < 2 || os.Args[1] == "serve" {
 		var cfg string
 		if len(os.Args) == 3 {
@@ -431,14 +439,18 @@ func main() {
 		if e := configure(cfg); e != nil {
 			log.Fatal(e)
 		}
-		if e := serve(); e != nil {
+		if e := serve("data"); e != nil {
 			log.Fatal(e)
 		}
 		return
 	}
-	route := os.Args[1]
+	command(os.Args[1:])
+}
+
+func command(args []string) {
+	route := args[0]
 	if route == "history-data" {
-		if e := historyCLI(os.Args[2:]); e != nil {
+		if e := historyCLI(args[1:]); e != nil {
 			log.Fatal(e)
 		}
 		return
@@ -448,7 +460,7 @@ func main() {
 		return
 	}
 	p := url.Values{}
-	for _, v := range os.Args[2:] {
+	for _, v := range args[1:] {
 		k, s, ok := strings.Cut(v, "=")
 		if !ok {
 			log.Fatal("参数形式为 字段=值")
