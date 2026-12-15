@@ -2,6 +2,7 @@
 // 只放类型：取数在各面板的 projection.ts，这里供 core/backend.ts 与 mock 共用。
 
 export interface IntradayPulseRowWire {
+  step?: number
   expected?: number
   total?: number
   sampleOnly?: boolean

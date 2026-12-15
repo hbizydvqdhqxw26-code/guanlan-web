@@ -205,7 +205,7 @@ export function ConstituentsView({panel}: PanelProps) {
     {mainMin: COLS[0].min},
   ), [sortKey])
   const view = colView(columnPlan, tableW)
-  const cols = COLS.filter(c => view.visible.has(c.key) && (feed.anchor===memberDay||!['mainNetInflow','mainNetInflowPct','turnoverRate','volumeRatio','flowMarketCap'].includes(c.key)))
+  const cols = COLS.filter(c => view.visible.has(c.key))
   const sortHidden = !cols.some(c => c.sortable && c.key === sortKey)
   const status = page?.status ?? null
   const keepSummaryVisible = h >= 310 && w >= 310
@@ -237,10 +237,11 @@ export function ConstituentsView({panel}: PanelProps) {
   ) : (
     <InlineCitation
       tone={status === 'partial' || updated === '—' ? 'warn' : 'muted'}
-      label={footProvenance(providerLabel, updated === '—' ? null : updated)}
+      label={footProvenance(providerLabel?.replace(/^Tushare dc_member · /, '') ?? null, updated === '—' ? null : updated)}
       heading={`${sector?.name ?? '板块'}成分股依据`}
       badge={status === 'partial' ? '部分返回' : '完整快照'}
       facts={[
+        {label: '行情版本', value: feed.quoteVersion || '未记录'},
         {label: '数据通道', value: providerLabel ?? '来源未记录'},
         {label: '数据时刻', value: updated === '—' ? '时点未知' : `${timePrefix} ${updated}`},
         {label: '样本覆盖', value: `已取 ${rows.length} / 源共 ${page.sourceTotal ?? '—'} 只`},

@@ -1,5 +1,6 @@
+import {useLayoutEffect, useRef, useState} from 'react'
 import {cn} from '../lib/cn'
-import {fitDomain, lastKnown, linePath, SESSION_MINUTES, symmetricDomain, zeroY, type SeriesPoint} from './series'
+import {displaySeries, isolatedPoints, fitDomain, lastKnown, linePath, SESSION_MINUTES, symmetricDomain, zeroY, type SeriesPoint} from './series'
 
 // 上下几张共用时间轴的小图（《看板信息架构》第一、三节：不用双纵轴）。
 // 典型用法：上面分时涨幅、下面主力累计——两条线的交叉没有意义，所以分开画，各有各的纵轴，
@@ -39,7 +40,6 @@ export interface StackedRow {
   aside?: string
 }
 
-const W = 480
 const H = 64
 
 function tone(v: number | null): string {
@@ -48,21 +48,39 @@ function tone(v: number | null): string {
 }
 
 export function StackedSeries({rows, className, chartH = 52}: {rows: readonly StackedRow[]; className?: string; chartH?: number}) {
+  const host = useRef<HTMLDivElement>(null)
+  const [W, setWidth] = useState(480)
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setWidth(Math.round(entry.contentRect.width))
+    })
+    if (host.current) observer.observe(host.current)
+    return () => observer.disconnect()
+  }, [])
   return (
-    <div className={cn('flex flex-col', className)}>
+    <div ref={host} className={cn('flex flex-col', className)}>
       {rows.map(r => {
         const lines: readonly StackedLine[] = r.lines ?? [{key: 'main', label: '', points: r.points, cls: ''}]
         const values = [...lines.flatMap(l => l.points.map(p => p.y)), ...(r.ref ?? []).map(p => p.y)]
         const {lo, hi} = r.domain === 'fit' ? fitDomain(values) : symmetricDomain(values, r.minHalf ?? 1)
-        const paths = lines.map(l => ({...l, d: linePath(l.points, W, H, lo, hi, SESSION_MINUTES)}))
-        const refD = r.ref ? linePath(r.ref, W, H, lo, hi, SESSION_MINUTES) : ''
-        const has = paths.some(p => p.d)
+        const paths = lines.map(l => {
+          const points = displaySeries(l.points, W)
+          const range = points.map(pt => {
+            if (pt.low == null || pt.high == null) return ''
+            const y = (v:number) => (H*(hi-v)/(hi-lo)).toFixed(1)
+            return 'M' + (pt.x*W/SESSION_MINUTES).toFixed(1) + ',' + y(pt.low) + 'V' + y(pt.high)
+          }).join('')
+          return {...l, range, points, d: linePath(points, W, H, lo, hi, SESSION_MINUTES)}
+        })
+        const ref = displaySeries(r.ref ?? [], W)
+        const refD = r.ref ? linePath(ref, W, H, lo, hi, SESSION_MINUTES) : ''
+        const has = refD || paths.some(p => p.d)
         const single = !r.lines
         const lastV = single ? lastKnown(r.points)?.y ?? null : null
         const zero = r.domain !== 'fit' || (lo < 0 && hi > 0)
         return (
           <div key={r.key} className="border-b border-inner py-1 last:border-b-0">
-            <div className="flex min-w-0 items-baseline gap-2 text-[11px] leading-[16px]">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[11px] leading-[16px]">
               <span className="flex-none text-faint">{r.label}</span>
               {single ? (
                 <span className={cn('num', r.domain === 'fit' ? 'text-fg' : tone(lastV))}>{lastV == null ? '—' : r.format(lastV)}</span>
@@ -92,6 +110,10 @@ export function StackedSeries({rows, className, chartH = 52}: {rows: readonly St
                 {zero && <line x1="0" x2={W} y1={zeroY(H, lo, hi)} y2={zeroY(H, lo, hi)} className="stroke-[var(--line)]" strokeWidth="1" vectorEffect="non-scaling-stroke" />}
                 <line x1={W / 2} x2={W / 2} y1="0" y2={H} className="stroke-[var(--inner-line)]" strokeWidth="1" vectorEffect="non-scaling-stroke" strokeDasharray="2 3" />
                 {refD && <path d={refD} fill="none" className="stroke-[var(--faint)]" strokeWidth="1" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />}
+                {[...paths, {key: 'ref', points: ref, cls: 'text-faint'}].map(p =>
+                  isolatedPoints(p.points, W, H, lo, hi).map((point, i) =>
+                    <circle key={p.key + i} cx={point.x} cy={point.y} r={1.65} className={p.cls} fill="currentColor"/>))}
+                {paths.map(p => p.range && <path key={'range'+p.key} d={p.range} className={p.cls} stroke="currentColor" opacity={0.42} vectorEffect="non-scaling-stroke" />)}
                 {paths.map(p => p.d && (
                   <path key={p.key} d={p.d} fill="none" stroke="currentColor" className={p.cls} strokeWidth="1.4" vectorEffect="non-scaling-stroke" />
                 ))}

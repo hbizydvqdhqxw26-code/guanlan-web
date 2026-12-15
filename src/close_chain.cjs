@@ -59,13 +59,13 @@ const ranked=tab.rows.find(r=>r.code==='300750.SZ')
   const funds=k>=(shuffled?4:3)
   const avg=k>=10?205:history?203.5:202
   assert.deepEqual([price('000001.SZ'),price('300750.SZ'),ix.close,minute.minuteClose,minute.rows.at(-1).avg,sent.ztCount,sent.yztCount],[a,b,index,line,avg,+pool,2],time)
-  if(k)assert(obs.observed.length)
+  if(k)assert(obs.lastObservation || obs.at)
   if(pool){
    const screen=await request('screen',{view:'table',fields:'code,in_zt,in_yzt,promoted,main_net',sort:'code',order:'asc'})
    assert.deepEqual(screen.rows.map(r=>r.promoted),[true,false])
    assert.equal(screen.rows[1].main_net,43210000)
-   if(a!==11)assert.equal(sent.zt[0].close,undefined)
-   if(k<8)assert.equal(sent.yzt.find(r=>r.code==='300750.SZ').pct,undefined)
+   assert.equal(sent.zt[0].close,a)
+   assert.equal(sent.yzt.find(r=>r.code==='300750.SZ').pct,(b-200)/2)
   }
   if(funds)assert.equal((await request('flow')).rows[0].net,43210000)
   if(history){
@@ -77,7 +77,8 @@ const ranked=tab.rows.find(r=>r.code==='300750.SZ')
    assert.equal(trend.indices[0].price,index)
    if(k>=3)assert.equal(trend.indices[0].points.at(-1)?.price,3998)
    else assert.equal(trend.indices[0].points.length,0)
-   assert.equal(trend.amount.last_time,undefined)
+   assert.equal(trend.amount.last_time,'15:00')
+   assert.equal(trend.amount.today_total,2468)
   }
   if(k>=9)assert.equal(sent.premium,7)
   const expected={

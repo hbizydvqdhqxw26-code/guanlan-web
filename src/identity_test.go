@@ -14,6 +14,9 @@ import (
 type identityTables map[string]table
 
 func (tables identityTables) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == "GET" {
+		return nil, fmt.Errorf("no Beijing fixture")
+	}
 	defer req.Body.Close()
 	var query struct {
 		Name   string `json:"api_name"`

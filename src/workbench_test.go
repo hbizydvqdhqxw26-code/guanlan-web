@@ -11,9 +11,9 @@ import (
 )
 
 func TestMemberBands(t *testing.T) {
-	rows := []obj{{"change_pct": -7.01}, {"change_pct": -7.0}, {"change_pct": -3.0}, {"change_pct": 0.0}, {"change_pct": 3.0}, {"change_pct": 7.0}, {"change_pct": 7.01}, {}}
+	rows := []obj{{"change_pct": -7.01}, {"change_pct": -7.0}, {"change_pct": -3.0}, {"change_pct": 0.0}, {"change_pct": 3.0}, {"change_pct": 7.0}, {"change_pct": 7.01, "updated": false, "comparable": true}, {}, {"change_pct": 2., "comparable": false}}
 	d := memberDistribution(rows)
-	if d["bins"] != [7]int{1, 1, 1, 1, 1, 1, 1} || d["missing"] != 1 || d["median"] != 0.0 || rows[7]["band"] != nil {
+	if d["bins"] != [7]int{1, 1, 1, 1, 1, 1, 1} || d["missing"] != 2 || d["median"] != 0.0 || rows[7]["band"] != nil {
 		t.Fatal(d)
 	}
 	for i, r := range rows[:7] {

@@ -17,7 +17,7 @@ import (
 )
 
 func sampleFrame(at string, n byte) *frame {
-	return &frame{depth: map[string]l1{"300750.SZ": {Time: "2026-12-11 " + at}}, at: at, date: "20261211", end: at, stats: obj{"median": float64(n)}, rows: []quote{{Code: "300750.SZ", Pct: float64(n), Amount: float64(n) * 100}}, digest: [32]byte{n}}
+	return &frame{depth: map[string]l1{"300750.SZ": {Time: "2026-12-11 " + at}}, at: at, date: "20261211", end: at, stats: obj{"median": float64(n)}, rows: []quote{{Code: "300750.SZ", Close: 200, Pct: float64(n), Amount: float64(n) * 100}}, digest: [32]byte{n}}
 }
 func TestPublishAndRecovery(t *testing.T) {
 	q := quoteFeed{changed: make(chan struct{})}

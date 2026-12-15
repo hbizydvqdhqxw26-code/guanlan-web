@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"embed"
 	"errors"
@@ -193,6 +194,13 @@ func query(route string, p url.Values) (any, error) {
 	if route == "pulse" || route == "cycle" || route == "trend" {
 		detail := p.Get("panels") == "1"
 		p.Del("panels")
+		if route == "pulse" && detail {
+			selection, err := pulseSelection(dates, day, p)
+			if err != nil {
+				return nil, err
+			}
+			return panelPulse(selection, dates, p.Get("side")), nil
+		}
 		v, e := observeAt(dates, day, p, route == "trend")
 		if e != nil {
 			return nil, e
@@ -221,16 +229,6 @@ func query(route string, p url.Values) (any, error) {
 		if err == nil && q["observation"] == nil {
 			q["observation"] = v["observation"]
 		}
-		if detail && err == nil {
-			points := []obj{}
-			for _, x := range q["rows"].([]obj) {
-				if x["median"] != nil {
-					points = append(points, x)
-				}
-			}
-			q["rows"] = points
-			delete(q, "last")
-		}
 		return q, err
 	}
 	if day == "" {
@@ -250,22 +248,29 @@ func query(route string, p url.Values) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		d, e := closingQuotes(day)
+		selection := url.Values{"view": {"stocks"}}
+		if stamp := p.Get("asof"); stamp != "" {
+			selection.Set("asof", stamp)
+		}
+		point, e := selectDeskObservation(dates, day, selection)
+		if e != nil {
+			return nil, e
+		}
+		t, e := point.section()
 		if e != nil {
 			return nil, e
 		}
 		rows := []obj{}
 		for _, c := range codes {
-			if i, ok := d.ByCode[c]; ok {
-				q := d.Rows[i]
-				r := q.view()
-				q.describeClose(day, r)
-				rows = append(rows, r)
-			} else {
-				rows = append(rows, obj{"code": c, "name": "暂无当日行情"})
+			row := t.row(c)
+			q := t.display(row)
+			r := t.deskRow(row, false)
+			if q.Close > 0 {
+				maps.Copy(r, q.view())
 			}
+			rows = append(rows, r)
 		}
-		return obj{"date": day, "codes": codes, "rows": rows, "sampleOnly": d.Summary["sampleOnly"] == true}, nil
+		return obj{"date": day, "codes": codes, "rows": rows, "quoteVersion": point.version(), "sampleOnly": point.stats["sampleOnly"] == true}, nil
 	case "market", "sectors":
 		if g := p.Get("group"); route == "sectors" && g != "" && g != "theme" && g != "basic" {
 			return boardList(day, g)
@@ -363,7 +368,16 @@ func api(w http.ResponseWriter, r *http.Request) {
 		}
 		v = body
 	}
-	w.Write(toJSON(v))
+	b := toJSON(v)
+	if e == nil && len(b) > 32768 && slices.ContainsFunc(strings.Split(r.Header.Get("Accept-Encoding"), ","), func(enc string) bool { return strings.TrimSpace(enc) == "gzip" }) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Add("Vary", "Accept-Encoding")
+		z, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+		_, _ = z.Write(b)
+		_ = z.Close()
+		return
+	}
+	w.Write(b)
 }
 func serve() error {
 	exe, e := os.Executable()

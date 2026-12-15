@@ -12,6 +12,7 @@ export interface MarketTrendPoint {
 
 /** Go data.IndexTrend：一个指数的当日分时。 */
 export interface MarketTrendIndex {
+  minuteError?: string
   provider?: string
   code: string
   name: string
@@ -57,6 +58,8 @@ export interface AmountTrend {
   last_time: string
   /** 当日分钟覆盖不全的原因。仅缺前一交易日时没有此项。 */
   today_incomplete?: string
+  curve_incomplete?: boolean
+  curve_end?: string
 }
 
 /** Go market.MarketTrend：大盘温度走势一屏（五个指数 + 两市成交额）。 */
@@ -165,7 +168,13 @@ export interface Observation {
   board?: string
 }
 
+export interface QuoteIssue { code:string; name?:string; reason:string; stamp?:string; previous?:string }
 export interface Snapshot {
+  coverageDetails?: QuoteIssue[]
+  lastDetails?: QuoteIssue[]
+  failedDetails?: QuoteIssue[]
+  lastCoverage?: { valid:number; expected:number; badTime:number }
+  lastObservation?: string
   observation?: Observation
   archiveError?: string
   observed?: Slot[]
@@ -191,7 +200,7 @@ export interface Snapshot {
     error?: string
     traded?: number
     amountCount?: number
-    coverage?: { expected: number; valid: number; comparable: number; firstDayReferences: number; state?: string; badTime?: number; truncated?: boolean }
+    coverage?: { expected: number; valid: number; comparable: number; firstDayReferences: number; suspended?: number; returned?: number; state?: string; badTime?: number; truncated?: boolean }
     total: number
     up: number
     flat: number
@@ -219,6 +228,7 @@ export interface Snapshot {
   }
 }
 export interface CycleDay {
+  sampleOnly?: boolean
   date: string
   up: number
   flat: number
@@ -267,6 +277,10 @@ interface Slot {
   total: number
 }
 export interface Process {
+  previousRows?: Slot[]
+  source?: string
+  previousSource?: string
+  previousError?: string
   date: string
   previous: string
   cutoff: string
@@ -333,7 +347,7 @@ const http = {
   observe: (p: Point) => get<Snapshot>('observe', { ...p, panels: '1' }),
   cycle: (p: Point) => get<Cycle>('cycle', { ...p, panels: '1' }),
   trend: (p: Point) => get<MarketTrend & { date: string; cutoff: string }>('trend', { ...p }),
-  pulse: (p: Point) => get<Process>('pulse', { ...p, panels: '1' }),
+  pulse: (p: Point, side?: 'today' | 'previous') => get<Process>('pulse', { ...p, panels: '1', side }),
   members: (p: Point, group: string) =>
     get<{ date: string; cutoff: string; rows: Stock[] }>('observe', { ...p, group }),
 }
@@ -343,6 +357,7 @@ export function backend() {
 
 export type BKConstituentsStatus = 'ok' | 'empty' | 'partial' | 'unavailable'
 export interface BKConstituentPacketRow extends QuoteTimes {
+  comparable?: boolean
   updated?: boolean
   band?: number
   code: string

@@ -189,6 +189,10 @@ func stockMinutes(codes []string, day string, step int) []minuteKey {
 	return keys
 }
 func marketProcess(day, through string, step int, bands table, prior []poolRow) (processResult, error) {
+	return processMinutes(day, through, step, bands, prior, false)
+}
+
+func processMinutes(day, through string, step int, bands table, prior []poolRow, localOnly bool) (processResult, error) {
 	slots := sessionKeys(step, through)
 	u, err := identities(day)
 	if err != nil {
@@ -226,7 +230,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow) 
 	errs := make([]error, len(batches))
 	load := func(i int) {
 		keys := stockMinutes(batches[i], day, step)
-		data[i], incomplete[i], errs[i] = readMinuteAssets(keys, minuteRead{from: "09:00", through: through, batch: true})
+		data[i], incomplete[i], errs[i] = readMinuteAssets(keys, minuteRead{from: "09:00", through: through, batch: true, localOnly: localOnly})
 	}
 	for i := 0; i < len(batches); i += 4 {
 		var jobs []func()
@@ -267,7 +271,7 @@ func marketProcess(day, through string, step int, bands table, prior []poolRow) 
 		}
 	}
 	if step == observationStep && through == "15:00" {
-		receivedAt[through] = max(receivedAt[through], result.mergeBJClose(codes, grid[through], u.suspended))
+		receivedAt[through] = max(receivedAt[through], result.mergeBJClose(codes, grid[through], u.suspended, localOnly))
 	}
 	// Only actual intervals produce observations. A missing bar makes
 	// cumulative fields unknown, but does not erase a preceding price.
@@ -349,7 +353,7 @@ func readMinutePoint(bar []any) minutePoint {
 
 // The 15:00 quarter-hour bar already contains regular trades. Only the
 // separately timestamped auction can extend it, never a whole later bar.
-func (r *processResult) mergeBJClose(codes []string, last map[string]minutePoint, suspended map[string]bool) string {
+func (r *processResult) mergeBJClose(codes []string, last map[string]minutePoint, suspended map[string]bool, localOnly ...bool) string {
 	received := ""
 	var eligible []string
 	for _, code := range codes {
@@ -365,7 +369,7 @@ func (r *processResult) mergeBJClose(codes []string, last map[string]minutePoint
 		end := iso(r.Date) + " " + minuteEnd("stk_mins", batch[0], "1", r.Through) + ":00"
 		r.Batches++
 		keys := stockMinutes(batch, r.Date, 1)
-		assets, partial, err := readMinuteAssets(keys, minuteRead{from: r.Through, through: r.Through, batch: true})
+		assets, partial, err := readMinuteAssets(keys, minuteRead{from: r.Through, through: r.Through, batch: true, localOnly: len(localOnly) > 0 && localOnly[0]})
 		if err != nil || partial {
 			r.Partial = true
 		}
@@ -504,7 +508,7 @@ func processMinute(key string, g map[string]minutePoint, state map[string]*minut
 		if ok {
 			q.minutePoint = b
 		}
-		if q.Amount <= 0 && !q.MissingAmount || q.Close <= 0 {
+		if !ok || q.Amount <= 0 && !q.MissingAmount || q.Close <= 0 {
 			continue
 		}
 		row := quote{NoPct: q.ref <= 0, Amount: q.Amount}

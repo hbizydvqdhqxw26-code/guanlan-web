@@ -144,16 +144,16 @@ export function BoardView({ panel }: PanelProps) {
               <PanelFoot
                 left={
                   sw
-                    ? '申万指数 · rt_sw_k'
+                    ? '申万指数'
                     : d.aggregate
-                      ? iso(d.anchor).slice(5) + ' 成分 · 相对全市场中位'
+                      ? <span title={d.quoteVersion ? '行情版本 ' + d.quoteVersion : undefined}>{iso(d.anchor).slice(5)} 成分 · 相对全市场中位</span>
                       : iso(d.anchor) + ' · 东财板块'
                 }
                 right={
                   sw
                     ? d.rows.length + ' 个指数'
                     : d.aggregate
-                      ? (d.compareFrom ? '对比 ' + d.compareFrom : '待比较') + ' · ' + n + '/' + d.rows.length
+                      ? (d.compareFrom ? '对比 ' + d.compareFrom : '有效板块') + ' · ' + n + '/' + d.rows.length
                       : n
                         ? '资金覆盖 ' + n + ' / ' + d.rows.length
                         : '缺资金 · 仅排行'

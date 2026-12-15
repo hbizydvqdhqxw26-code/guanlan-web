@@ -69,7 +69,7 @@ func (c chartWindow) developingBar() (studies.BarInput, string, error) {
 		return b, "rt_k " + q.stamp, nil
 	}
 	t, feed, err := readMinuteDay(c.code, c.day, c.until, c.live, c.index)
-	if err != nil {
+	if err != nil && len(t.Items) == 0 {
 		return studies.BarInput{}, "", err
 	}
 	b, err := c.aggregateMinutes(t)

@@ -62,22 +62,24 @@ export function useMarket(point: Point, blind: boolean, current: boolean) {
 
 export function usePulse(): FeedState<IntradayPulseWire> {
   const { snapshot } = useScene()
-  const { key, point, minute } = useResearchPoint('pulse')
-  const live = snapshot.data?.live || !!snapshot.data?.observed?.length
-  const process = useVersionedFeed<Process>(
-    live ? null : key, minute,
-    async () => ({ data: await backend().pulse(point) }),
+  const { key, point } = useResearchPoint('pulse')
+  const source = useVersionedFeed<Process>(
+    key, point.asof,
+    async () => ({ data: await backend().pulse(point, 'today') }),
     180000,
   )
-  // Live panels already share /observe. Only historical views request
-  // reconstructed interval bars. Never splice a tick into a closed bar.
-  const source = live ? snapshot : process
-  const p = source.data
+  const reference = useFeed<Process>(
+    key ? 'web:previousCurve:' + point.date : null,
+    async () => ({ data: await backend().pulse({date: point.date}, 'previous') }),
+    () => 0,
+    180000,
+  )
+  const p = source.data?.date === point.date ? source.data : reference.data?.date === point.date ? reference.data : null
   if (!p) return { ...source, data: null }
-  const rows = 'rows' in p ? p.rows : p.observed ?? []
-  const today = rows
-    .filter((x) => x.up != null)
-    .map((r) => ({
+  const prior = reference.data?.date === p.date && reference.data.previous === p.previous ? reference.data : null
+  const project = (rows: Process['rows'] | undefined, label?: string) =>
+    (rows ?? []).map((r) => ({
+      step: label === '实采' ? 1 : 15,
       time: r.time,
       total: r.total,
       expected: r.expected,
@@ -87,7 +89,7 @@ export function usePulse(): FeedState<IntradayPulseWire> {
       flat: r.flat,
       down: r.down,
       median: r.median,
-      amount_total: live ? r.amount ?? null : r.today,
+      amount_total: r.amount ?? r.today ?? null,
       sh_index_pct: r.indexPct ?? null,
       zt: r.atUp ?? null,
       zb: r.offHigh ?? null,
@@ -99,12 +101,14 @@ export function usePulse(): FeedState<IntradayPulseWire> {
   return {
     ...source,
     data: {
-      observed: live,
+      observed: p.source === '实采',
       trade_date: iso(p.date),
       prev_date: iso(p.previous),
       phase: snapshot.data?.phase ?? '',
-      today,
-      prev: null,
+      today: project(p.rows, p.source),
+      prev: project(prior?.previousRows, prior?.previousSource),
+      today_note: p.source === '实采' ? '实采至 '+(p.rows?.at(-1)?.time ?? '—') + (p.rows?.at(-1)?.sampleOnly && p.rows.at(-1)?.expected ? ' · 样本 '+p.rows.at(-1)?.total+'/'+p.rows.at(-1)?.expected : '') : p.source || (source.refreshing ? '读取中' : '暂无记录'),
+      prev_note: prior?.previousSource === '15 分钟重建' ? '15 分钟重建 · 含 ST' : prior?.previousSource || (reference.refreshing ? '读取中' : '暂无同期记录'),
       fetched_at: snapshot.data?.requested ?? '',
     },
   }
@@ -117,8 +121,8 @@ export function useOverview() {
   const o = overviewFrom({
     ...s.market,
     sample: s.market.total,
-    quoted: s.market.total,
-    universe: s.universe,
+    quoted: s.market.coverage?.valid ?? s.market.traded,
+    universe: s.market.coverage?.expected ?? s.universe,
     markets: s.breadth.markets,
     as_of: iso(s.date) + ' ' + s.cutoff,
     date: iso(s.date),
@@ -148,11 +152,11 @@ export function useBreadthHistory(): FeedState<DayIn[]> {
           sample: x.total ?? null,
           share: x.red,
           source:
-            x.date === snapshot.data?.date && snapshot.data.estimated
+            x.date === snapshot.data?.date && (snapshot.data.live || snapshot.data.replay)
               ? 'Tushare · ' + snapshot.data.cutoff
               : 'Tushare · 收盘',
-          status: x.error ? 'partial' : 'ok',
-          phase: x.date === snapshot.data?.date && snapshot.data.estimated ? 'intraday' : 'close',
+          status: x.error || x.sampleOnly ? 'partial' : 'ok',
+          phase: x.date === snapshot.data?.date && (snapshot.data.live || snapshot.data.replay) ? 'intraday' : 'close',
         })) ?? null,
   }
 }
@@ -162,7 +166,7 @@ export function useMetrics() {
   const s = snapshot.data
   if (!s) return { data: null }
   const history = cycle.data?.metrics
-  const comparison = history?.trade_date === iso(s.date) && history.as_of === s.cutoff
+  const comparison = history?.trade_date === iso(s.date) && history.prev_date === iso(s.previous)
     ? history.metrics : undefined
   const m = s.market,
     d = s.emotion
@@ -186,9 +190,11 @@ export function useMetrics() {
       prev_date: s.previous,
       units: {},
       metrics: Object.entries(values).map(([id, v]) => {
-        // Comparison fields belong only to the same observed value.
         const prev = comparison?.find(row => row.id === id)
-        if (v != null && prev?.value === v) return { ...prev, value: v }
+        if (prev && prev.prev_date === s.previous) {
+          if (v != null && prev.value === v && history?.as_of === s.cutoff) return prev
+          return { ...prev, value: v ?? null, delta: undefined, delta_pct: undefined, position: undefined }
+        }
         return {
           id,
           value: v ?? null,

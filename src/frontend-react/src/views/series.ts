@@ -240,3 +240,33 @@ export function bucketDeltas(values: readonly Num[], step: number): (number | nu
   }
   return out
 }
+
+// Connect the last print in each bucket and draw high/low separately.
+export function displaySeries(points: readonly SeriesPoint[], width: number, span = SESSION_MINUTES) {
+  const step = width <= 800 ? 1 : Math.min(1, Math.max(1/60, 3 * span / width))
+  const out: (SeriesPoint & {low?:number, high?:number})[] = []
+  let bucket = -1, low = -1, high = -1, end = -1
+  function flush() {
+    if (end < 0) return
+    out.push(low === high ? points[end] : {...points[end], low:points[low].y!, high:points[high].y!})
+    end = -1
+  }
+  for (const [i, p] of points.entries()) {
+    if (p.y == null) {
+      flush()
+      if (out.at(-1)?.y != null) out.push(p)
+      continue
+    }
+    const next = Math.floor(p.x / step)
+    if (next !== bucket || end < 0) {
+      flush()
+      bucket = next
+      low = high = i
+    }
+    if (p.y < points[low].y!) low = i
+    if (p.y > points[high].y!) high = i
+    end = i
+  }
+  flush()
+  return out
+}

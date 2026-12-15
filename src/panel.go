@@ -138,27 +138,33 @@ func panelMetrics(c obj) obj {
 			value = cur["atLimitPct"]
 		}
 		m := obj{"id": id, "value": value, "compare_mode": "prev_close", "prev_date": c["previous"], "prev_status": "unavailable"}
-		if c["estimated"] == true {
-			m["prev_reason"] = "盘中推算不与上日收盘比较"
-		}
-		if c["estimated"] != true && value != nil && len(rows) > 1 {
-			if y := rows[1][k]; y != nil {
-				m["prev_status"] = "ok"
-				m["prev_value"] = y
-				m["delta"] = round(numeric(value)-numeric(y), 4)
+		if len(rows) > 1 && rows[1]["date"] == c["previous"] {
+			y := rows[1]
+			if y[k] != nil {
+				m["prev_status"], m["prev_value"] = "ok", y[k]
 			}
-			n, below := 0, 0
-			for _, r := range rows[1:] {
-				if r[k] == nil {
-					continue
+			if comparableMetric(cur, k) && !(k == "seal" && c["estimated"] == true) {
+				if comparableMetric(y, k) {
+					m["delta"] = round(numeric(value)-numeric(y[k]), 4)
 				}
-				n++
-				if numeric(r[k]) <= numeric(value) {
-					below++
+				n, below := 0, 0
+				var first, last any
+				for _, r := range rows[1:] {
+					if !comparableMetric(r, k) {
+						continue
+					}
+					if n == 0 {
+						last = r["date"]
+					}
+					first = r["date"]
+					n++
+					if numeric(r[k]) <= numeric(value) {
+						below++
+					}
 				}
-			}
-			if n >= 5 {
-				m["position"] = obj{"pct": round(float64(below)*100/float64(n), 1), "samples": n, "from": rows[len(rows)-1]["date"], "to": rows[1]["date"]}
+				if n >= 5 {
+					m["position"] = obj{"pct": round(float64(below)*100/float64(n), 1), "samples": n, "from": first, "to": last}
+				}
 			}
 		}
 		metrics = append(metrics, m)
@@ -179,25 +185,31 @@ func panelTrend(v obj) (obj, error) {
 	for i, x := range ix {
 		jobs = append(jobs, func() {
 			c := str(x["code"])
-			data, _ := minuteIndex(c, d, end, current)
+			data, minuteErr := minuteIndex(c, d, end, current)
 			pc := indexReference(x, prev)
 			ps := []obj{}
 			for _, k := range sessionKeys(1, end) {
 				r := data[k]
-				if num(r["close"]) > 0 {
+				if num(r["close"]) > 0 || r["value"] != nil {
 					pt := obj{"time": k, "price": r["close"], "amount": r["value"]}
-					if pc > 0 {
+					if pc > 0 && num(r["close"]) > 0 {
 						pt["pct"] = pct(num(r["close"]), pc)
 					}
 					ps = append(ps, pt)
 				}
 			}
 			rows[i] = obj{"code": strings.ToLower(c[7:]) + c[:6], "name": x["name"], "date": iso(d), "preclose": pc, "price": x["close"], "change_pct": x["pct"], "points": ps, "provider": "Tushare"}
+			if x["source"] != nil {
+				rows[i]["provider"] = x["source"]
+			}
+			if minuteErr != nil {
+				rows[i]["minuteError"] = minuteErr.Error()
+			}
 		})
 	}
 	parallel(jobs...)
 	if pairErr != nil {
-		pair = obj{"rows": []obj{}}
+		pair = obj{"rows": []obj{}, "error": pairErr.Error()}
 	}
 	a := obj{"today_date": iso(d), "prev_date": iso(prev), "provider": "沪深指数累计"}
 	var ta, ya []obj
@@ -210,15 +222,34 @@ func panelTrend(v obj) (obj, error) {
 		}
 	}
 	a["today"], a["prev"] = ta, ya
-	if last, ok := pair["last"].(obj); ok {
+	for _, k := range []string{"error", "shError", "szError", "previousShError", "previousSzError"} {
+		if pair[k] != nil {
+			a[k] = pair[k]
+		}
+	}
+	if pair["previousTotal"] != nil {
+		a["prev_total"] = pair["previousTotal"]
+	}
+	last, _ := pair["last"].(obj)
+	curveEnd := str(last["time"])
+	a["curve_end"] = curveEnd
+	if latest, ok := pair["currentAmount"].(obj); ok && latest != nil && num(latest["today"]) > 0 && str(latest["time"]) >= curveEnd {
+		last = latest
+		a["provider"] = latest["source"]
+		a["source_time_sh"], a["source_time_sz"] = last["shAt"], last["szAt"]
+	}
+	if last != nil {
 		k := str(last["time"])
 		a["today_total"], a["last_time"], a["prev_at_now"], a["diff_pct"] = last["today"], k, last["yesterday"], last["change"]
 		if last["yesterday"] != nil {
 			a["delta"] = num(last["today"]) - num(last["yesterday"])
 		}
 		a["today_sh"], a["today_sz"] = last["shAmount"], last["szAmount"]
-		if k != end {
-			a["today_incomplete"] = fmt.Sprintf("沪深同期只到 %s", k)
+		if curveEnd != end {
+			a["curve_incomplete"] = true
+			if k != end {
+				a["today_incomplete"] = fmt.Sprintf("累计截至 %s", k)
+			}
 		}
 	} else {
 		a["today_incomplete"] = "缺沪深分钟成交"
@@ -234,7 +265,7 @@ func panelCycle(c obj) obj {
 	// only actual historical membership for the selected stock's path.
 	for i, r := range rows {
 		y := obj{}
-		for _, k := range []string{"date", "index", "median", "up", "down", "flat", "total", "red", "amountChange", "ztCount", "zbCount", "dtCount", "height", "promotion", "premium", "opposite", "bins", "error"} {
+		for _, k := range []string{"date", "index", "median", "up", "down", "flat", "total", "red", "amountChange", "ztCount", "zbCount", "dtCount", "height", "promotion", "premium", "opposite", "bins", "error", "sampleOnly", "binSample", "binSource"} {
 			if r[k] != nil {
 				y[k] = r[k]
 			}

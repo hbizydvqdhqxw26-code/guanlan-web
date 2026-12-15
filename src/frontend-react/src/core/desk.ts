@@ -7,7 +7,7 @@ import { stage } from './stage'
 import { useStore } from './store'
 
 import {useVersionedFeed} from './useVersionedFeed'
-export type Envelope = { asof?: string; code?: string; at?: string; date: string; cutoff: string; anchor: string; aggregate?: boolean; compareFrom?: string; asOf?: string }
+export type Envelope = { quoteVersion?: string; asof?: string; code?: string; at?: string; date: string; cutoff: string; anchor: string; aggregate?: boolean; compareFrom?: string; asOf?: string }
 export type Quote = Stock & {
   updated?: boolean
   sourceTime?: string
@@ -34,9 +34,9 @@ export function useDesk<T>(view: string, params: Record<string, string | undefin
   const key = active && (individual || view === 'chartSearch' || snapshot.data)
     ? 'web:desk:' + JSON.stringify(keyArgs) : null
   const version = individual ? args.asof :
-    !args.asof || view === 'flow' || (view === 'kline' && params.board) ? undefined :
+    !args.asof || (view === 'kline' && params.board) ? undefined :
     view === 'sparks' || params.group === 'sw' ? snapshot.data?.cutoff : args.asof
-  const versioned = individual || view === 'stocks'
+  const versioned = individual || ['stocks','members','boards','flow'].includes(view)
   const feed = useVersionedFeed<T & Envelope>(
     key, version,
     async () => {

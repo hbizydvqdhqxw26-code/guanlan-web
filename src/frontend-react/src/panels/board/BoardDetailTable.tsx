@@ -47,6 +47,15 @@ const SAMPLE_COLUMNS = [
   {key:'coverage',label:'有效 / 成分',width:90,keep:11},
 ] as const
 const samplePlan=planColumns(SAMPLE_COLUMNS,{mainMin:100})
+// When there is no comparable earlier snapshot, use the space for current facts.
+const snapshotColumns = [
+  SAMPLE_COLUMNS[0], SAMPLE_COLUMNS[1],
+  {key:'indexPct',label:'板块涨幅',width:74,keep:4},
+  {...SAMPLE_COLUMNS[4],keep:2}, SAMPLE_COLUMNS[5],
+  {...SAMPLE_COLUMNS[11],keep:3}, {...RANK_COLUMNS[3],keep:6},
+  SAMPLE_COLUMNS[6], SAMPLE_COLUMNS[8], SAMPLE_COLUMNS[10],
+] as const
+const snapshotPlan = planColumns(snapshotColumns,{mainMin:100})
 const planOf = (columns: readonly TableColSpec[], mainMin: number, withCount: boolean) =>
   planColumns(columns.filter(column => column.key !== 'count' || withCount), {mainMin})
 const PLANS = {
@@ -74,7 +83,9 @@ interface BoardDetailTableProps {
 function sampleCell(key:string, q: BoardDetailRow['quote']) {
   if(!q)return '—'
   switch(key){
-    case 'coverage':return q.count+'/'+q.expected
+    case 'coverage':return q.expected != null ? q.count+'/'+q.expected : '—'
+    case 'indexPct': return fmtPct(q.indexChangePct ?? null)
+    case 'main_net': return fmtMoney(q.mainNet ?? null)
     case 'count':return q.ztCount??'—'
     case 'share': case 'top1Share': return q[key]==null?'—':q[key]+'%'
     case 'relative':case 'deltaRelative':case 'deltaPct':case 'rankChange':
@@ -85,6 +96,7 @@ function sampleCell(key:string, q: BoardDetailRow['quote']) {
 }
 
 function cellTone(key: string, q: BoardDetailRow['quote'], aggregate?: boolean): string {
+  if (key === 'indexPct') return dirClass(q?.indexChangePct ?? null)
   if (key === 'change') return dirClass((aggregate ? q?.memberMedianPct : q?.indexChangePct) ?? null)
   if (key === 'main_net') return dirClass(q?.mainNet ?? null)
   if (key === 'main_pct') return dirClass(q?.mainPct ?? null)
@@ -117,9 +129,10 @@ export function BoardDetailTable({
   const {w: panelW} = usePanelContainerSize()
   const [scrollW, setScrollW] = useState(0)
   const tableW = scrollW > 0 ? scrollW : panelW || 640
-  const plan = aggregate?samplePlan:PLANS[mode][hierarchy ? 'yes' : 'no']
+  const snapshot = aggregate && !rows.some(r=>r.quote?.deltaPct!=null || r.quote?.deltaAmount!=null)
+  const plan = snapshot ? snapshotPlan : aggregate ? samplePlan : PLANS[mode][hierarchy ? 'yes' : 'no']
   const visible = plan.visibleAt(tableW)
-  const columns = (aggregate ? SAMPLE_COLUMNS : mode === 'rank' ? RANK_COLUMNS : FUND_COLUMNS).filter(column => visible.has(column.key))
+  const columns = (snapshot ? snapshotColumns : aggregate ? SAMPLE_COLUMNS : mode === 'rank' ? RANK_COLUMNS : FUND_COLUMNS).filter(column => visible.has(column.key))
   const countInline = hierarchy && !visible.has('count')
   const sortTitle = mode === 'fund' ? '切换流入/流出' : aggregate ? '切换中位数升降序' : '切换指数涨幅升降序'
   const table = (

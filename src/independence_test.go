@@ -21,9 +21,9 @@ func TestSeparateDenominators(t *testing.T) {
 				t.Fatal(err)
 			}
 			stats := data.Summary
-			comp := comparisonFields(stats)
+			comp := stats
 			missingPct := field == 5 || field == 6
-			if (comp["up"] == nil) != missingPct || (comp["amount"] == nil) != (field == 9) || (stats["total"] == 1) != missingPct || (stats["amountCount"] == 1) != (field == 9) || (stats["traded"] == 1) != (field == 5) {
+			if !comparableMetric(comp, "up") != missingPct || !comparableMetric(comp, "amount") != (field == 9) || (stats["total"] == 1) != missingPct || (stats["amountCount"] == 1) != (field == 9) || (stats["traded"] == 1) != (field == 5) {
 				t.Fatal(field, stats, comp)
 			}
 		})
@@ -40,7 +40,7 @@ func TestPartialPublishesWithoutRewritingPinnedMarket(t *testing.T) {
 	part.enrich(nil, table{})
 	q.finish(part, nil, obj{"date": day}, time.Second)
 	got, err := q.read("")
-	if err != nil || got != part || q.version != 2 || q.frames[1] != full || part.dayBar("300750.SZ")["close"] != 206.34 || part.stats["sampleOnly"] != true || comparisonFields(part.stats)["up"] != nil {
+	if err != nil || got != part || q.version != 2 || q.frames[1] != full || part.dayBar("300750.SZ")["close"] != 206.34 || part.stats["sampleOnly"] != true || comparableMetric(part.stats, "up") || part.stats["up"] == nil {
 		t.Fatal(err, q.version, part.stats)
 	}
 	// A late sample may be newer than the published market but older than the latest subset.
@@ -196,7 +196,7 @@ func TestProcessKeepsPricesAcrossGap(t *testing.T) {
 		{"000001.SZ", "2026-12-11 10:00:00", 11., 11., 11., 11., 100., 1100.},
 	}}
 	got, err := marketProcess(day, "10:00", 15, tables["stk_limit"], nil)
-	if err != nil || !got.Partial || got.BarCount != 5 || len(got.Rows) != 3 || got.Rows[1]["received"] != 1 || got.Rows[1]["sampleOnly"] != true || got.Rows[1]["total"] != 2 || got.Rows[2]["up"] != 2 || len(got.Last) != 2 || !got.Last[1].MissingAmount || got.Last[0].Amount != 3100 {
+	if err != nil || !got.Partial || got.BarCount != 5 || len(got.Rows) != 3 || got.Rows[1]["received"] != 1 || got.Rows[1]["sampleOnly"] != true || got.Rows[1]["total"] != 1 || got.Rows[2]["up"] != 2 || len(got.Last) != 2 || !got.Last[1].MissingAmount || got.Last[0].Amount != 3100 {
 		t.Fatal(got, err)
 	}
 }

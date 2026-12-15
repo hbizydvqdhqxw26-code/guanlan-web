@@ -244,17 +244,16 @@ func TestMarketComparisonsByField(t *testing.T) {
 	v := summarize([]quote{{Close: 11, Pct: 10, Amount: 100, VWAP: 10}, {Close: 10, Pct: -1}})
 	v["sampleOnly"] = true
 	v["coverage"] = coverage{Expected: 2, Invalid: 1, State: "partial"}
-	r := comparisonFields(v)
-	if r["up"] != 1 || r["down"] != 1 || r["amount"] != nil || r["abovePct"] != nil || v["amount"] != 100. {
-		t.Fatal(v, r)
+	if !comparableMetric(v, "up") || comparableMetric(v, "amount") || comparableMetric(v, "abovePct") {
+		t.Fatal(v)
 	}
 	v["amountCount"] = 2
-	if r = comparisonFields(v); r["amount"] == nil || r["up"] != 1 || r["abovePct"] != nil {
-		t.Fatal(r)
+	if !comparableMetric(v, "amount") || !comparableMetric(v, "up") {
+		t.Fatal(v)
 	}
 	v["coverage"] = coverage{Expected: 5579, State: "partial"}
-	if r = comparisonFields(v); r["up"] != nil || r["amount"] != nil || v["up"] != 1 {
-		t.Fatal(v, r)
+	if comparableMetric(v, "up") || comparableMetric(v, "amount") || v["up"] != 1 || v["amount"] != 100. {
+		t.Fatal(v)
 	}
 }
 func TestReplayKeepsPricesWhenAmountMissing(t *testing.T) {

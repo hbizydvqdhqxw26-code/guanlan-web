@@ -200,7 +200,7 @@ func summarize(rows []quote) obj {
 
 // Only compare like samples. The observation itself keeps every usable field.
 func covers(m obj, field string) bool {
-	if m["beforeClose"] == true {
+	if m["beforeClose"] == true || m["mixed"] == true {
 		return false
 	}
 	expected := numeric(m["traded"])
@@ -209,28 +209,34 @@ func covers(m obj, field string) bool {
 			return false
 		}
 		expected = float64(cv.Expected)
+	} else if cv, ok := m["coverage"].(map[string]any); ok {
+		if cv["directoryIncomplete"] == true || cv["suspensionUnknown"] == true || cv["truncated"] == true {
+			return false
+		}
+		expected = numeric(cv["expected"])
 	} else if m["sampleOnly"] == true {
 		return false
 	}
 	return expected > 0 && numeric(m[field]) == expected
 }
-func comparisonFields(m obj) obj {
-	v := maps.Clone(m)
-	if m["binSource"] != nil || m["binSample"] != nil {
-		delete(v, "bins")
+
+// Eligibility applies to derived comparisons only. Never prune a day's facts.
+func comparableMetric(m obj, k string) bool {
+	if m[k] == nil {
+		return false
 	}
-	if !covers(m, "total") {
-		for _, k := range []string{"median", "mean", "red", "up", "down", "flat", "ratio", "bins"} {
-			delete(v, k)
-		}
+	switch k {
+	case "up", "down", "flat", "median", "red", "ratio", "mean":
+		return covers(m, "total")
+	case "amount":
+		return covers(m, "amountCount")
+	case "abovePct":
+		return covers(m, "valid")
+	case "index":
+		return m["provisionalIndex"] != true
+	default:
+		return m["estimated"] != true && m["poolPartial"] != true
 	}
-	if !covers(m, "amountCount") {
-		delete(v, "amount")
-	}
-	if !covers(m, "valid") {
-		delete(v, "abovePct")
-	}
-	return v
 }
 func sectors(rows []quote, themes bool) []obj {
 	groups := map[string][]quote{}
@@ -569,10 +575,11 @@ func history(days []string, code, industry string) (obj, error) {
 		jobs = append(jobs, func() {
 			build := func() (obj, error) {
 				d, e := dayFor(day)
-				if e != nil {
-					return nil, e
-				}
 				r := obj{"date": day}
+				if e != nil {
+					r["error"], r["sampleOnly"] = e.Error(), true
+					d = &dayData{}
+				}
 				for k, v := range d.Summary {
 					if k != "bins" && k != "basicError" {
 						r[k] = v
@@ -581,6 +588,9 @@ func history(days []string, code, industry string) (obj, error) {
 				s := sentimentSummary(day)
 				for _, k := range []string{"height", "ztCount", "zbCount", "dtCount", "seal", "premium", "groups", "promotion"} {
 					r[k] = s[k]
+				}
+				if s["poolError"] != nil {
+					r["poolPartial"] = true
 				}
 				if code != "" {
 					if j, ok := d.ByCode[code]; ok {
@@ -626,11 +636,10 @@ func history(days []string, code, industry string) (obj, error) {
 		parallel(batch...)
 	}
 	result := obj{"date": days[0], "rows": out}
-	if len(out) > 1 && out[0]["error"] == nil && out[1]["error"] == nil {
-		a0, a1 := comparisonFields(out[0]), comparisonFields(out[1])
+	if len(out) > 1 {
 		diff := obj{}
 		for _, k := range []string{"up", "down", "flat", "median", "ztCount", "zbCount", "dtCount", "height", "seal"} {
-			if a0[k] != nil && a1[k] != nil {
+			if comparableMetric(out[0], k) && comparableMetric(out[1], k) {
 				a, _ := strconv.ParseFloat(fmt.Sprint(out[0][k]), 64)
 				b, _ := strconv.ParseFloat(fmt.Sprint(out[1][k]), 64)
 				diff[k] = round(a-b, 2)

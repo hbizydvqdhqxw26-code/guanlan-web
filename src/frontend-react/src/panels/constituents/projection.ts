@@ -14,6 +14,7 @@ export function useConstituents(bk: string | null) {
     data: feed.data ? pageFromPacket(feed.data.packet) : null,
     sectorPct: feed.data?.sectorPct ?? null,
     anchor: feed.data?.anchor,
+    quoteVersion: feed.data?.quoteVersion,
     distribution: feed.data?.distribution,
   }
 }

@@ -26,9 +26,9 @@ var closeTimes = []string{"14:59", "15:00", "15:02", "15:10", "15:15", "15:20", 
 // Only the upstream transport and Shanghai clock are controlled.
 type closingSource struct {
 	identityTables
-	step, hot        atomic.Int32
-	shuffled         bool
-	outage, lateTick atomic.Bool
+	step, hot, minuteOffset atomic.Int32
+	shuffled                bool
+	outage, lateTick        atomic.Bool
 }
 
 func (s *closingSource) clock() time.Time {
@@ -36,9 +36,12 @@ func (s *closingSource) clock() time.Time {
 	if s.step.Load() == 0 && s.lateTick.Load() {
 		return t.Add(39 * time.Second)
 	}
-	return t.Add(20 * time.Second)
+	return t.Add(time.Duration(s.minuteOffset.Load())*time.Minute + 20*time.Second)
 }
 func (s *closingSource) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == "GET" {
+		return nil, fmt.Errorf("no Beijing fixture")
+	}
 	b, _ := io.ReadAll(req.Body)
 	req.Body.Close()
 	req.Body = io.NopCloser(bytes.NewReader(b))
@@ -77,6 +80,9 @@ func (s *closingSource) RoundTrip(req *http.Request) (*http.Response, error) {
 		if k >= 4 {
 			tm, px = "15:00:00", 204.
 		}
+		if k == 0 && s.minuteOffset.Load() < 0 {
+			tm = s.clock().Format("15:04") + ":00"
+		}
 		x := stockInput(stockA, tm, 10.7, 11.)
 		y := stockInput(stockB, tm, px, px)
 		x[1], y[1] = "平安银行", "宁德时代"
@@ -85,6 +91,9 @@ func (s *closingSource) RoundTrip(req *http.Request) (*http.Response, error) {
 		tm, px := "14:59:00", 4000.
 		if k >= 2 {
 			tm, px = "15:00:00", 4001.23
+		}
+		if k == 0 && s.minuteOffset.Load() < 0 {
+			tm = s.clock().Format("15:04") + ":00"
 		}
 		for _, c := range []string{"000001.SH", "399001.SZ", "399006.SZ", "000688.SH", "399106.SZ"} {
 			rows = append(rows, []any{c, iso(day) + " " + tm, 4001.23, px, 1234.})
@@ -109,8 +118,13 @@ func (s *closingSource) RoundTrip(req *http.Request) (*http.Response, error) {
 			rows = [][]any{{code, iso(day) + " 14:58:00", nil, nil, nil, 3998., nil, nil}}
 		}
 	case "index_daily":
-		if call.Params["end_date"] == day && k >= index && call.Fields == indexCloseFields {
+		if call.Params["end_date"] == day && k >= index && call.Fields == indexRequest(code, day).fields {
 			rows = [][]any{{code, handoffPrev, 4001.23, 0.}, {code, day, 4002.50, 0.0317}}
+			if strings.HasSuffix(call.Fields, ",amount") {
+				for i := range rows {
+					rows[i] = append(rows[i], nil)
+				}
+			}
 		}
 	case "limit_list_d":
 		if call.Params["trade_date"] == handoffPrev {
@@ -193,6 +207,26 @@ func TestCloseChain(t *testing.T) {
 				stream.step()
 				stream.maintain()
 			}
+			// Exercise the entire handoff, including minutes between publications.
+			sweep := func(offset int) {
+				src.minuteOffset.Store(int32(offset))
+				stream.step()
+				stream.maintain()
+				state, err := query("observe", nil)
+				if err != nil {
+					t.Fatal(src.clock(), err)
+				}
+				v := state.(obj)
+				if numeric(v["market"].(obj)["total"]) != 2 || v["indices"].([]obj)[0]["close"] == nil {
+					t.Fatal(src.clock(), "lost current facts")
+				}
+				t.Log("continuous", src.clock().Format("15:04"))
+			}
+			if os.Getenv("GUANLAN_CLOSE_BROWSER") != "1" {
+				sweep(-2)
+				sweep(-1)
+				src.minuteOffset.Store(0)
+			}
 			advance(0)
 			www, _ := fs.Sub(assets, "frontend-react/dist")
 			mux := http.NewServeMux()
@@ -246,6 +280,13 @@ func TestCloseChain(t *testing.T) {
 			var calls int32
 			for k, tm := range closeTimes {
 				if k > 0 {
+					if k <= 6 {
+						gap := (clockSec(tm+":00") - clockSec(closeTimes[k-1]+":00")) / 60
+						for i := 1; i < gap; i++ {
+							sweep(i)
+						}
+						src.minuteOffset.Store(0)
+					}
 					advance(k)
 				}
 				if k == 1 {
@@ -270,7 +311,7 @@ func TestCloseChain(t *testing.T) {
 				m := get("desk?view=minute&code=" + stockB)
 				ix := snap["indices"].([]any)[0].(map[string]any)
 				sent := snap["emotion"].(map[string]any)
-				if k == 5 {
+				if k == 6 {
 					calls = src.hot.Load()
 				}
 				if k >= 6 && calls != src.hot.Load() {
@@ -365,7 +406,7 @@ func TestCloseChain(t *testing.T) {
 			clear(mem)
 			stream.maintain()
 			restored := get("observe")
-			if restored["observation"].(map[string]any)["acquiredAt"] != iso(handoffDay)+" 16:10:20" || len(restored["observed"].([]any)) != 3 {
+			if restored["observation"].(map[string]any)["acquiredAt"] != iso(handoffDay)+" 16:10:20" || len(restored["observed"].([]any)) != 5 {
 				t.Fatal("cold restart changed receipt or curve", restored["observation"])
 			}
 			if restored["market"].(map[string]any)["total"] != 2. || restored["emotion"].(map[string]any)["premium"] != 7. ||

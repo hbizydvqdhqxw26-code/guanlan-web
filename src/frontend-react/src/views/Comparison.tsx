@@ -30,7 +30,7 @@ export function Comparison() {
             {rows.map((d) => (
               <th className={day(d) ? 'rounded bg-link-bg font-semibold text-link' : 'font-normal'} key={d.date}>
                 <button className="hover:underline" disabled={day(d)} onClick={() => change(d.date)}>
-                  {day(d) && s.estimated ? s.cutoff + ' 推算' : shortDate(d.date)}
+                  {shortDate(d.date)}
                 </button>
               </th>
             ))}
@@ -67,6 +67,7 @@ export function Comparison() {
                       : 'var(--link)'
                 const opacity = Math.min(21, 3 + Math.abs(v) * (signed ? 3 : kind === 'share' ? 0.15 : 0.13))
                 const list = day(d) ? s.emotion.zt : d.zt
+                const estimated = day(d) && s.estimated && ['ztCount','zbCount','dtCount','height','promotion','premium'].includes(k)
                 const text = signed ? fmtPct(v) : kind === 'share' ? v.toFixed(1) + '%' : v
                 return (
                   <td
@@ -77,7 +78,7 @@ export function Comparison() {
                       outline: k === 'median' && d.opposite ? '1px solid var(--warn)' : undefined,
                     }}
                   >
-                    {k === 'ztCount' && list ? (
+                    {estimated && <small className='mr-0.5'>估</small>}{k === 'ztCount' && list ? (
                       <button
                         className="w-full hover:underline"
                         onClick={() =>

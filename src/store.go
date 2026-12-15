@@ -248,10 +248,10 @@ func ts(name string, p params, fields string, ttl time.Duration) (table, error) 
 		if len(v.Items) == 0 && (name != "suspend_d" || v.Has_more) {
 			return v, fmt.Errorf("%s 暂无记录 %v", name, p)
 		}
-		if v.Has_more && !(p["trade_date"] != "" && (name == "daily" || name == "suspend_d" || name == "limit_list_d")) {
+		if v.Has_more && name != "moneyflow_dc" && name != "index_daily" && !(p["trade_date"] != "" && (name == "daily" || name == "suspend_d" || name == "limit_list_d")) {
 			return v, fmt.Errorf("%s 分页未完成", name)
 		}
-		if name == "stock_basic" && p["list_status"] == "D" || p["trade_date"] != "" && (name == "limit_list_d" || name == "daily" || name == "stock_st" || name == "stk_limit" || name == "suspend_d") {
+		if name == "moneyflow_dc" || name == "index_daily" || name == "stock_basic" && p["list_status"] == "D" || p["trade_date"] != "" && (name == "limit_list_d" || name == "daily" || name == "stock_st" || name == "stk_limit" || name == "suspend_d") {
 			return v, nil
 		}
 		for _, r := range v.Items {

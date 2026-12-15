@@ -128,6 +128,8 @@ func TestCloseConsumptionBySymbol(t *testing.T) {
 			for _, ix := range indices {
 				memo("idx"+ix[0]+day, time.Minute, func() ([]obj, error) { return []obj{{"date": day, "close": 1.}}, nil })
 			}
+			memo("dcSets"+day, time.Minute, func() (memberships, error) { return memberships{"BK1033.DC": {a: true, b: true}}, nil })
+			memo("boards"+day+"东财二级行业", time.Minute, func() (obj, error) { return obj{"rows": []obj{{"code": "BK1033.DC", "name": "电池"}}}, nil })
 			partial := n < 2
 			if currentFeed(days, day, "", nil) != partial {
 				t.Error("snapshot availability", n)
@@ -147,6 +149,25 @@ func TestCloseConsumptionBySymbol(t *testing.T) {
 			rows := map[string]obj{}
 			for _, r := range list["rows"].([]obj) {
 				rows[str(r["code"])] = r
+			}
+			if got := funds["rows"].([]obj)[0]; got["close"] != rows[b]["close"] || got["pct"] != rows[b]["pct"] {
+				t.Fatal("fund quote", got, rows[b])
+			}
+			board, err := workQuery(days, day, url.Values{"view": {"boards"}, "group": {"industry"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			members, err := workQuery(days, day, url.Values{"view": {"members"}, "board": {"BK1033.DC"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			bucket := board["rows"].([]obj)[0]["quote"].(obj)
+			dist := members["distribution"].(obj)
+			if board["anchor"] != members["anchor"] || board["quoteVersion"] != members["quoteVersion"] || dist["known"] != 2 || bucket["count"] != 2 || dist["median"] != bucket["memberMedianPct"] || dist["share"] != bucket["share"] {
+				t.Fatal(board, members)
+			}
+			if n == 1 && v["market"].(obj)["median"] != round(num(dist["median"]), 2) {
+				t.Fatal("market vs stocks", v["market"], dist)
 			}
 			t.Log("daily", n, "sampleOnly", v["sampleOnly"], "stocks", rows)
 			tab := queryTable(t, "fields=code,price&sort=code&order=asc")

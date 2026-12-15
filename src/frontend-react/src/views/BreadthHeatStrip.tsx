@@ -10,10 +10,10 @@ export interface BreadthHeatDay {
   date: string
   /** 显示在格子里的短日期（MM-DD 或「今日」） */
   label: string
-  up: number
-  flat: number
-  down: number
-  sample: number
+  up: number | null
+  flat: number | null
+  down: number | null
+  sample: number | null
   share?:number|null
   live?: boolean
   partial?: boolean
@@ -64,11 +64,11 @@ export function BreadthHeatStrip({
             <>
               <span className="text-fg">{active.label}</span>
               {' · 涨 '}
-              <b className="font-medium text-up">{active.up.toLocaleString('en-US')}</b>
+              <b className="font-medium text-up">{active.up?.toLocaleString('en-US') ?? '—'}</b>
               {' / 平 '}
-              <span>{active.flat}</span>
+              <span>{active.flat ?? '—'}</span>
               {' / 跌 '}
-              <b className="font-medium text-down">{active.down.toLocaleString('en-US')}</b>
+              <b className="font-medium text-down">{active.down?.toLocaleString('en-US') ?? '—'}</b>
               {active.sourceLabel ? ` · ${active.sourceLabel}` : ''}
             </>
           ) : (
@@ -102,7 +102,7 @@ export function BreadthHeatStrip({
                 onMouseLeave={() => setHoverDate(null)}
                 onFocus={() => setHoverDate(d.date)}
                 onBlur={() => setHoverDate(null)}
-                aria-label={`${d.label} 上涨占比 ${pctText}，涨 ${d.up} 平 ${d.flat} 跌 ${d.down}`}
+                aria-label={`${d.label} 上涨占比 ${pctText}，涨 ${d.up ?? '—'} 平 ${d.flat ?? '—'} 跌 ${d.down ?? '—'}`}
                 className={cn(
                   'relative flex min-w-0 flex-col items-center justify-center gap-0.5 overflow-hidden rounded-[6px] border px-1 pb-1.5 pt-1 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent',
                   tone.bg,

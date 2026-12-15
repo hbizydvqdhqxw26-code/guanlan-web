@@ -62,10 +62,10 @@ export function BreadthView() {
   const days = history.data ?? []
   const metrics = metricRows(prevFeed.data, 'breadth')
 
-  const prevRow = !snapshot.data?.estimated ? cycle.data?.rows[1] : null
+  const prevRow = cycle.data?.rows.find(r => r.date === snapshot.data?.previous)
   const prevShare = prevRow?.red
   const market = snapshot.data?.market
-  const prevBins = market?.binSource || market?.binSample != null ? null : prevRow?.bins?.map(b=>b.count)??null
+  const prevBins = prevRow?.bins?.map(b=>b.count)??null
   const binSample = market?.binSample ?? market?.traded
   const scope = bins.length && market && (market.binSource || market.binSample != null)
     ? [market.binSource, market.binSample != null ? '局部统计' : '', `分档 ${n(binSample)}/${n(market.traded)}`].filter(Boolean).join(' · ')
@@ -240,18 +240,18 @@ export function BreadthView() {
             {/* 近 10 日强弱热力带 + 盘中上涨家数脉冲曲线 */}
             <section className="flex flex-col gap-1.5 border-t border-row-line pt-1.5">
               <BreadthHeatStrip days={heatDays} />
-              {uplinePts.length > 0 && (
+              {(uplinePts.length > 0 || prevUplinePts.length > 0) && (
                 <div className="border-t border-row-line pt-2">
                   <StackedSeries
                     chartH={pulseH}
                     rows={[{
                       key: 'up',
-                      label: pulse.data?.observed ? '上涨家数 · 截面' : '上涨家数 · 15 分钟',
+                      label: '上涨家数 · ' + pulse.data?.today_note,
                       points: uplinePts,
                       format: v => `${Math.round(v)}家`,
                       domain: 'fit',
                       ref: prevUplinePts,
-                      refLabel: '昨日同期',
+                      refLabel: '昨日 · ' + pulse.data?.prev_note,
                     }]}
                   />
                 </div>

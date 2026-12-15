@@ -298,10 +298,10 @@ function renderMainWithAnchors(
             name: '涨跌中位数',
             type: 'line',
             data: medianPrice,
-            showSymbol: !!samples,
-            showAllSymbol: !!samples,
+            showSymbol: !samples,
+            showAllSymbol: !samples,
             symbolSize: 3,
-            connectNulls: !samples,
+            connectNulls: false,
             z: 2,
             silent: true,
             lineStyle: {width: 1.25, color: p.avg},
@@ -513,7 +513,7 @@ export function MarketTempView() {
   const indices = data ? indexCards(data.indices) : EMPTY_INDICES
   const main = indices.find(i => i.code === sel) ?? indices[0] ?? null
   const anchors = EMPTY_ANCHORS
-  const hasMain = !!main && main.points.length > 0
+  const hasMain = !!main && main.points.some(p => p.price != null)
 
   const median = useMemo(
     () => (pulse.data && main?.date && pulse.data.trade_date === main.date
@@ -565,7 +565,7 @@ export function MarketTempView() {
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {/* 原始报错进悬停说明：正文只说结果，重试状态由面板顶部给出 */}
-        <PanelEmpty>{trend.quality === 'error' ? <span title={trend.error ?? undefined}>大盘分时未取到</span> : '读取 Tushare 指数分钟…'}</PanelEmpty>
+        <PanelEmpty>{trend.quality === 'error' ? <span title={trend.error ?? undefined}>大盘分时未取到</span> : '读取指数分时…'}</PanelEmpty>
       </div>
     )
   }
@@ -579,9 +579,11 @@ export function MarketTempView() {
 
   const state = amountState(data.amount)
   const amountUnavailable = data.amount.todayIncomplete
-  const lastMed = latestFinite(median)
-  const lastSample = pulse.data?.today?.at(-1)
-  const scissor = snapshot.data?.indices.find(x=>x.code.slice(0,6)===main.code.slice(2))?.gap
+  const current = snapshot.data
+  const lastSample = pulse.data?.today?.filter(r=>r.median != null).at(-1)
+  const lastMed = current?.market.median ?? latestFinite(median)
+  const selected = current?.indices.find(x=>x.code.slice(0,6)===main.code.slice(2))
+  const scissor = selected?.pct === main.changePct && current?.market.median != null ? selected?.gap : null
   const tone = state.tag === '放量' ? 'text-up bg-up-bg' : state.tag === '缩量' ? 'text-down bg-down-bg' : 'text-muted bg-tile'
   const indexAt = indexAsOf(main)
   const asOfLabel = indexAt ? `分时 ${indexAt}` : (data.amount.todayDate ? `分时 ${data.amount.todayDate}` : '—')
@@ -631,7 +633,7 @@ export function MarketTempView() {
                 <span className={cn('num shrink-0 leading-tight font-semibold text-fg', tightBar ? 'text-[12px]' : 'text-[13px]')}>{fmtPrice(it.price, 2)}</span>
                 {!hideSpark && (
                   <svg className={cn('h-[16px] min-w-[24px] flex-1', dirClass(it.changePct))} viewBox="0 0 64 20" preserveAspectRatio="none" aria-hidden="true">
-                    <polyline points={sparkPoints(it.points)} fill="none" stroke="currentColor" strokeWidth="1.25" vectorEffect="non-scaling-stroke" />
+                    <path d={sparkPoints(mainSlots(it.points, SLOTS).price.map(price=>({price})))} fill="none" stroke="currentColor" strokeWidth="1.25" vectorEffect="non-scaling-stroke" />
                   </svg>
                 )}
               </span>
@@ -648,10 +650,10 @@ export function MarketTempView() {
             <span>{main.name}</span>
             <b className={cn('num font-semibold', dirClass(main.changePct))}>{fmtPct(main.changePct)}</b>
           </span>
-          {lastMed != null && main.preClose != null && (
+          {lastMed != null && (
             <span className="flex items-center gap-1.5">
               <i className="inline-block h-[2px] w-2.5 bg-chart-avg" />
-              <span>{samples ? '截面中位' : '分钟中位'} {lastSample?.time}{lastSample?.sampleOnly && lastSample.expected ? ' · ' + lastSample.total + '/' + lastSample.expected : ''}</span>
+              <span>{current?.market.median != null ? '市场中位 ' + (current.live ? current.end : current.cutoff) : '走势中位 ' + lastSample?.time}</span>
               <b className={cn('num font-semibold', dirClass(lastMed))}>{fmtPct(lastMed)}</b>
             </span>
           )}
@@ -661,7 +663,7 @@ export function MarketTempView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {scissor!=null&&<span className="num rounded-[4px] bg-tile px-1.5 py-0.5 text-[11px] leading-none text-muted">指数 − 截面中位 {scissor>0?'+':''}{scissor.toFixed(2)} pp</span>}
+          {scissor!=null&&<span className="num rounded-[4px] bg-tile px-1.5 py-0.5 text-[11px] leading-none text-muted">指数 − 市场中位 {scissor>0?'+':''}{scissor.toFixed(2)} pp</span>}
           {main.code === 'sh000001' && anchors.length > 0 && (
             <button
               type="button"
@@ -689,7 +691,7 @@ export function MarketTempView() {
       <div className="relative min-h-[88px] flex-1">
         {hasMain
           ? <div ref={mainEl} className="absolute inset-0" role="img" aria-label={`${main.name} 当日分时与涨跌中位数`} />
-          : <PanelEmpty>{main.name}分时未取到</PanelEmpty>}
+          : <PanelEmpty><span title={main.minuteError}>{main.name}当日分钟数据暂缺</span></PanelEmpty>}
       </div>
 
       {/* 量能比副图：零上放量、零下缩量 + 较昨同刻增减额 + 历史分位 */}
@@ -701,9 +703,9 @@ export function MarketTempView() {
                 {state.tag}
               </span>
             )}
-            <span title={amountUnavailable || '沪指与深综指累计成交额，不含北交所'}>
+            <span title={[data.amount.provider,amountUnavailable,"沪指与深综指累计成交额，不含北交所"].filter(Boolean).join(" · ")}>
               {amountUnavailable ? (
-                <>成交额分钟不齐{data.amount.lastTime ? ` · 截至 ${data.amount.lastTime}` : ''}</>
+                <>沪深累计 <b>{turnoverText(data.amount.todayTotal)}</b> · {amountUnavailable} · 昨全天 {turnoverText(data.amount.prevTotal)}</>
               ) : state.delta != null ? (
                 <>
                   沪深累计 <b className="num text-[12px] font-semibold text-fg">{turnoverText(data.amount.todayTotal)}</b>
@@ -727,7 +729,8 @@ export function MarketTempView() {
                 </>
               )}
             </span>
-            <PosBadge row={positionFor('amount_total', data.amount.todayDate, data.amount.todayTotal)} />
+            {data.amount.curveEnd && !amountUnavailable && <span className="text-warn">分钟{data.amount.curveEnd === '—' ? '暂无' : '至 ' + data.amount.curveEnd}</span>}
+            <PosBadge row={positionFor('amount_total' , data.amount.todayDate, data.amount.todayTotal)} />
             {!amountUnavailable && (
               <span className="num ml-auto whitespace-nowrap text-faint">
                 沪 {turnoverText(data.amount.todaySH)} · 深 {turnoverText(data.amount.todaySZ)}
@@ -739,8 +742,8 @@ export function MarketTempView() {
       )}
 
       <PanelFoot
-        left={`${indices.filter(i=>i.points.length).length} 指数`}
-        right={`${asOfLabel}${indexNote} · ${indexSource}${amountSource}${anchorNote}`}
+        left={`${indices.filter(i=>i.points.length).length} 条分时`}
+        right={<span title={[indexSource + amountSource,main.minuteError].filter(Boolean).join(" · ")}>{asOfLabel}{indexNote}{anchorNote}</span>}
       />
     </div>
   )

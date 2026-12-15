@@ -63,7 +63,7 @@ export function statusOf(v: unknown): BKConstituentsStatus {
 const rowFrom = (r: BKConstituentPacketRow): ConstituentRow => ({
   code: normalizeCode(String(r.code ?? '')),
   name: String(r.name ?? ''),
-  price: num(r.price), band: r.updated === false ? undefined : r.band,
+  price: num(r.price), band: (r.comparable ?? r.updated !== false) ? r.band : undefined,
   updated: r.updated,
   lastTime: lastQuoteTime(r),
   changePct: num(r.change_pct),

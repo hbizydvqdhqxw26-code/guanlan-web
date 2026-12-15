@@ -185,7 +185,16 @@ func (u universe) withBands(bands table) *universe {
 	return &u
 }
 
+type quoteIssue struct {
+	Code     string `json:"code"`
+	Name     string `json:"name,omitempty"`
+	Reason   string `json:"reason"`
+	Stamp    string `json:"stamp,omitempty"`
+	Previous string `json:"previous,omitempty"`
+}
+
 type coverage struct {
+	details             []quoteIssue
 	SkippedIdentities   int    `json:"skippedIdentities,omitempty"`
 	DirectoryIncomplete bool   `json:"directoryIncomplete,omitempty"`
 	SuspensionUnknown   bool   `json:"suspensionUnknown,omitempty"`
@@ -358,6 +367,13 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			seen[str(row[0])]++
 		}
 	}
+	explain := func(c, reason, stamp string) {
+		detail := quoteIssue{Code: c, Name: u.names[c].Name, Reason: reason, Stamp: stamp}
+		if prior != nil && prior.date == u.day && !prior.replay {
+			detail.Previous = prior.depth[c].label()
+		}
+		v.details = append(v.details, detail)
+	}
 	issue := func(c string) {
 		if v.Example == "" || c < v.Example {
 			v.Example = c
@@ -374,10 +390,12 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 		c := str(r[0])
 		if !aShare(c) || u.listed != nil && !u.listed[c] {
 			v.Unknown++
+			explain(c, "身份不在当日证券目录", "")
 			issue(c)
 			continue
 		}
 		if seen[c] > 1 {
+			explain(c, "重复证券，无法选定报价", "")
 			v.Duplicate += seen[c] - 1
 			seen[c] = -1
 			issue(c)
@@ -390,6 +408,15 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			raw := str(r[2])
 			stamp, ok := rowStamp(u.day, raw, phase, at)
 			if !ok {
+				reason := "源时间格式或交易时段异常"
+				if tm, e := time.ParseInLocation(time.DateTime, raw, sh); e == nil {
+					if tm.Format("20060102") != u.day {
+						reason = "报价交易日不符"
+					} else if tm.After(at) {
+						reason = fmt.Sprintf("源时间领先接收时钟 %d 毫秒", tm.Sub(at).Milliseconds())
+					}
+				}
+				explain(c, reason, raw)
 				v.BadTime++
 				issue(c)
 				continue
@@ -403,6 +430,7 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 				r[2] = stamp
 			}
 		} else if r[1] != u.day {
+			explain(c, "日线日期不符", str(r[1]))
 			v.BadTime++
 			issue(c)
 			continue
@@ -416,6 +444,7 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 					raw = str(r[2])
 				}
 				if raw < prior.depth[c].label() {
+					explain(c, "源时间回退，本轮不参统", raw)
 					v.BadTime++
 					issue(c)
 					continue
@@ -430,6 +459,7 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			v.untradedRefs[c] = num(ref)
 		}
 		if u.suspended[c] {
+			explain(c, "停牌，不计入应有样本", "")
 			if num(r[8]) > 0 || num(r[9]) > 0 {
 				v.Conflicts++
 				issue(c)
@@ -445,6 +475,11 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			v.amountCount++
 		}
 		if !valid {
+			why := "缺有效成交价"
+			if r[8] == 0.0 || rt && num(r[8]) <= 0 && num(r[9]) <= 0 {
+				why = "无有效成交量额"
+			}
+			explain(c, why, "")
 			if rt {
 				v.books = append(v.books, r)
 			}
@@ -456,6 +491,7 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			continue
 		}
 		if r[start] == nil || r[start+1] == nil || r[start+2] == nil {
+			explain(c, "开高低不齐，保留成交价", "")
 			v.Invalid++
 			issue(c)
 		}
@@ -465,6 +501,9 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 		v.Valid++
 		v.Traded++
 		basis, _ := reference(ref, rt, u.refs[c])
+		if basis <= 0 {
+			explain(c, "缺参考价，仅排除涨跌幅", "")
+		}
 		if basis > 0 {
 			v.Comparable++
 			if u.first[c] {
@@ -476,8 +515,18 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 		if seen[c] != 0 {
 			continue
 		}
-		if !u.suspended[c] {
+		if u.suspended[c] {
+			explain(c, "停牌，不计入应有样本", "")
+		} else {
 			v.Missing++
+			why := t.failures[c]
+			if why == "" {
+				why = "上游未返回"
+				if t.Has_more {
+					why = "返回截断"
+				}
+			}
+			explain(c, why, "")
 			issue(c)
 		}
 	}
@@ -490,6 +539,7 @@ func (u *universe) inspect(t table, phase string, at time.Time, prior *frame, us
 			}
 		}
 	}
+	slices.SortFunc(v.details, func(a, b quoteIssue) int { return strings.Compare(a.Code, b.Code) })
 	v.Truncated = t.Has_more
 	if v.err() == nil {
 		v.State = "complete"

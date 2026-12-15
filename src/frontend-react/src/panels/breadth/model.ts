@@ -361,14 +361,13 @@ export function toDistributionBins(
 /** 将历史广度记录转为紧凑近 10 日强弱热力块输入。 */
 export function toHeatDays(days: readonly DayIn[]): BreadthHeatDay[] {
   return days
-    .filter(d => d.up != null && d.down != null && d.flat != null)
     .map(d => ({
       date: d.date,
       label: d.live ? (d.label || shortDate(d.date)) : shortDate(d.date),
-      up: d.up as number,
-      flat: d.flat as number,
-      down: d.down as number,
-      sample: d.sample ?? ((d.up as number) + (d.flat as number) + (d.down as number)),
+      up: d.up,
+      flat: d.flat,
+      down: d.down,
+      sample: d.sample ?? null,
       ...(d.share != null ? { share:d.share } : {}),
       live: d.live,
       partial: d.status === 'partial',

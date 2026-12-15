@@ -27,7 +27,7 @@ export function changeDistribution(values: readonly (number | null)[]) {
   }
 }
 
-export type DistributionStats = ReturnType<typeof changeDistribution>
+export type DistributionStats = ReturnType<typeof changeDistribution> & {share?: number | null}
 
 /** 普通事实只写一行摘要；确有结构分化或极端单边阈值触发时，才返回警示文案（样本少于 6 只不判）。 */
 export function distributionAlert(d: DistributionStats, limitUpCount = 0): string | null {

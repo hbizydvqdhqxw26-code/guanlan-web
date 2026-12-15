@@ -11,6 +11,7 @@ export interface TrendPointIn {
 }
 
 export interface IndexIn {
+  minuteError?: string
   provider?: string | null
   retained?: boolean
   code: string
@@ -30,6 +31,7 @@ export interface AmountPointIn {
 }
 
 export interface AmountIn {
+  curveEnd?: string
   delta?:number|null
   changes?:(number|null)[]
   provider?: string | null
@@ -161,16 +163,18 @@ export function marketScale(
   return {base, span: span > 0 ? span : 0.01, hasPreClose}
 }
 
-/** 迷你走势：把当日点位压进 64×20，首尾铺满（复盘版 sparkPoints 同口径）。 */
+/** 在原始横轴上断开缺失点。 */
 export function sparkPoints(points: {price: number | null}[], width = 64, height = 20): string {
-  const pts = points.map(p => p.price).filter((v): v is number => v != null && Number.isFinite(v) && v > 0)
-  if (pts.length < 2) return ''
-  const lo = Math.min(...pts)
-  const hi = Math.max(...pts)
-  const span = hi - lo || 1
-  const y0 = height - 2
-  const ySpan = height - 4
-  return pts.map((v, i) => `${(i / (pts.length - 1) * width).toFixed(1)},${(y0 - (v - lo) / span * ySpan).toFixed(1)}`).join(' ')
+  const valid = points.map(p=>p.price).filter((v): v is number => v != null && Number.isFinite(v) && v > 0)
+  if (valid.length < 2) return ''
+  const lo = Math.min(...valid), span = Math.max(...valid) - lo || 1
+  let move = true, path = ''
+  points.forEach(({price:v},i) => {
+    if (v == null || !Number.isFinite(v) || v<=0) {move=true; return}
+    path += (move?'M':'L')+(i/(points.length-1)*width).toFixed(1)+','+(height-2-(v-lo)/span*(height-4)).toFixed(1)
+    move=false
+  })
+  return path
 }
 
 /** 放量/缩量：±3% 为界；必须同时有 diff_pct、今日累计、昨日同期 > 0，缺一样就不判定。

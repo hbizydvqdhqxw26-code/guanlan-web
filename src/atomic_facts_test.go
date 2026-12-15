@@ -218,7 +218,7 @@ func TestRealMarketDegradation(t *testing.T) {
 						}
 					}
 					stats := summarize(quotes)
-					if stats["amountCount"] != want-n || stats["total"] != want || comparisonFields(stats)["amount"] != nil {
+					if stats["amountCount"] != want-n || stats["total"] != want || comparableMetric(stats, "amount") {
 						t.Fatal("amount sample", mode, n, stats)
 					}
 				case "duplicate":

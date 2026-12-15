@@ -90,7 +90,7 @@ function Body({s,metrics}:{s:Snapshot;metrics:MetricRow[]}){
   const yztRisk=y?{drop5:d.losses,limitDown:s.structure.risk?.length}:null
   const {sealStructure:seal,sealKing,firstSealBuckets:buckets}=s.structure
   const highStocks=d.rungs?.find(r=>r.count)?.members.slice(0,2)??[]
-  const source = s.estimated ? (d.stIncomplete ? '限价推算 · ST 排除不完整 · 非封单' : '当日限价推算 · 非封单') : 'limit_list_d · 不含 ST'
+  const source = s.estimated ? (d.stIncomplete ? '限价推算 · ST 排除不完整 · 非封单' : '当日限价推算 · 非封单') : '正式池 · 不含 ST'
   const labels:Record<string,string>=s.estimated?{zt_count:'涨停价',zb_count:'触板未封',dt_count:'跌停价',seal_rate:'触后在板率'}:{}
   function pickMetric(id:string,label:string){
     const list=id==='dt_count'?d.dt:id==='zb_count'?d.zb:id==='max_board'?d.rungs?.find(r=>r.count)?.members:d.zt
@@ -256,12 +256,12 @@ function Body({s,metrics}:{s:Snapshot;metrics:MetricRow[]}){
                       ]}
                     />
                   </div>
-                  {!ztToday.length ? <p className="text-muted">{pulse.error||'分钟重算中或暂不可用'}</p> : pulseMode === 'count' ? (
+                  {!ztToday.length && !ztPrev.length ? <p className="text-muted">{pulse.error||'分钟重算中或暂不可用'}</p> : pulseMode === 'count' ? (
                     <StackedSeries
                       chartH={pulseChartH}
                       rows={[{
                         key: 'zb',
-                        label: pulse.data?.observed ? '在板 / 触后回落' : '分钟末 / 触后回落',
+                        label: pulse.data?.today_note || '在板 / 触后回落',
                         points: [],
                         format: v => `${Math.round(v)}家`,
                         domain: 'fit',
@@ -270,7 +270,7 @@ function Body({s,metrics}:{s:Snapshot;metrics:MetricRow[]}){
                           {key: 'zb', label: '触板未封', points: zbToday, cls: 'text-warn'},
                         ],
                         ref: ztPrev,
-                        refLabel: '昨同刻涨停',
+                        refLabel: '昨日在板 · ' + pulse.data?.prev_note,
                       }]}
                     />
                   ) : (
@@ -283,7 +283,7 @@ function Body({s,metrics}:{s:Snapshot;metrics:MetricRow[]}){
                         format: v => `${v.toFixed(0)}%`,
                         domain: 'fit',
                         ref: sealPrev,
-                        refLabel: '昨同刻封板率',
+                        refLabel: '昨日 · ' + pulse.data?.prev_note,
                       }]}
                     />
                   )}

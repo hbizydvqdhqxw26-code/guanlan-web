@@ -47,6 +47,7 @@ function indexFrom(r: MarketTrend['indices'][number]): IndexIn | null {
   if (!r?.code) return null
   const pc = num(r.preclose)
   return {
+    minuteError: r.minuteError,
     provider: String(r.provider ?? '').trim() || null,
     code: r.code,
     name: String(r.name ?? r.code),
@@ -66,16 +67,17 @@ function indexFrom(r: MarketTrend['indices'][number]): IndexIn | null {
 function amountFrom(a: MarketTrend['amount'] | null | undefined): AmountIn {
   if (!a) return emptyAmount()
   const today = (a.today ?? []).map(p => ({t: hhmm(p.time), cum: num(p.cum)}))
-  const hasToday = today.some(p => p.cum != null)
+  const hasToday = (num(a.today_total) ?? 0) > 0 || today.some(p => p.cum != null)
   const prev = (a.prev ?? []).map(p => ({t: hhmm(p.time), cum: num(p.cum)}))
   const prevDate = String(a.prev_date ?? '').trim() || null
   // Go 旧包的 float 零值不证明昨日有数据；有日期且有真实曲线时，零才是有效统计值。
-  const hasPrevious = !!prevDate && prev.some(p => p.cum != null)
+  const hasPrevious = !!prevDate && prevDate !== a.today_date && ((num(a.prev_total) ?? 0) > 0 || (num(a.prev_at_now) ?? 0) > 0 || prev.some(p => p.cum != null))
   const prevAtNow = hasPrevious ? num(a.prev_at_now) : null
   return {
     provider: String(a.provider ?? '').trim() || null,
     changes:a.today?.map(p=>num(p.change)),
     delta:num(a.delta),
+    curveEnd: a.curve_incomplete ? a.curve_end || "—" : undefined,
     todayIncomplete: String(a.today_incomplete ?? '').trim() || null,
     today,
     prev,
@@ -114,7 +116,7 @@ export function marketTrendResult(res: MarketTrend | null | undefined, prev: Mar
   const nextAmount = amountFrom(res.amount)
   const error = String(res.error ?? '').trim()
   const retryError = String(res.retry_error ?? '').trim()
-  if (!nextIndices.length && !nextAmount.today.length && !nextAmount.prev.length) {
+  if (!nextIndices.length && nextAmount.todayTotal == null && nextAmount.prevTotal == null && !nextAmount.today.length && !nextAmount.prev.length) {
     const failure = retryError || error
     if (failure && (retryError || res.stale || res.retry_error === undefined)) throw new Error(failure)
     return {
@@ -130,7 +132,7 @@ export function marketTrendResult(res: MarketTrend | null | undefined, prev: Mar
   )
   const indices = mergeIndices(prev?.indices ?? [], nextIndices, date)
   const previousAmount = prev?.amount
-  const keepAmount = !nextAmount.today.length && !nextAmount.todayIncomplete && !nextAmount.prev.length
+  const keepAmount = nextAmount.todayTotal == null && nextAmount.prevTotal == null && !nextAmount.today.length && !nextAmount.todayIncomplete && !nextAmount.prev.length
     && date != null && previousAmount?.todayDate === date && previousAmount.today.length > 0
   const amount = keepAmount ? previousAmount : nextAmount
   const stale = Boolean(res.stale)

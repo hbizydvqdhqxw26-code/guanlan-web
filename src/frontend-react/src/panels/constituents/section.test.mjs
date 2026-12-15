@@ -25,3 +25,11 @@ test('link uses the selected ranking version across an in-flight update then res
   assert.equal(rankVersion({...sym},'v2'),undefined)
   assert.equal(rankVersion(JSON.parse(JSON.stringify(link)).symbol,'v2'),undefined)
 })
+
+test('membership follows explicit statistical eligibility independently of update badges',()=>{
+  const rows=pageFromPacket({status:'partial',data:{rows:[
+    {code:'000001',price:5,change_pct:1,updated:false,comparable:true,band:4},
+    {code:'000002',price:9,change_pct:5,updated:true,comparable:false,band:5},
+  ]}}).rows
+  assert.deepEqual(rows.map(r=>r.band),[4,undefined])
+})

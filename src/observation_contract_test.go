@@ -126,6 +126,9 @@ type delayedSource struct {
 }
 
 func (d delayedSource) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == "GET" {
+		return d.identityTables.RoundTrip(r)
+	}
 	b, _ := io.ReadAll(r.Body)
 	r.Body.Close()
 	r.Body = io.NopCloser(bytes.NewReader(b))

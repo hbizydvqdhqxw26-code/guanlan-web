@@ -42,3 +42,18 @@ test('量能比按槽位：开盘头 5 个槽位不画，昨日为 0 是未知�
     return i < 0 ? undefined : i
   }, 3), [null, 0.4, null])
 })
+
+import {displaySeries} from '../../views/series.ts'
+test('dense session retains observed extremes and final print at adaptive density', () => {
+  const raw=Array.from({length:240*12},(_,i)=>({x:i/12,y:i===4?6000:i===5?1:2200+i%17}))
+  const compact=displaySeries(raw,480)
+  assert.equal(compact.length,240)
+  assert.equal(compact[0].low,1)
+  assert.equal(compact[0].high,6000)
+  assert.equal(compact.at(-1).y,raw.at(-1).y)
+  assert.ok(displaySeries(raw,1560).length>compact.length)
+})
+test('no lunch, after-close or outage segment is invented',()=>{
+ const a=pulseSeries(['10:01:10','10:07:20','12:11:01','13:22:10','15:00:00','15:02:17'].map((time,i)=>({time,up:i})), 'up')
+ assert.deepEqual(displaySeries(a,450).map(p=>p.y),[0,null,1,null,3,null,4])
+})

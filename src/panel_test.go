@@ -17,7 +17,7 @@ func TestPanelBreadth(t *testing.T) {
 }
 
 func TestPanelMetricsBoundaries(t *testing.T) {
-	c := obj{"date": "20261211", "previous": "20261210", "rows": []obj{{"up": 0, "seal": 82.0, "atLimitPct": 76.0}, {"up": 1, "down": 10, "seal": 80.0}}}
+	c := obj{"date": "20261211", "previous": "20261210", "rows": []obj{{"date": "20261211", "up": 0, "total": 11, "traded": 11, "seal": 82.0, "atLimitPct": 76.0}, {"date": "20261210", "up": 1, "total": 11, "traded": 11, "down": 10, "seal": 80.0}}}
 	get := func(id string) obj {
 		for _, m := range panelMetrics(c)["metrics"].([]obj) {
 			if m["id"] == id {
@@ -34,7 +34,7 @@ func TestPanelMetricsBoundaries(t *testing.T) {
 		t.Fatal(m)
 	}
 	c["estimated"] = true
-	if m := get("seal_rate"); m["value"] != 76.0 || m["delta"] != nil || m["position"] != nil || m["prev_status"] != "unavailable" {
+	if m := get("seal_rate"); m["value"] != 76.0 || m["delta"] != nil || m["position"] != nil || m["prev_status"] != "ok" || m["prev_value"] != 80. {
 		t.Fatal(m)
 	}
 	if s := sentimentDetails(obj{"zt": []obj{{"opens": 0}}}, true); s["sealStructure"] != nil || s["firstSealBuckets"] != nil {
@@ -76,7 +76,7 @@ func TestMarketPanelsReplay(t *testing.T) {
 			}
 		case "cycle":
 			for _, x := range r["metrics"].(obj)["metrics"].([]obj) {
-				if x["prev_status"] != "unavailable" || x["delta"] != nil || x["position"] != nil {
+				if x["id"] == "up_count" && x["prev_status"] != "ok" || x["delta"] != nil || x["position"] != nil {
 					t.Fatal("partial compared with close", x)
 				}
 			}

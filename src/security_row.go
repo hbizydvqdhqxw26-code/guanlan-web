@@ -37,7 +37,7 @@ type tableFacts struct {
 // Select the observation before looking up this immutable cross-section.
 // Subsets, ranking keys and requested columns do not create another version.
 func (p *deskObservation) section() (tableFacts, error) {
-	key := fmt.Sprintf("desk|section|%s|%s|%s|%s|%s|%p", dir, p.date, p.anchor, p.until, p.at, p.identity)
+	key := fmt.Sprintf("desk|section|%s|%s|%s|%s|%s|%p", dir, p.date, p.anchor, p.until, p.at+"|"+p.received, p.identity)
 	return memo(key, postTTL(p.date, 30*time.Second), func() (tableFacts, error) {
 		u := p.identity
 		if u == nil || u.listed == nil {
@@ -421,6 +421,9 @@ func (t tableFacts) cells(r *securityRow, fields []string) (obj, quote) {
 	}
 	if q.observedAt != "" || q.retained || t.supplemented > 0 {
 		t.describePrice(q, x)
+		if q.stamp != "" && !t.live() && !t.replay && !q.retained {
+			x["supplemental"] = true
+		}
 		if q.retained {
 			x["updated"] = false
 		}
@@ -428,13 +431,55 @@ func (t tableFacts) cells(r *securityRow, fields []string) (obj, quote) {
 	return x, q
 }
 
-func (p *deskObservation) memberSet(board string) (map[string]bool, error) {
-	if p.anchor != p.date {
-		if sets, err := memberSets(p.anchor); err == nil && len(sets[board]) > 0 {
-			return sets[board], nil
-		}
+func (p *deskObservation) membershipDate() string {
+	if p.memberDay != "" {
+		return p.memberDay
 	}
-	return boardMembers(p.anchor, board)
+	return p.anchor
+}
+
+func (p *deskObservation) memberSet(board string) (map[string]bool, error) {
+	d := p.membershipDate()
+	if sets, err := memberSets(d); err == nil && len(sets[board]) > 0 {
+		return sets[board], nil
+	}
+	return boardMembers(d, board)
+}
+
+// Closing and live rankings use the same price eligibility as selectRows.
+// A retained price is kept only in t.last, never in the current sample.
+func (t tableFacts) boardFrame() *frame {
+	f := *t.frame
+	// Request the same event facts as the member table, including a
+	// published limit list when it exists. Never mutate the shared quotes.
+	choices := t.selectRows(nil, slices.Sorted(maps.Keys(t.byCode)), tableRequest{fields: []string{"is_zt", "in_zt"}}, "", obj{})
+	f.rows = make([]quote, 0, len(choices))
+	f.banded = map[string]bool{}
+	for _, r := range choices {
+		if r.Close <= 0 || r.retained || r.suspended == true {
+			continue
+		}
+		q := r.quote
+		if up, ok := r.memberLimit().(bool); ok {
+			f.banded[r.Code] = true
+			if up {
+				q.Pool = "zt"
+			} else if q.Pool == "zt" {
+				q.Pool = ""
+			}
+		}
+		f.rows = append(f.rows, q)
+	}
+	f.stats = summarize(f.rows)
+	f.sample = takeSample(&f)
+	return &f
+}
+
+func (r *securityRow) memberLimit() any {
+	if official := r.value("in_zt"); official != nil {
+		return official
+	}
+	return r.value("is_zt")
 }
 
 // Keep the two public wire formats. The filter and both projections consume
@@ -452,16 +497,14 @@ func (t tableFacts) deskRow(r *securityRow, member bool) obj {
 	}
 	maps.Copy(x, r.deltas)
 	if member {
+		x["comparable"] = r.Close > 0 && !r.NoPct && !r.retained && r.suspended != true
 		x["turnover_rate"], x["pe"], x["pb"], x["total_mv"] = r.value("turnover"), r.value("pe_ttm"), r.value("pb"), r.value("total_mv")
 		x["change"], x["volume"] = r.value("change_amount"), r.value("volume")
 		if r.Shares > 0 {
 			x["volumeShares"] = r.Shares
 		}
 		x["main_net"], x["main_net_pct"] = r.value("main_net"), r.value("main_net_pct")
-		x["limit_up"] = r.value("is_zt")
-		if official := r.value("in_zt"); official != nil {
-			x["limit_up"] = official
-		}
+		x["limit_up"] = r.memberLimit()
 	} else {
 		x["close"], x["pct"], x["ratio"] = x["price"], x["change_pct"], x["volume_ratio"]
 		delete(x, "price")

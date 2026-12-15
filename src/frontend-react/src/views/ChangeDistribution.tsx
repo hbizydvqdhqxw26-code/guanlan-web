@@ -64,6 +64,7 @@ export function ChangeDistribution({
           {d.known > 0 && (
             <>
               <span className="font-medium text-up">涨 {d.up}</span>
+              {d.share != null && <span>上涨占比 {d.share.toFixed(2)}%</span>}
               <span className="text-faint">平 {d.flat}</span>
               <span className="font-medium text-down">跌 {d.down}</span>
               <span>＞3% <b className="font-medium text-fg">{followUp}</b></span>
@@ -93,9 +94,9 @@ export function ChangeDistribution({
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1.5">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[11px] text-muted">
-          <span className="whitespace-nowrap">
+          {sectorChangePct != null && <span className="whitespace-nowrap">
             板块涨幅 <b className={cn('num ml-0.5 text-[17px] leading-none font-semibold', dirClass(sectorChangePct))}>{fmtPct(sectorChangePct)}</b>
-          </span>
+          </span>}
           <span className="whitespace-nowrap">
             成分中位 <b className={cn('num ml-0.5 text-[17px] leading-none font-semibold', dirClass(d.median))}>{fmtPct(d.median)}</b>
           </span>
@@ -122,6 +123,7 @@ export function ChangeDistribution({
           {d.known > 0 ? (
             <span className="num flex flex-wrap items-baseline gap-x-2 text-[11.5px]">
               <span className="font-medium text-up">涨 {d.up}</span>
+              {d.share != null && <span>上涨占比 {d.share.toFixed(2)}%</span>}
               <span className="text-faint">平 {d.flat}</span>
               <span className="font-medium text-down">跌 {d.down}</span>
               <span className="text-muted">

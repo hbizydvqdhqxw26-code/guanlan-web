@@ -288,22 +288,43 @@ var indices = [][2]string{{"000001.SH", "上证指数"}, {"399001.SZ", "深证�
 
 const indexCloseFields = "ts_code,trade_date,close,pct_chg"
 
+func indexRequest(code, day string) closeRequest {
+	fields := indexCloseFields
+	if code == "000001.SH" || code == "399106.SZ" {
+		fields += ",amount"
+	}
+	return closeRequest{"index_daily", params{"ts_code": code, "start_date": shift(day, -420), "end_date": day}, fields}
+}
+
 func indexSeries(code, day string) ([]obj, error) {
-	return memo("idx"+code+day, 30*time.Minute, func() ([]obj, error) {
-		t, e := ts("index_daily", params{"ts_code": code, "start_date": shift(day, -420), "end_date": day}, indexCloseFields, ttl(day))
+	return memo("idx"+code+day, postTTL(day, 30*time.Minute), func() ([]obj, error) {
+		req := indexRequest(code, day)
+		t, e := ts(req.name, req.p, req.fields, ttl(day))
+		if e != nil && req.fields != indexCloseFields {
+			if old, ok := readCached[table](cachePath("ts2"+req.name+string(toJSON(req.p))+indexCloseFields), 0); ok && strings.Join(old.Fields, ",") == indexCloseFields {
+				t, e = old, nil
+			}
+		}
 		if e != nil {
 			return nil, e
 		}
 		rows := make([]obj, 0, len(t.Items))
 		for _, r := range t.Items {
-			if r[0] != code || str(r[1]) > day || num(r[2]) <= 0 {
-				return nil, fmt.Errorf("指数 %s 数据异常", code)
+			if len(r) < 4 || r[0] != code || len(str(r[1])) != 8 || str(r[1]) > day || num(r[2]) <= 0 && (len(r) != 5 || num(r[4]) <= 0) {
+				continue
 			}
-			rows = append(rows, obj{"date": r[1], "close": r[2], "pct": r[3]})
+			bar := obj{"date": r[1]}
+			if num(r[2]) > 0 {
+				bar["close"], bar["pct"] = r[2], r[3]
+			}
+			if len(r) == 5 && num(r[4]) > 0 {
+				bar["amount"] = dailyYuan(num(r[4]))
+			}
+			rows = append(rows, bar)
 		}
 		sort.Slice(rows, func(i, j int) bool { return str(rows[i]["date"]) < str(rows[j]["date"]) })
-		if len(rows) == 0 || rows[len(rows)-1]["date"] != day {
-			return nil, fmt.Errorf("指数 %s 缺 %s 收盘", code, day)
+		if len(rows) == 0 || rows[len(rows)-1]["date"] != day || rows[len(rows)-1]["close"] == nil {
+			return rows, fmt.Errorf("指数 %s 缺 %s 收盘", code, day)
 		}
 		return rows, nil
 	})

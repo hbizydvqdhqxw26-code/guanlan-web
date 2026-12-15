@@ -35,7 +35,7 @@ func closingRequest(name string, p params, fields string) bool {
 	case "daily", "daily_basic", "moneyflow_dc", "limit_list_d":
 		return p["trade_date"] == today()
 	case "index_daily":
-		return fields == indexCloseFields && p["end_date"] == today()
+		return fields == indexRequest(p["ts_code"], today()).fields && p["end_date"] == today()
 	}
 	return false
 }
@@ -112,8 +112,9 @@ func (q *quoteFeed) maintain() {
 	trade := params{"trade_date": day}
 	tasks := []closeRequest{{"daily", trade, dailyFields}, {"daily_basic", trade, basicFields}, {"limit_list_d", trade, poolFields}, {"moneyflow_dc", trade, fundFields}}
 	for _, ix := range indices {
-		tasks = append(tasks, closeRequest{"index_daily", params{"ts_code": ix[0], "start_date": shift(day, -420), "end_date": day}, indexCloseFields})
+		tasks = append(tasks, indexRequest(ix[0], day))
 	}
+	tasks = append(tasks, indexRequest("399106.SZ", day))
 	slots := make(chan struct{}, 4)
 	var jobs []func()
 	for _, key := range wanted {
@@ -147,7 +148,7 @@ func (q *quoteFeed) repair(day string, r closeRequest) {
 		return
 	}
 
-	if raw.Has_more && r.name != "limit_list_d" && r.name != "daily" {
+	if raw.Has_more && r.name != "limit_list_d" && r.name != "daily" && r.name != "moneyflow_dc" && r.name != "index_daily" {
 		return
 	}
 	next := r.merge(day, old, raw)
@@ -192,7 +193,7 @@ func (r closeRequest) merge(day string, old, raw table) table {
 			return str(x[1])
 		case "index_daily":
 			d := str(x[1])
-			if x[0] != r.p["ts_code"] || len(d) != 8 || d > day || num(x[2]) <= 0 {
+			if x[0] != r.p["ts_code"] || len(d) != 8 || d > day || num(x[2]) <= 0 && (len(x) != 5 || num(x[4]) <= 0) {
 				return ""
 			}
 			return d
@@ -229,6 +230,15 @@ func (r closeRequest) merge(day string, old, raw table) table {
 		valid++
 		if r.name == "daily" {
 			x, _ = cleanTrade(x, 2, false)
+		}
+		if r.name == "index_daily" {
+			x = slices.Clone(x)
+			if num(x[2]) <= 0 {
+				x[2], x[3] = nil, nil
+			}
+			if len(x) > 4 && num(x[4]) <= 0 {
+				x[4] = nil
+			}
 		}
 		if prev := rows[k]; prev != nil && r.name != "limit_list_d" {
 			x = slices.Clone(x)

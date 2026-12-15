@@ -195,7 +195,7 @@ func indexAmount(t table, day string) obj {
 	if hhmm < "09:25" {
 		return nil
 	}
-	return obj{"time": hhmm, "shAt": str(a[1])[11:], "szAt": str(b[1])[11:], "today": round(num(a[4])+num(b[4]), 0)}
+	return obj{"time": min("15:00", hhmm), "shAmount": a[4], "szAmount": b[4], "source": "rt_idx_k", "shAt": str(a[1])[11:], "szAt": str(b[1])[11:], "today": round(num(a[4])+num(b[4]), 0)}
 }
 
 func previousDay(dates []string, day string) string {
@@ -454,7 +454,14 @@ func replayFrame(day, prev, until string) (*frame, error) {
 				q.VWAP = x.average
 			}
 			q.basis(u, nil, false)
-			f.rows = append(f.rows, q)
+			if q.retained {
+				if f.carried == nil {
+					f.carried = map[string]quote{}
+				}
+				f.carried[q.Code] = q
+			} else {
+				f.rows = append(f.rows, q)
+			}
 		}
 		if priorErr != nil && prior != nil {
 			f.priorError = priorErr.Error()
@@ -462,7 +469,7 @@ func replayFrame(day, prev, until string) (*frame, error) {
 		f.enrich(prior["zt"], t)
 		if len(f.rows) < len(u.listed)-len(u.suspended) || u.directoryIncomplete || u.suspensionUnknown || a.Partial {
 			f.stats["sampleOnly"] = true
-			f.stats["coverage"] = coverage{Listed: len(u.listed), Expected: len(u.listed) - len(u.suspended), Suspended: len(u.suspended), Returned: a.Returned, Valid: len(f.rows), DirectoryIncomplete: u.directoryIncomplete, SuspensionUnknown: u.suspensionUnknown, State: "partial"}
+			f.stats["coverage"] = coverage{Listed: len(u.listed), Expected: len(u.listed) - len(u.suspended), Suspended: len(u.suspended), Returned: a.Returned, Valid: len(f.rows), Comparable: int(numeric(f.stats["total"])), DirectoryIncomplete: u.directoryIncomplete, SuspensionUnknown: u.suspensionUnknown, State: "partial"}
 			f.sent["sampleOnly"] = true
 		}
 		f.sample = takeSample(f)
@@ -501,12 +508,13 @@ func replayIndices(day, prev, until string) []obj {
 				}
 			}
 			close := num(rows[key]["close"])
-			if err == nil && close > 0 {
+			if close > 0 {
 				x["close"], x["time"] = close, key
 				if ref > 0 {
 					x["pct"] = pct(close, ref)
 				}
-			} else if err != nil {
+			}
+			if err != nil {
 				x["error"] = err.Error()
 			}
 		})
@@ -577,14 +585,22 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 		}
 	case live:
 		f, e = stream.read(p.Get("asof"))
-		if e != nil {
-			return nil, e
+		if e != nil || f.date != day {
+			if explicit || p.Get("asof") != "" || p.Get("group") != "" {
+				if e != nil {
+					return nil, e
+				}
+				return nil, fmt.Errorf("%s 当日快照未到，最新报价日为 %s", day, f.date)
+			}
+			// A cold start still has a dated session and previous close.
+			f = &frame{date: day, stats: obj{"date": day, "sampleOnly": true, "pending": true}, sent: obj{"date": day, "sampleOnly": true}}
 		}
-		if f.date != day {
-			return nil, fmt.Errorf("%s 当日快照未到，最新报价日为 %s", day, f.date)
+		if settling && last != nil {
+			if d, err := dayFor(day); err == nil && len(d.Rows) > 0 {
+				f = closingBreadth(f, combineClosing(d, last))
+			}
 		}
-		day = f.date
-		if !settling {
+		if !settling && len(f.end) >= 5 {
 			until = min(cutoff(day, now()), f.end[:5])
 		}
 		indexSource = "Tushare rt_idx_k"
@@ -631,7 +647,10 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 				for _, a := range last.index {
 					if a["code"] == x["code"] {
 						index[i] = maps.Clone(a)
-						index[i]["final"], index[i]["source"] = false, "rt_idx_k"
+						index[i]["final"] = false
+						if index[i]["source"] == nil {
+							index[i]["source"] = "rt_idx_k"
+						}
 						break
 					}
 				}
@@ -639,10 +658,7 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 		}
 	}
 	aligned := make([]obj, 0, len(indices))
-	for i, info := range indices {
-		if live && !settling && i == 4 {
-			continue
-		}
+	for _, info := range indices {
 		x := obj{"name": info[1], "code": info[0]}
 		for _, a := range index {
 			if a["code"] == info[0] {
@@ -670,8 +686,17 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 	index = aligned
 	result := obj{"date": day, "live": live, "indexSource": indexSource, "replay": replay, "phase": phase, "cutoff": until, "estimated": live || replay, "sampleOnly": f.stats["sampleOnly"] == true, "previous": prev, "market": f.stats, "emotion": f.sent, "indices": index, "universe": f.total, "requested": now().Format(time.DateTime)}
 	result["stage"] = stage
-	result["observation"] = f.observation(live, []any{f.stats, f.sent, index})
-	if !live && !replay && day == today() && last == nil && stream.archive != nil {
+	if cv, ok := f.stats["coverage"].(coverage); ok {
+		result["coverageDetails"] = cv.details
+	}
+	if f.stats["mixed"] == true {
+		mixed := *f
+		mixed.end = ""
+		result["observation"] = mixed.observation(false, f.stats)
+	} else {
+		result["observation"] = f.observation(live, []any{f.stats, f.sent, index})
+	}
+	if !live && !replay && day == today() && last == nil && stream.archive != nil && p.Get("panels") != "1" {
 		if points, _, err := readTape(day, true); err != nil {
 			result["archiveError"] = err.Error()
 		} else if len(points) > 0 {
@@ -683,9 +708,14 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 		if last != nil {
 			result["observed"], result["lastObservation"] = last.observed, last.at
 			result["emotion"], result["estimated"] = last.sent, true
+			if !live || f.stats["mixed"] == true {
+				result["lastCoverage"], result["lastDetails"] = last.coverage, last.coverage.details
+			}
+			if last.turnover != nil {
+				result["turnover"] = last.turnover
+			}
 		}
-		// The breadth denominator advances only with complete coverage. A
-		// provisional official sample and the live sample always stay separate.
+		// Keep the official-only denominator separately auditable.
 		official, _ = dayFor(day)
 		if official != nil {
 			result["officialMarket"] = official.Summary
@@ -701,18 +731,7 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 	if p.Get("panels") == "1" {
 		result["breadth"] = splitBreadth(f.rows)
 		prices := map[string]quote{}
-		priceRows := f.rows
-		if settling {
-			if result["estimated"] == true && last != nil {
-				priceRows = last.rows
-			} else {
-				priceRows = nil
-				if official != nil {
-					priceRows = official.Rows
-				}
-			}
-		}
-		for _, q := range priceRows {
+		for _, q := range f.rows {
 			prices[q.Code] = q
 		}
 		sent := result["emotion"].(obj)
@@ -727,6 +746,9 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 				x := maps.Clone(r)
 				if q, found := prices[str(r["code"])]; found {
 					x["close"] = q.Close
+					if !q.NoPct {
+						x["pct"] = q.Pct
+					}
 					if settling {
 						q.describeClose(day, x)
 					}
@@ -762,10 +784,19 @@ func observeAt(dates []string, day string, p url.Values, indicesOnly bool) (obj,
 			result["turnover"] = f.turnover
 		}
 		result["start"], result["end"], result["at"], result["limitCoverage"] = f.start, f.end, f.at, f.limitCoverage
+		stream.mu.RLock()
+		if stream.state["date"] == day {
+			result["failedDetails"] = stream.state["failedDetails"]
+			result["failedCoverage"] = stream.state["failedCoverage"]
+		}
+		stream.mu.RUnlock()
 		result["feed"] = feedStatus()
 		result["observed"] = f.observed
 		status := result["feed"].(obj)
 		result["current"] = day == today() && status["at"] == f.at && status["stale"] != true
+	}
+	if p.Get("panels") == "1" {
+		delete(result, "observed")
 	}
 	return result, nil
 }
@@ -802,8 +833,45 @@ func closingObservation(day string, p url.Values) bool {
 	return !p.Has("until") && !p.Has("asof") && day == today() && cutoff(day, now()) == "15:00"
 }
 
-// Only use these rows for individual lookups. They may have different
-// source times and must never enter the market summary or its drilldowns.
+// The same per-symbol handoff backs lists and breadth. Carried prices
+// remain visible only in individual lookups.
+func closingBreadth(last *frame, d *dayData) *frame {
+	f := *last
+	f.rows = make([]quote, 0, len(d.Rows))
+	accepted := map[string]bool{}
+	for _, q := range d.Rows {
+		if q.retained || q.Close <= 0 {
+			continue
+		}
+		f.rows = append(f.rows, q)
+		accepted[q.Code] = true
+	}
+	slices.SortFunc(f.rows, func(a, b quote) int { return cmp.Or(cmp.Compare(b.Pct, a.Pct), cmp.Compare(a.Code, b.Code)) })
+	f.stats = summarize(f.rows)
+	cv, ok := d.Summary["coverage"].(coverage)
+	if !ok {
+		cv = last.coverage
+	}
+	cv.Valid, cv.Comparable = len(f.rows), int(numeric(f.stats["total"]))
+	cv.Missing = max(0, cv.Expected-cv.Valid)
+	cv.Returned = len(f.rows)
+	cv.details = nil
+	cv.BadTime, cv.Invalid, cv.Duplicate, cv.Unknown = 0, 0, 0, 0
+	for _, issue := range last.coverage.details {
+		if !accepted[issue.Code] {
+			cv.details = append(cv.details, issue)
+		}
+	}
+	if cv.err() == nil {
+		cv.State = "complete"
+	} else {
+		cv.State = "partial"
+	}
+	f.stats["date"], f.stats["coverage"], f.stats["sampleOnly"] = f.date, cv, cv.err() != nil
+	f.stats["mixed"], f.stats["source"], f.stats["binSource"] = true, "daily + rt_k", "收盘补充 · 分证券"
+	return &f
+}
+
 func closingQuotes(day string) (*dayData, error) {
 	d, err := dayFor(day)
 	if !closingObservation(day, nil) || err == nil && d.Summary["sampleOnly"] != true {
@@ -812,23 +880,34 @@ func closingQuotes(day string) (*dayData, error) {
 	if err != nil {
 		d = &dayData{Summary: obj{"sampleOnly": true, "error": err.Error()}, ByCode: map[string]int{}}
 	}
-	out := &dayData{received: d.received, identity: d.identity, Rows: slices.Clip(d.Rows), ByCode: maps.Clone(d.ByCode), Summary: d.Summary, Pools: d.Pools}
-	if f, _ := latest(); f != nil && f.date == day && !f.replay {
-		for _, q := range f.displayRows() {
-			if _, ok := out.ByCode[q.Code]; ok || q.stamp == "" {
-				continue
-			}
-			out.observedAt = f.at
-			out.received = max(d.received, f.received)
-			if len(d.Rows) == 0 {
-				out.observedEnd = f.end
-			}
-			out.ByCode[q.Code] = len(out.Rows)
-			out.Rows = append(out.Rows, q)
-		}
+	f, _ := latest()
+	if f != nil && f.date == day && !f.replay {
+		d = combineClosing(d, f)
 	}
-	if len(out.Rows) == 0 && err != nil {
+	if len(d.Rows) == 0 && err != nil {
 		return nil, err
 	}
-	return out, nil
+	return d, nil
+}
+func combineClosing(d *dayData, f *frame) *dayData {
+	out := &dayData{received: d.received, identity: d.identity, Rows: slices.Clip(d.Rows), ByCode: maps.Clone(d.ByCode), Summary: d.Summary, Pools: d.Pools}
+	if out.ByCode == nil {
+		out.ByCode = map[string]int{}
+	}
+	for _, q := range f.displayRows() {
+		if _, ok := out.ByCode[q.Code]; ok || q.stamp == "" {
+			continue
+		}
+		out.observedAt = f.at
+		out.received = max(d.received, f.received)
+		if len(d.Rows) == 0 {
+			out.observedEnd = f.end
+		}
+		if f.suspended[q.Code] || d.identity != nil && d.identity.suspended[q.Code] {
+			continue
+		}
+		out.ByCode[q.Code] = len(out.Rows)
+		out.Rows = append(out.Rows, q)
+	}
+	return out
 }

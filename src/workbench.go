@@ -118,9 +118,12 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 	}
 	f := point.frame
 	anchor, until = point.anchor, point.until
+	if kind == "boards" || kind == "members" {
+		anchor = point.membershipDate()
+	}
 	board := strings.ToUpper(p.Get("board"))
 	// Include the actual market instant, never the time a component mounted.
-	key := fmt.Sprint("desk|", day, "|", anchor, "|", until, "|", f.at, "|", p.Encode())
+	key := fmt.Sprint("desk|", day, "|", anchor, "|", until, "|", f.at, "|", f.received, "|", p.Encode())
 	if kind == "stocks" {
 		book, _ := openHistory()
 		key += "|" + strings.Join(volumeDates(dates, day), ",") + "|" + book.key()
@@ -133,6 +136,9 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 		}
 		if f.stats["error"] != nil {
 			out["sampleOnly"], out["error"] = true, f.stats["error"]
+		}
+		if kind == "boards" || kind == "members" || kind == "stocks" || kind == "flow" {
+			out["quoteVersion"] = point.version()
 		}
 		if f.sample != nil {
 			out["at"] = f.at
@@ -190,23 +196,33 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				out["source"] = "申万行业指数 rt_sw_k"
 				break
 			}
-			if anchor != day {
-				v, e := aggregateBoards(f, anchor, p.Get("group"))
-				if e != nil {
-					return nil, e
-				}
-				out["rows"] = v
-				out["aggregate"] = true
-				out["source"] = "dc_member " + anchor + " · 成分等权中位数，涨停按有效限价样本，成交集中度为第一大成交占比"
-				break
-			}
-			v, e := boardQuotes(anchor, p.Get("group"))
+			t, e := point.section()
 			if e != nil {
 				return nil, e
 			}
-			out["rows"] = v
+			v, e := aggregateBoards(t.boardFrame(), anchor, p.Get("group"))
+			if e != nil {
+				return nil, e
+			}
+			out["rows"], out["aggregate"] = v, true
+			out["source"] = "dc_member " + anchor + " · 有效涨幅中位数，上涨占比含平盘"
+			if !point.live() && !f.replay {
+				published, _ := boardQuotes(day, p.Get("group"))
+				byCode := map[string]obj{}
+				for _, r := range published {
+					byCode[str(r["code"])] = r["quote"].(obj)
+				}
+				for _, r := range v {
+					info := byCode[str(r["code"])]
+					for _, k := range []string{"indexChangePct", "mainNet", "mainPct", "leader"} {
+						if info[k] != nil {
+							r["quote"].(obj)[k] = info[k]
+						}
+					}
+				}
+			}
 		case "flow":
-			v, e := flow(anchor, p.Get("direction"))
+			v, e := point.flowRows(anchor, p.Get("direction"))
 			if e != nil {
 				return nil, e
 			}
@@ -226,9 +242,8 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 			missing := []string{}
 			for _, r := range choices {
 				row := t.deskRow(r, true)
-				if r.Close <= 0 || r.retained || anchor == day && r.stamp != "" {
+				if r.Close <= 0 || r.retained {
 					missing = append(missing, r.Code)
-					row["updated"] = false
 				}
 				rows = append(rows, row)
 			}
@@ -236,13 +251,17 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				out["asof"] = point.at
 			}
 			status := "ok"
-			if len(missing) > 0 || f.stats["sampleOnly"] == true {
+			if len(missing) > 0 {
 				status = "partial"
 			} else if len(set) == 0 {
 				status = "empty"
 			}
 			out["missing"] = missing
-			out["distribution"] = memberDistribution(rows)
+			dist := memberDistribution(rows)
+			out["distribution"] = dist
+			if dist["missing"] != 0 {
+				status = "partial"
+			}
 			layer, stamp := "frozen", until+":00"
 			if f.sample != nil {
 				stamp = f.end
@@ -251,7 +270,7 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				}
 			}
 			out["packet"] = obj{"provider": "Tushare dc_member · " + iso(anchor) + " 成分", "layer": layer, "as_of": iso(day) + " " + stamp, "fetched_at": out["requested"], "status": status, "data": obj{"source_total": len(set), "fetched": len(rows) - len(missing), "rows": rows}}
-			if anchor == day {
+			if !point.live() && !f.replay {
 				for _, g := range []string{"industry", "concept", "primary", "detail"} {
 					b, e := boardList(day, g)
 					if e == nil {
@@ -294,7 +313,14 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 
 type deskObservation struct {
 	*frame
-	anchor, until string
+	anchor, until, memberDay string
+}
+
+func (p *deskObservation) version() string {
+	if p.live() {
+		return p.at
+	}
+	return contentID(toJSON([]any{p.date, p.until, p.received, p.at, p.stats}))
 }
 
 func (p *deskObservation) describePrice(q quote, row obj) {
@@ -333,9 +359,9 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 			return nil, fmt.Errorf("缺少上一交易日")
 		}
 		f, err = replayFrame(day, anchor, until)
-	} else if closingObservation(day, p) && (kind == "stocks" || kind == "members" || kind == "search" || kind == "table") {
+	} else if closingObservation(day, p) && kind != "kline" && p.Get("group") != "sw" {
 		d, err = closingQuotes(day)
-	} else if !(kind == "flow" && closingObservation(day, p)) && currentFeed(dates, day, "", p) {
+	} else if currentFeed(dates, day, "", p) {
 		anchor = previousDay(dates, day)
 		f, err = stream.read(stamp)
 		if err == nil {
@@ -344,13 +370,13 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 			}
 			until = min(until, f.end[:5])
 		}
-	} else if kind == "boards" || kind == "flow" || kind == "kline" {
+	} else if kind == "kline" {
 		f = &frame{date: day}
 	} else {
 		d, err = dayFor(day)
 	}
 	if err != nil {
-		if (kind != "table" && kind != "stocks" && kind != "members" && kind != "search") || stamp != "" {
+		if (kind != "table" && kind != "stocks" && kind != "members" && kind != "search" && kind != "boards" && kind != "flow") || stamp != "" {
 			return nil, err
 		}
 		// A missing price set does not revoke dated listing identities.
@@ -364,7 +390,17 @@ func selectDeskObservation(dates []string, day string, p url.Values) (*deskObser
 	if anchor == "" {
 		return nil, fmt.Errorf("缺少已完成交易日")
 	}
-	return &deskObservation{f, anchor, until}, nil
+	point := &deskObservation{frame: f, anchor: anchor, until: until}
+	if (kind == "boards" || kind == "members" || p.Get("board") != "") && anchor == day && day == today() && p.Get("group") != "sw" {
+		if sets, e := memberSets(day); e != nil || len(sets) == 0 {
+			if prev := previousDay(dates, day); prev != "" {
+				if prior, e := memberSets(prev); e == nil && len(prior) > 0 {
+					point.memberDay = prev
+				}
+			}
+		}
+	}
+	return point, nil
 }
 
 // The drawer and the desk use the same symbol window, even if the
@@ -448,7 +484,8 @@ func boardQuotes(day, group string) ([]obj, error) {
 		out := []obj{}
 		for _, r := range b["rows"].([]obj) {
 			code := str(r["code"])
-			v := obj{"indexChangePct": r["pct"], "upCount": r["up"], "downCount": r["down"], "leader": r["leader"].(obj)["name"], "share": r["red"], "count": r["moving"]}
+			leader, _ := r["leader"].(obj)
+			v := obj{"indexChangePct": r["pct"], "upCount": r["up"], "downCount": r["down"], "leader": leader["name"], "share": r["red"], "count": r["moving"]}
 			if m := flows[code]; m != nil && m[2] == r["name"] {
 				v["mainNet"], v["mainPct"] = m[4], m[5]
 			}
@@ -584,7 +621,7 @@ func memberDistribution(rows []obj) obj {
 	bins := [7]int{}
 	values := []float64{}
 	for _, r := range rows {
-		if r["updated"] == false || r["change_pct"] == nil {
+		if r["comparable"] == false || !numberPresent(r["change_pct"]) {
 			continue
 		}
 		v := num(r["change_pct"])
@@ -610,7 +647,11 @@ func memberDistribution(rows []obj) obj {
 	n := len(values)
 	var median any
 	if n > 0 {
-		median = medianPct(values)
+		median = round(medianPct(values), 4)
 	}
-	return obj{"bins": bins, "known": n, "missing": len(rows) - n, "up": bins[4] + bins[5] + bins[6], "down": bins[0] + bins[1] + bins[2], "flat": bins[3], "median": median}
+	var share any
+	if n > 0 {
+		share = round(float64(bins[4]+bins[5]+bins[6])*100/float64(n), 2)
+	}
+	return obj{"share": share, "bins": bins, "known": n, "missing": len(rows) - n, "up": bins[4] + bins[5] + bins[6], "down": bins[0] + bins[1] + bins[2], "flat": bins[3], "median": median}
 }

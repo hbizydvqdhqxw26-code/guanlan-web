@@ -82,10 +82,19 @@ func clipDayBars(t table, code, day, until, freq string, tail func() (table, err
 
 func minuteIndex(code, day, until string, live bool) (map[string]obj, error) {
 	t, _, e := readMinuteDay(code, day, until, live, true)
-	if e != nil {
+	if e != nil && len(t.Items) == 0 {
 		return nil, e
 	}
-	return indexPoints(t, code, day)
+	points, err := indexPoints(t, code, day)
+	if err != nil {
+		return points, err
+	}
+	for k, v := range t.totals {
+		if k <= until && points[k] == nil && !v.MissingAmount {
+			points[k] = obj{"amount": v.Amount}
+		}
+	}
+	return points, e
 }
 
 // A missing minute makes the cumulative turnover unknown from there onward.
@@ -159,15 +168,16 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 	}
 	var sh0, sz0, sh1, sz1, selected map[string]obj
 	var a processResult
+	var issues [5]error
 	var err error
 	slots := sessionKeys(observationStep, through)
-	parallel(func() { sh0, _ = minuteIndex("000001.SH", day, through, current) },
-		func() { sz0, _ = minuteIndex("399106.SZ", day, through, current) },
-		func() { sh1, _ = minuteIndex("000001.SH", prev, through, false) },
-		func() { sz1, _ = minuteIndex("399106.SZ", prev, through, false) },
+	parallel(func() { sh0, issues[0] = minuteIndex("000001.SH", day, through, current) },
+		func() { sz0, issues[1] = minuteIndex("399106.SZ", day, through, current) },
+		func() { sh1, issues[2] = minuteIndex("000001.SH", prev, through, false) },
+		func() { sz1, issues[3] = minuteIndex("399106.SZ", prev, through, false) },
 		func() {
 			if idx != 0 {
-				selected, _ = minuteIndex(code, day, through, current)
+				selected, issues[4] = minuteIndex(code, day, through, current)
 			}
 		},
 		func() {
@@ -177,6 +187,11 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 			end := slots[len(slots)-1]
 			a, err = rebuild(day, prev, end, observationStep)
 		})
+	for i, e := range issues {
+		if e != nil {
+			out[[]string{"shError", "szError", "previousShError", "previousSzError", "indexError"}[i]] = e.Error()
+		}
+	}
 	if idx == 0 {
 		selected = sh0
 	}
@@ -222,11 +237,56 @@ func pulse(v obj, idx int, quick bool) (obj, error) {
 	}
 	if amount, ok := v["turnover"].(obj); ok {
 		x := maps.Clone(amount)
-		if a, b := str(x["shAt"]), str(x["szAt"]); len(a) >= 5 && len(b) >= 5 {
-			x["yesterday"] = pairAmount(sh1[a[:5]], sz1[b[:5]])
+		if a, b := str(x["shAt"]), str(x["szAt"]); len(a) >= 5 && len(b) >= 5 && min(a[:5], "15:00") == min(b[:5], "15:00") {
+			k := min(a[:5], "15:00")
+			x["yesterday"] = pairAmount(sh1[k], sz1[k])
 		}
 		x["change"] = amountChange(x["today"], x["yesterday"])
 		out["currentAmount"] = x
+	}
+	if through == "15:00" && v["replay"] != true && (!live || current && v["phase"] == "已收盘") {
+		var a, b []obj
+		parallel(func() { a, _ = indexSeries("000001.SH", day) }, func() { b, _ = indexSeries("399106.SZ", day) })
+		total := func(bars []obj, d string) any {
+			for _, r := range bars {
+				if r["date"] == d {
+					return r["amount"]
+				}
+			}
+			return nil
+		}
+		sh, sz := total(a, day), total(b, day)
+		prevTotal := pairAmount(obj{"amount": total(a, prev)}, obj{"amount": total(b, prev)})
+		if prevTotal == nil {
+			prevTotal = pairAmount(sh1["15:00"], sz1["15:00"])
+		}
+		out["previousTotal"] = prevTotal
+		if sh != nil || sz != nil {
+			// A published exchange can replace its half independently. The
+			// other half must itself be a close, never an earlier minute.
+			source := "index_daily"
+			tick, _ := out["currentAmount"].(obj)
+			closingLeg := func(official any, minute obj, key string) any {
+				if official != nil {
+					return official
+				}
+				if minute["amount"] != nil {
+					source = "index_daily + 分钟累计"
+					return minute["amount"]
+				}
+				if str(tick[key+"At"]) >= "15:00:00" {
+					source = "index_daily + rt_idx_k"
+					return tick[key+"Amount"]
+				}
+				return nil
+			}
+			sh = closingLeg(sh, sh0["15:00"], "sh")
+			sz = closingLeg(sz, sz0["15:00"], "sz")
+			if sh != nil && sz != nil {
+				sum := round(num(sh)+num(sz), 0)
+				out["currentAmount"] = obj{"time": "15:00", "source": source, "today": sum, "shAmount": sh, "szAmount": sz, "yesterday": prevTotal, "change": amountChange(sum, prevTotal)}
+			}
+		}
 	}
 	out["rows"] = rows
 	return out, nil
@@ -248,7 +308,7 @@ func buildCycle(v obj, dates []string, idx int) (obj, error) {
 	code := indices[idx][0]
 	ix := findIndex(v, code)
 	bars, _ := ix["bars"].([]obj)
-	if live {
+	if len(bars) == 0 {
 		bars, _ = indexSeries(code, prev)
 	}
 	prices := map[string]any{day: ix["pct"]}
@@ -262,7 +322,13 @@ func buildCycle(v obj, dates []string, idx int) (obj, error) {
 		return nil, e
 	}
 	m, s := v["market"].(obj), v["emotion"].(obj)
-	current := comparisonFields(m)
+	current := maps.Clone(m)
+	current["date"], current["estimated"] = day, live
+	current["beforeClose"] = v["replay"] == true || v["live"] == true && str(v["cutoff"]) < "15:00"
+	current["provisionalIndex"] = ix["final"] == false
+	if s["poolError"] != nil {
+		current["poolPartial"] = true
+	}
 	// Independent published pools do not depend on the daily stock count.
 	for _, k := range []string{"height", "ztCount", "zbCount", "dtCount", "premium", "promotion", "seal", "atLimitPct"} {
 		current[k] = s[k]
@@ -272,29 +338,27 @@ func buildCycle(v obj, dates []string, idx int) (obj, error) {
 	}
 	rows := []obj{current}
 	for _, x := range hist["rows"].([]obj) {
-		rows = append(rows, comparisonFields(x))
+		rows = append(rows, maps.Clone(x))
 	}
-	if !live {
-		if d, e := dayFor(prev); e == nil {
-			rows[1]["bins"] = comparisonFields(d.Summary)["bins"]
-			deltas := obj{}
-			for _, k := range []string{"up", "down", "ztCount", "zbCount", "dtCount", "premium", "promotion", "red", "height"} {
-				if rows[1][k] != nil && current[k] != nil {
-					deltas[k] = round(numeric(current[k])-numeric(rows[1][k]), 2)
-				}
-			}
-			current["delta"] = deltas
+	if d, e := dayFor(prev); e == nil && str(rows[1]["date"]) == prev {
+		rows[1]["bins"] = d.Summary["bins"]
+	}
+	deltas := obj{}
+	for _, k := range []string{"up", "down", "ztCount", "zbCount", "dtCount", "premium", "promotion", "red", "height"} {
+		if comparableMetric(rows[1], k) && comparableMetric(current, k) {
+			deltas[k] = round(numeric(current[k])-numeric(rows[1][k]), 2)
 		}
 	}
+	current["delta"] = deltas
 	jobs := []func(){}
 	for i, r := range rows {
 		d := str(r["date"])
 		r["index"] = prices[d]
-		if r["index"] != nil && r["median"] != nil && !(i == 0 && live && ix["gap"] == nil) {
+		if r["index"] != nil && r["median"] != nil && (i == 0 && ix["gap"] != nil || i > 0 && covers(r, "total")) {
 			r["gap"] = round(num(r["index"])-num(r["median"]), 2)
 			r["opposite"] = num(r["index"])*num(r["median"]) < 0
 		}
-		if i+1 < len(rows) && !(i == 0 && live) {
+		if i+1 < len(rows) && comparableMetric(r, "amount") && comparableMetric(rows[i+1], "amount") {
 			r["amountChange"] = amountChange(r["amount"], rows[i+1]["amount"])
 		}
 		if i == 0 {
@@ -329,11 +393,11 @@ func buildCycle(v obj, dates []string, idx int) (obj, error) {
 	pos := obj{}
 	for _, k := range []string{"red", "median", "amount", "premium", "promotion", "ztCount", "dtCount"} {
 		low, total := 0, 0
-		if current[k] == nil || live {
+		if !comparableMetric(current, k) {
 			continue
 		}
 		for _, r := range rows[1:] {
-			if r[k] == nil {
+			if !comparableMetric(r, k) {
 				continue
 			}
 			total++

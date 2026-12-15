@@ -39,61 +39,79 @@ func stockFunds(day string) (map[string]obj, error) {
 		result := map[string]obj{}
 		seen := map[string]bool{}
 		for _, r := range t.Items {
+			if len(r) != 7 || r[0] != day || !aShare(str(r[1])) {
+				continue
+			}
 			c := str(r[1])
-			if r[0] != day || c == "" || seen[c] {
-				return nil, fmt.Errorf("资金日期或身份不符")
+			if seen[c] {
+				delete(result, c)
+				continue
 			}
 			seen[c] = true
 			if numberPresent(r[4]) {
 				result[c] = obj{"code": c, "name": r[2], "net": num(r[4]) * 10000, "netRatio": r[5], "small": opt(r[6], 10000)}
+				if numberPresent(r[3]) {
+					result[c]["fundPct"] = r[3]
+				}
 			}
 		}
 		return result, nil
 	})
 }
 func flow(day, direction string) (obj, error) {
-	return memo("flow"+day+direction, postTTL(day, 10*time.Minute), func() (obj, error) {
-		funds, e := stockFunds(day)
-		if e != nil {
-			return nil, e
+	dates, err := calendar()
+	if err != nil {
+		return nil, err
+	}
+	p, err := selectDeskObservation(dates, day, url.Values{"view": {"flow"}})
+	if err != nil {
+		return nil, err
+	}
+	return p.flowRows(p.anchor, direction)
+}
+
+func (p *deskObservation) flowRows(day, direction string) (obj, error) {
+	funds, e := stockFunds(day)
+	if e != nil {
+		return nil, e
+	}
+	t, e := p.section()
+	if e != nil {
+		return nil, e
+	}
+	want := len(t.u.listed) - len(t.u.suspended)
+	codes := make([]string, 0, len(funds))
+	for c := range funds {
+		if t.u.listed[c] && !t.u.suspended[c] {
+			codes = append(codes, c)
 		}
-		d, _ := dayFor(day)
-		if d == nil {
-			d = &dayData{Summary: obj{"sampleOnly": true}}
+	}
+	slices.SortFunc(codes, func(a, b string) int {
+		c := cmp.Or(cmp.Compare(num(funds[b]["net"]), num(funds[a]["net"])), cmp.Compare(a, b))
+		if direction == "out" {
+			return -c
 		}
-		want := len(d.Rows)
-		rows := make([]obj, 0, len(funds))
-		for _, q := range d.Rows {
-			if f, ok := funds[q.Code]; ok {
-				r := obj{"code": q.Code, "name": q.Name, "close": q.Close, "pct": q.Pct, "net": f["net"], "netRatio": f["netRatio"], "small": f["small"]}
-				q.describeReference(r)
-				rows = append(rows, r)
-			}
-		}
-		// Net flow has its own publication time. An absent daily price
-		// leaves price fields blank, not the fund row or its denominator.
-		if d.Summary["sampleOnly"] == true {
-			u, err := identities(day)
-			if err != nil {
-				return nil, err
-			}
-			want = len(u.listed) - len(u.suspended)
-			for c, f := range funds {
-				if _, ok := d.ByCode[c]; ok || !u.listed[c] || u.suspended[c] {
-					continue
-				}
-				rows = append(rows, obj{"code": c, "name": str(f["name"]), "net": f["net"], "netRatio": f["netRatio"], "small": f["small"]})
-			}
-		}
-		slices.SortFunc(rows, func(a, b obj) int {
-			c := cmp.Or(cmp.Compare(num(b["net"]), num(a["net"])), cmp.Compare(str(a["code"]), str(b["code"])))
-			if direction == "out" {
-				return -c
-			}
-			return c
-		})
-		return obj{"date": day, "rows": rows[:min(len(rows), 100)], "source": "Tushare moneyflow_dc · 盘后主力净额排名", "status": dataset(len(rows), want, nil), "coverage": len(rows), "universe": want}, nil
+		return c
 	})
+	n := len(codes)
+	rows := make([]obj, min(n, 100))
+	for i, c := range codes[:len(rows)] {
+		f := funds[c]
+		r := t.deskRow(t.row(c), false)
+		if r["name"] == c {
+			r["name"] = f["name"]
+		}
+		for _, k := range []string{"net", "netRatio", "small", "fundPct"} {
+			r[k] = f[k]
+		}
+		// Provider return is independent of a missing trade. Never apply a
+		// previous session's return or combine one with a retained quotation.
+		if day == p.date && r["pct"] == nil && f["fundPct"] != nil && !t.display(t.byCode[c]).retained {
+			r["pct"], r["pctSource"] = f["fundPct"], "moneyflow_dc"
+		}
+		rows[i] = r
+	}
+	return obj{"date": p.date, "anchor": day, "quoteVersion": p.version(), "rows": rows, "source": "Tushare moneyflow_dc · 盘后主力净额排名", "status": dataset(n, want, nil), "coverage": n, "universe": want}, nil
 }
 
 var disclosureID = regexp.MustCompile(`^A[NP][0-9]{1,30}$`)

@@ -252,8 +252,8 @@ const capped = selectAnchors(many, prices, SLOTS, 100000, 14)
 eq(capped.top.length + capped.bottom.length, 14, '上限 14')
 
 // 10. 迷你走势：64×20、首尾铺满；少于两点为空
-eq(sparkPoints([{price: 1}, {price: 2}, {price: 3}]), '0.0,18.0 32.0,10.0 64.0,2.0', '三点铺满')
-eq(sparkPoints([{price: 1}, {price: null}, {price: 3}]), '0.0,18.0 64.0,2.0', '跳过空点')
+eq(sparkPoints([{price: 1}, {price: 2}, {price: 3}]), 'M0.0,18.0L32.0,10.0L64.0,2.0', '三点铺满')
+eq(sparkPoints([{price: 1}, {price: null}, {price: 3}]), 'M0.0,18.0M64.0,2.0', '空点断线')
 eq(sparkPoints([{price: 1}]), '', '少于两点')
 eq(sparkPoints([{price: null}, {price: null}]), '', '全空')
 eq(sparkPoints([{price: 0}, {price: 1}]), '', '0 价不画')

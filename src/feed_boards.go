@@ -197,12 +197,12 @@ func aggregateBoards(f *frame, anchor, group string) ([]obj, error) {
 		set := sets[code]
 		if len(set) == 0 {
 			missing++
-			if missing > 20 {
-				return nil, fmt.Errorf("缺失过多已知板块成分，停止排行")
+			if missing <= 20 {
+				set, _ = boardMembers(anchor, code)
 			}
-			set, e = boardMembers(anchor, code)
-			if e != nil {
-				return nil, e
+			if len(set) == 0 {
+				rows = append(rows, obj{"code": strings.TrimSuffix(code, ".DC"), "name": item["name"], "quote": obj{"memberError": "当日成分未取得"}})
+				continue
 			}
 		}
 		q := groupSample(f.sample, set)

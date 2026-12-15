@@ -274,7 +274,7 @@ func TestReplayIsAnUpperBound(t *testing.T) {
 		t.Fatal(e, v)
 	}
 	s := v["market"].(obj)
-	if s["total"] != 2 || s["up"] != 2 {
+	if s["total"] != 1 || s["up"] != 1 {
 		t.Fatal(s)
 	}
 	ind := v["indices"].([]obj)[0]
@@ -285,7 +285,10 @@ func TestReplayIsAnUpperBound(t *testing.T) {
 	if e != nil || f.base == nil || f.base.clock != "09:30:00" {
 		t.Fatal("missing reference", e)
 	}
-	for _, q := range f.rows {
+	if !f.carried["300750.SZ"].retained {
+		t.Fatal("missing retained quote")
+	}
+	for _, q := range f.displayRows() {
 		if q.Code == "300750.SZ" && (q.Close != 201 || q.Amount != 0 || q.Shares != 0 || q.barThrough != "2026-12-11 09:30:00" || q.rawMinute != "") {
 			t.Fatal(q)
 		}

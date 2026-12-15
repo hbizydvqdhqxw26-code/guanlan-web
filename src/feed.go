@@ -72,6 +72,9 @@ type sample struct {
 func takeSample(f *frame) *sample {
 	s := &sample{f.end, num(f.stats["median"]), make(map[string]tick, len(f.rows))}
 	for _, q := range f.rows {
+		if q.retained || q.Close <= 0 {
+			continue
+		}
 		s.rows[q.Code] = tick{q.Pct, q.Amount, q.Pool == "zt", f.banded[q.Code], q.NoPct}
 	}
 	return s
@@ -258,6 +261,9 @@ func (q *quoteFeed) keep(f *frame) {
 		a.lastID = sampleID
 		point["sampleId"] = sampleID
 		point["marketAt"] = iso(f.date) + " " + s.clock
+		if len(f.coverage.details) > 0 {
+			point["exceptions"] = f.coverage.details
+		}
 		point["basis"] = "广度按有效报价，短线按触板证据排除已知 ST"
 		a.pending = append(a.pending, toJSON(point)...)
 		a.pending = append(a.pending, '\n')
@@ -347,14 +353,24 @@ func (q *quoteFeed) finish(f *frame, err error, meta obj, elapsed time.Duration)
 }
 func fetchBatch(codes []string, read func(string, params, string) (table, error), suspended ...string) (table, error) {
 	var joined table
+	reject := func(codes []string, why string) {
+		if joined.failures == nil {
+			joined.failures = map[string]string{}
+		}
+		for _, c := range codes {
+			joined.failures[c] = why
+		}
+	}
 	var missing error
 	for batch := range slices.Chunk(codes, 5800) {
 		v, e := read("rt_k", params{"ts_code": strings.Join(batch, ",")}, rtFields)
 		if e != nil {
 			missing = e
+			reject(batch, "请求失败")
 			continue
 		}
 		if strings.Join(v.Fields, ",") != rtFields {
+			reject(batch, "返回字段异常")
 			missing = fmt.Errorf("rt_k 字段异常")
 			continue
 		}
@@ -373,6 +389,9 @@ func fetchBatch(codes []string, read func(string, params, string) (table, error)
 		}
 		for _, r := range v.Items {
 			if len(r) != len(v.Fields) || !want[str(r[0])] {
+				if len(r) > 0 && len(r) != len(v.Fields) && want[str(r[0])] {
+					reject([]string{str(r[0])}, "原始行字段不全")
+				}
 				missing = fmt.Errorf("rt_k 代码重复、越批或残行")
 				if len(r) == len(v.Fields) && slices.Contains(batch, str(r[0])) {
 					joined.Items = append(joined.Items, r) // inspect excludes both duplicate rows
@@ -436,13 +455,28 @@ type quoteRound struct {
 	before                       *frame
 	u                            *universe
 	raw                          table
-	received                     time.Time
+	received, verified           time.Time
 	phase                        string
 	meta                         obj
 	stockErr                     error
 	stockReady                   bool
 	projected                    *frame
 	capitalChanged, poolsChanged bool
+}
+
+// Whole-second provider stamps can lead the receipt clock by a fraction of
+// one second. Wait at most to that boundary, then validate against the actual
+// clock. Never change a provider stamp or add tolerance to historical replay.
+func verifyClock(raw table, column int, received time.Time) time.Time {
+	next := received.Truncate(time.Second).Add(time.Second)
+	stamp := next.In(sh).Format(time.DateTime)
+	for _, r := range raw.Items {
+		if len(r) > column && r[column] == stamp {
+			time.Sleep(next.Sub(received))
+			return now()
+		}
+	}
+	return received
 }
 
 func (q *quoteFeed) collect(day, prev, phase string, meta obj) (*frame, error) {
@@ -456,6 +490,17 @@ func (q *quoteFeed) collect(day, prev, phase string, meta obj) (*frame, error) {
 	// Workers only return results. No worker writes a frame or shared metadata.
 	type delivery func()
 	jobs := []func() delivery{
+		// rt_idx_k rejects the whole batch when a Beijing code is included.
+		func() delivery {
+			bj, err := beijingIndex(day, phase)
+			return func() {
+				if err != nil {
+					meta["beijingError"] = err.Error()
+					return
+				}
+				r.idx = mergeIndices(r.idx, bj)
+			}
+		},
 		func() delivery {
 			start := time.Now()
 			u, err := identities(day)
@@ -464,15 +509,20 @@ func (q *quoteFeed) collect(day, prev, phase string, meta obj) (*frame, error) {
 				raw, err = fetchBatch(slices.Sorted(maps.Keys(u.listed)), direct, slices.Collect(maps.Keys(u.suspended))...)
 			}
 			at := now()
+			verified := verifyClock(raw, 2, at)
 			return func() {
+				r.verified = verified
+				if verified.After(at) {
+					meta["clockWaitMs"] = verified.Sub(at).Milliseconds()
+				}
 				r.u, r.raw, r.stockErr, r.stockReady, r.received = u, raw, err, true, at
 				meta["stockMs"] = at.Sub(start).Milliseconds()
 				if err != nil {
 					meta["stockError"] = err.Error()
 				}
-				if next := sessionPhase(at, day, true); phase == "盘中" && next != phase {
+				if next := sessionPhase(verified, day, true); phase == "盘中" && next != phase {
 					r.phase = next
-					meta["phase"], meta["stage"], meta["preferLive"] = next, tradingStage(at, true), next == "午休"
+					meta["phase"], meta["stage"], meta["preferLive"] = next, tradingStage(verified, true), next == "午休"
 				}
 			}
 		},
@@ -481,7 +531,7 @@ func (q *quoteFeed) collect(day, prev, phase string, meta obj) (*frame, error) {
 			idx, err := direct("rt_idx_k", params{"ts_code": idxCodes}, idxFields)
 			at := now()
 			if err == nil {
-				idx, err = checkIndex(idx, day, phase, at)
+				idx, err = checkIndex(idx, day, phase, verifyClock(idx, 1, at))
 			} else {
 				idx = table{}
 			}
@@ -584,6 +634,26 @@ func (q *quoteFeed) collect(day, prev, phase string, meta obj) (*frame, error) {
 	return r.project()
 }
 
+func beijingIndex(day, phase string) (table, error) {
+	const code = "899050.BJ"
+	return memo("bj-index:"+day, 10*time.Second, func() (table, error) {
+		data, err := quotes(code)
+		if err != nil {
+			return table{}, err
+		}
+		r := data[code]
+		raw := str(r["time"])
+		if r["date"] != day || r["name"] != "北证50" || len(raw) != 6 || num(r["close"]) <= 0 {
+			return table{}, fmt.Errorf("北证50 暂无当日报价")
+		}
+		stamp, ok := rowStamp(day, iso(day)+" "+raw[:2]+":"+raw[2:4]+":"+raw[4:], phase, now())
+		if !ok {
+			return table{}, fmt.Errorf("北证50 时间无效")
+		}
+		return table{Items: [][]any{{code, stamp, r["prev"], r["close"], nil}}}, nil
+	})
+}
+
 // Keep each index's own frontier, independently of the stock round.
 func mergeIndices(old, next table) table {
 	rows := map[string][]any{}
@@ -591,12 +661,23 @@ func mergeIndices(old, next table) table {
 		for _, row := range t.Items {
 			c := str(row[0])
 			if prev := rows[c]; prev == nil || str(row[1]) >= str(prev[1]) {
+				if prev != nil && len(prev) == 5 && len(row) == 5 && prev[1] == row[1] {
+					row = slices.Clone(row)
+					for i := 2; i < 5; i++ {
+						if num(row[i]) <= 0 {
+							row[i] = prev[i]
+						}
+					}
+				}
 				rows[c] = row
 			}
 		}
 	}
 	out := table{Fields: next.Fields}
-	for _, c := range strings.Split(idxCodes, ",") {
+	if len(out.Fields) == 0 {
+		out.Fields = old.Fields
+	}
+	for _, c := range strings.Split(idxCodes+",899050.BJ", ",") {
 		if row := rows[c]; row != nil {
 			out.Items = append(out.Items, row)
 		}
@@ -635,10 +716,13 @@ func (r *quoteRound) project() (*frame, error) {
 	f.at = stamp
 	f.index = nil
 	f.turnover = indexAmount(r.idx, r.day)
-	for _, ind := range indices[:4] {
+	for _, ind := range indices {
 		for _, row := range r.idx.Items {
 			if row[0] == ind[0] && num(row[3]) > 0 {
 				item := obj{"name": ind[1], "code": ind[0], "time": str(row[1])[11:], "close": row[3]}
+				if ind[0] == "899050.BJ" {
+					item["source"] = "腾讯行情"
+				}
 				if num(row[2]) > 0 {
 					item["prev"], item["pct"] = row[2], pct(num(row[3]), num(row[2]))
 				}
@@ -656,7 +740,12 @@ func (r *quoteRound) project() (*frame, error) {
 }
 
 func (r *quoteRound) stocks() (*frame, error) {
-	if !r.stockReady || r.u == nil || len(r.raw.Items) == 0 && r.stockErr != nil {
+	if !r.stockReady || r.u == nil {
+		return nil, r.stockErr
+	}
+	if len(r.raw.Items) == 0 && r.stockErr != nil {
+		cv := r.u.inspect(r.raw, r.phase, r.received, nil, nil)
+		r.meta["failedCoverage"], r.meta["failedDetails"] = cv, cv.details
 		return nil, r.stockErr
 	}
 	if r.projected != nil {
@@ -677,7 +766,11 @@ func (r *quoteRound) stocks() (*frame, error) {
 	}
 	u := r.u.withBands(r.bounds)
 	usable := table{Fields: r.raw.Fields}
-	cv := u.inspect(r.raw, r.phase, r.received, r.before, &usable)
+	atClock := r.verified
+	if atClock.IsZero() {
+		atClock = r.received
+	}
+	cv := u.inspect(r.raw, r.phase, atClock, r.before, &usable)
 	r.meta["attemptCoverage"], r.meta["staleCodes"] = cv, cv.BadTime
 	at := r.received.Format("2006-01-02 15:04:05.000")
 	f, e := parseFrame(u, usable, at)
@@ -723,7 +816,7 @@ func (r *quoteRound) finishStocks(f *frame) *frame {
 		f.enrich(r.prior, r.bounds)
 	}
 	cv := f.coverage
-	f.factDigest = sha256.Sum256(toJSON([]any{r.bounds.Items, r.prior, r.priorError, r.capital.digest, r.st, r.stPartial, cv, cv.untradedRefs}))
+	f.factDigest = sha256.Sum256(toJSON([]any{r.bounds.Items, r.prior, r.priorError, r.capital.digest, r.st, r.stPartial, cv, cv.untradedRefs, cv.details}))
 	builds.Add(1)
 	r.projected = f
 	r.capitalChanged, r.poolsChanged = false, false

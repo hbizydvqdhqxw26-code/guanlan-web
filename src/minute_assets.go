@@ -58,6 +58,7 @@ type minuteDay struct {
 }
 type minuteSlot struct {
 	asset          *minuteDay
+	failure        error
 	busy           chan struct{}
 	used           time.Time
 	request        minuteRead
@@ -356,8 +357,8 @@ func fetchMinuteSpan(keys []minuteKey, span minuteSpan, legacy bool) (map[minute
 }
 
 type minuteRead struct {
-	current, force, batch, history, repair bool
-	from, through                          string
+	current, force, batch, history, repair, localOnly bool
+	from, through                                     string
 }
 
 // A batch groups identical missing intervals. Realtime day feeds are
@@ -369,6 +370,14 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 	slots, release := reserveMinutes(keys)
 	defer release()
 	assets := make([]*minuteDay, len(keys))
+	if req.localOnly {
+		partial := false
+		for i, s := range slots {
+			assets[i] = s.asset
+			partial = partial || len(s.asset.Bars) == 0
+		}
+		return assets, partial, nil
+	}
 	wanted := map[minuteSpan][]minuteKey{}
 	byKey := map[minuteKey]int{}
 	var partial bool
@@ -379,6 +388,8 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 			var rejected bool
 			assets[i], rejected = k.merge(assets[i], rt.Items, false, now().Format(time.DateTime))
 			partial = partial || rejected || rt.Has_more
+		} else {
+			failure = err
 		}
 	}
 	attempted := make([]bool, len(keys))
@@ -392,7 +403,11 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 		covered := s.request.through >= req.through && max("09:30", s.request.from) <= max("09:30", req.from)
 		tryLive := req.current && !req.batch && len(s.asset.Bars) == 0 && s.request.batch
 		if !req.force && covered && now().Before(s.retry) && !tryLive {
-			partial = partial || len(k.spans(s.asset, req.from, req.through)) > 0
+			missing := len(k.spans(s.asset, req.from, req.through)) > 0
+			if k.index && missing && len(keys) == 1 {
+				failure = s.failure
+			}
+			partial = partial || missing
 			continue
 		}
 		spans := k.spans(s.asset, req.from, req.through)
@@ -466,9 +481,12 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 		s := slots[i]
 		// Intraday historical data can lag the already closed slot.
 		lag := len(s.asset.Bars) > 0 && daySequence(k.day, req.through)
-		coldClose := len(assets[i].Bars) == 0 && k.day == today() && req.through == "15:00"
+		closeTail := k.day == today() && req.through == "15:00" && (k.index || len(assets[i].Bars) == 0)
 		missing := attempted[i] && len(k.spans(assets[i], req.from, req.through)) > 0
-		if missing && !req.batch && !req.force && req.current && len(wanted) > 0 && (lag || coldClose) {
+		// Historical minutes can remain empty after 15:00. The day feed
+		// continues to publish closing auction bars and revisions.
+		revise := closeTail && k.index && req.force && !assets[i].Bars["15:00"].Official
+		if !req.batch && req.current && len(wanted) > 0 && (revise || missing && (lag || closeTail)) {
 			before := assets[i]
 			readLive(i, k)
 			if before != assets[i] {
@@ -489,6 +507,12 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 		} else {
 			s.attempts = 0
 		}
+		if k.index && len(keys) == 1 {
+			s.failure = nil
+			if missing {
+				s.failure = failure
+			}
+		}
 		s.request = req
 		s.retry = now().Add(20 * time.Second << s.attempts)
 		// A watched closing series already has a dedicated revision sweep.
@@ -499,6 +523,9 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 		stream.minutesChanged(changed)
 	}
 	if count > 0 {
+		if len(keys) == 1 && keys[0].index && partial && failure != nil {
+			return assets, true, failure
+		}
 		return assets, partial, nil
 	}
 	if failure == nil {
@@ -555,14 +582,14 @@ func (k minuteKey) view(a *minuteDay, through string) (table, string) {
 func readMinuteDay(code, day, until string, current, index bool) (table, string, error) {
 	k := minuteKey{code, day, "1", index}
 	assets, _, e := readMinuteAssets([]minuteKey{k}, minuteRead{from: "09:00", through: until, current: current})
-	if e != nil {
+	if e != nil && (len(assets) == 0 || len(assets[0].Bars) == 0) {
 		return table{}, "", e
 	}
 	t, source := k.view(assets[0], until)
 	if len(t.Items) == 0 {
 		return table{}, "", fmt.Errorf("%s 暂无记录", k.feed())
 	}
-	return t, source, nil
+	return t, source, e
 }
 
 // Exact cumulative anchors belong to this symbol, session and interval end.
@@ -597,6 +624,9 @@ func minuteTotals(day string, items [][]any, anchors map[string]minuteAnchor, st
 		last = max(last, clock)
 	}
 	var q minutePoint
+	for clock := range anchors {
+		last = max(last, clock)
+	}
 	for _, clock := range sessionKeys(step, last) {
 		b, ok := bars[clock]
 		if !ok {
@@ -608,7 +638,7 @@ func minuteTotals(day string, items [][]any, anchors map[string]minuteAnchor, st
 			q.Amount, q.Shares = a.Amount, a.Shares
 			q.MissingVolume, q.MissingAmount = false, false
 		}
-		if ok {
+		if _, anchored := anchors[clock]; ok || anchored {
 			q.Code = b.Code
 			q.setAverage()
 			out[clock] = q
