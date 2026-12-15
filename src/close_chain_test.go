@@ -138,7 +138,7 @@ func (s *closingSource) RoundTrip(req *http.Request) (*http.Response, error) {
 	case "dc_index":
 		rows = [][]any{{"BK1033.DC", call.Params["trade_date"], "电池", "宁德时代", stockB, 1., 1., 0., "概念板块", "东财二级行业"}}
 	case "moneyflow_dc":
-		if k < funds || call.Params["trade_date"] == handoffPrev {
+		if call.Params["trade_date"] == handoffPrev {
 			rows = [][]any{{call.Params["trade_date"], stockB, "宁德时代", 1., 100., 1., 1.}}
 		}
 		if call.Params["trade_date"] == day && k >= funds {
@@ -388,8 +388,16 @@ func TestCloseChain(t *testing.T) {
 				if k >= 9 && (sent["premium"] != 7. || m["rows"].([]any)[240].(map[string]any)["avg"] != (202+wantMinute)/2) {
 					t.Fatal("revision", sent, m)
 				}
-				if k >= 4 && get("flow")["rows"].([]any)[0].(map[string]any)["net"] != 43210000. {
-					t.Fatal("funds", tm)
+				wantDay, wantNet := handoffPrev, 1000000.
+				if (!shuffle && k >= 3) || (shuffle && k >= 4) {
+					wantDay, wantNet = handoffDay, 43210000.
+				}
+				for _, route := range []string{"flow", "desk?view=flow&direction=in"} {
+					funds := get(route)
+					row := funds["rows"].([]any)[0].(map[string]any)
+					if funds["anchor"] != wantDay || funds["date"] != handoffDay || row["net"] != wantNet || row["close"] != wantB {
+						t.Fatal("funds date or quote", tm, route, funds)
+					}
 				}
 				t.Log(tm, wantA, wantB, wantI, wantMinute, sent["premiumBase"])
 			}

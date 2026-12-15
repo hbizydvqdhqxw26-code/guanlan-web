@@ -508,10 +508,12 @@ func readMinuteAssets(keys []minuteKey, req minuteRead) ([]*minuteDay, bool, err
 			s.attempts = 0
 		}
 		if k.index && len(keys) == 1 {
-			s.failure = nil
-			if missing {
-				s.failure = failure
+			// A failed history lookup can be repaired by the same round's
+			// realtime feed. The first reader and cache hits must agree.
+			if !missing {
+				failure = nil
 			}
+			s.failure = failure
 		}
 		s.request = req
 		s.retry = now().Add(20 * time.Second << s.attempts)

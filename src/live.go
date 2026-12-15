@@ -67,11 +67,21 @@ func flow(day, direction string) (obj, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p.flowRows(p.anchor, direction)
+	return p.flowRows(dates, direction)
 }
 
-func (p *deskObservation) flowRows(day, direction string) (obj, error) {
+func (p *deskObservation) flowRows(dates []string, direction string) (obj, error) {
+	day := p.anchor
 	funds, e := stockFunds(day)
+	// Closing the exchange does not publish the day's fund ranking. Keep
+	// the last session's dated list with the selected observation's quotes.
+	if day == p.date && day == today() && !p.replay && (e != nil || len(funds) == 0) {
+		if prior := previousDay(dates, day); prior != "" {
+			if old, err := stockFunds(prior); err == nil && len(old) > 0 {
+				day, funds, e = prior, old, nil
+			}
+		}
+	}
 	if e != nil {
 		return nil, e
 	}

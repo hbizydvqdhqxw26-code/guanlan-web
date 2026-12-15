@@ -222,10 +222,11 @@ func workQuery(dates []string, day string, p url.Values) (obj, error) {
 				}
 			}
 		case "flow":
-			v, e := point.flowRows(anchor, p.Get("direction"))
+			v, e := point.flowRows(dates, p.Get("direction"))
 			if e != nil {
 				return nil, e
 			}
+			out["anchor"] = v["anchor"]
 			out["rows"], out["coverage"], out["status"] = v["rows"], v["coverage"], v["status"]
 		case "members":
 			set, e := point.memberSet(board)
