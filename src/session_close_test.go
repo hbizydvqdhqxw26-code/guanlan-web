@@ -93,6 +93,11 @@ func TestQuoteClockDuringPauses(t *testing.T) {
 }
 
 func TestCloseConsumptionBySymbol(t *testing.T) {
+	// All optional datasets share the test transport. A live HTTP timeout
+	// would advance the virtual clock and expire unrelated fixture entries.
+	savedClient := client
+	client = &http.Client{Transport: identityTables{}}
+	defer func() { client = savedClient }()
 	oldDir := dir
 	dir = t.TempDir()
 	defer func() { dir = oldDir }()
@@ -210,11 +215,8 @@ func TestCloseConsumptionBySymbol(t *testing.T) {
 				}
 			}
 			// Even a complete daily file cannot end the independent closing poll.
-			oldClient := client
-			client = &http.Client{Transport: identityTables{}}
 			writer := quoteFeed{changed: make(chan struct{}), frames: []*frame{f}}
 			writer.step()
-			client = oldClient
 			state, _ := writer.status()
 			if state["error"] == nil || state["indexError"] == nil || state["stockError"] == nil || state["stage"] != "已收盘" {
 				t.Error("close poll", n, state)
