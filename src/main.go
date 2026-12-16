@@ -6,7 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"io"
+	"guanlanweb/internal/cli"
 	"io/fs"
 	"log"
 	"maps"
@@ -25,46 +25,8 @@ import (
 
 var port = "17866"
 var addr = "127.0.0.1:" + port
-var help = `观澜 Web • 本机行情研究
-  guanlan-web                       启动 http://` + addr + `
-  guanlan-web <查询> [字段=值] ...   直接输出同一服务的 JSON
-  GET /api/<查询>?date=YYYYMMDD     省略日期按沪市日历与上海时钟取开盘后的最近交易日，显式日期严格校验
-  feed [code=300750.SZ] 实时状态、版本与快照变化
-  calendar | market | indices | sectors | sentiment | watch | stats
-  sectors group=industry|concept|region|primary|detail  对应日板块及排序，screen board=BK1033.DC 查成分
-  sectors group=theme  涨停原因分组，screen tag=人形机器人 精确匹配
-  live 只看最新报价，不能指定日期
-  archive date=YYYYMMDD [id=研究截面编号 | asof=原始发布版本] 本地读取实际观察、已保存截面或近期帧，不访问行情源
-  archive save=1 date=YYYYMMDD [asof=版本 | until=11:00] [codes=...] fields=code,name,price,change_pct 使用证券表参数显式保存，默认最多6000行
-  observe [date=YYYYMMDD | mode=live] [group=up|down|flat|above|all|bin.gt7] 快照名单须带 asof=返回的at
-  desk view=stocks|boards|members|flow|minute|sparks|kline [date=YYYYMMDD] [until=11:00] [board=BK1033.DC] [code=300750.SZ]
-  trend 同时获取指数分时和沪深成交进度
-  observe date=YYYYMMDD until=11:00 group=atUp|atDown|offHigh|touched|priorMatched 过程名单
-  cycle | pulse [date=YYYYMMDD | mode=live] [idx=0..4] 十日对照及分钟重算；与 observe 均可指定 until=11:00 回放
-  flow [direction=out] 盘后资金流
-  papers code=300750.SZ kind=notice|report
-  screen q=宁德 sector=电气设备 pool=zt nost=1 minpct=2 minamount=5 sort=amount order=desc limit=100 offset=0
-  chart code=300750.SZ period=D|W|M|1|5|15|30|60 adj=qfq|hfq|raw count=420 [date=YYYYMMDD] [until=11:00] [studies=JSON] [custom=id,id] | indicators
-  watch members=板块ID [date=交易日 until=时点]  查看服务端成员，历史重建不写入实际观察
-  watch changes=板块ID [code=证券代码 cursor=游标] | watch definition=条件版本
-  screen view=table decisions=1  附逐股 hit、miss、unknown 与窗口证据。公式 completed=true 仅用已完成日柱窗口
-  screen view=functions  可用函数、字段与自定义指标示例
-  screen view=validate formulas=JSON  校验单个公式，输出字段依赖与日 K 窗口
-  screen view=conditions  证券表的条件类型、预设与口径
-  screen view=table [date=20261211] [until=11:00|asof=版本] [codes=300750.SZ,000001.SZ] [board=BK1033.DC] [venue=创业板]
-    fields=code,name,price,change_pct,amount,float_mv,turnover sort=amount order=desc offset=0 limit=100
-    q=名称或代码 exchange=SZ is_st=false suspended=false minamount=100000000 maxfloat_mv=15000000000 minturnover=3
-    whole=1 一次返回完整命中名单，where=JSON 的逐条判定见每行 _proof。单股预览指定 codes 及公式列。
-  chart 的前复权日 K 可附 signal=单个公式数组JSON [predicate=该公式条件JSON]，命中标记见 custom 的 @screen。
-  表模式按上市身份取范围，金额和市值阈值为元，成交量为手，百分比为百分数。未知条件单列计数。
-  stock code=300750.SZ period=D|W|M adj=raw|qfq|hfq
-  minute code=300750.SZ | book code=300750.SZ (仅最新)
-  history-data status | prepare input=来源清单.json | revise input=修订清单.json | read code=... from=... date=... | update date=... | fill from=... date=... [codes=...] [fields=daily,adj_factor,suspend_d] [config=...]
-  history days=10 [code=...] [sector=...] | track anchor=YYYYMMDD pool=zt
-  lhb [code=...]  不带证券返回榜单，带证券返回当日席位
-  screen 组合 min/max + pct,amount,turn,level,close,amplitude,cap,ratio,pe,ret5,vol5  study=1 返回五日指标
-  原 screen 金额、市值筛选单位为亿，返回值为元。涨跌幅为百分数，成交量为手。
-`
+var help = cli.Help(addr, true, "")
+var buildVersion = cli.Version()
 
 //go:embed all:frontend-react/dist
 var assets embed.FS
@@ -106,7 +68,7 @@ func query(route string, p url.Values) (any, error) {
 	if route == "stats" {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
-		return obj{"feed": stream.stats(), "httpReads": webReads.snapshot(), "datasets": datasetReads.snapshot(), "tushare": apiAttempts.snapshot(), "tushareTiming": providerTimes(), "rawCache": rawHits.snapshot(), "pid": os.Getpid(), "heapMiB": round(float64(m.HeapAlloc)/1048576, 2), "external": netCalls.Load(), "diskHits": reads.Load(), "memoryHits": hits.Load(), "joined": joins.Load(), "computations": builds.Load(), "help": help}, nil
+		return obj{"feed": stream.stats(), "httpReads": webReads.snapshot(), "datasets": datasetReads.snapshot(), "tushare": apiAttempts.snapshot(), "tushareTiming": providerTimes(), "rawCache": rawHits.snapshot(), "pid": os.Getpid(), "build": buildVersion, "heapMiB": round(float64(m.HeapAlloc)/1048576, 2), "external": netCalls.Load(), "diskHits": reads.Load(), "memoryHits": hits.Load(), "joined": joins.Load(), "computations": builds.Load(), "help": help}, nil
 	}
 	code := full(strings.ToUpper(p.Get("code")))
 	if code != "" && !validCode.MatchString(code) {
@@ -431,7 +393,15 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 3 && os.Args[1] == "serve" && (os.Args[2] == "-h" || os.Args[2] == "--help") {
+		fmt.Print(cli.Help(addr, true, "serve"))
+		return
+	}
 	if len(os.Args) < 2 || os.Args[1] == "serve" {
+		if len(os.Args) > 3 {
+			fmt.Fprintln(os.Stderr, "用法  guanlan-web serve [配置文件路径]")
+			os.Exit(2)
+		}
 		var cfg string
 		if len(os.Args) == 3 {
 			cfg = os.Args[2]
@@ -448,48 +418,15 @@ func main() {
 }
 
 func command(args []string) {
-	route := args[0]
-	if route == "history-data" {
-		if e := historyCLI(args[1:]); e != nil {
-			log.Fatal(e)
+	if args[0] == "history-data" {
+		if len(args) == 1 || args[1] == "-h" || args[1] == "--help" {
+			fmt.Print(cli.Help(addr, true, "history-data"))
+			return
+		}
+		if err := historyCLI(args[1:]); err != nil {
+			log.Fatal(err)
 		}
 		return
 	}
-	if route == "help" || route == "--help" {
-		fmt.Print(help)
-		return
-	}
-	p := url.Values{}
-	for _, v := range args[1:] {
-		k, s, ok := strings.Cut(v, "=")
-		if !ok {
-			log.Fatal("参数形式为 字段=值")
-		}
-		p.Set(k, s)
-	}
-	c := http.Client{Timeout: 120 * time.Second, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	// A cold, full-prefix indicator scan can span thousands of market dates.
-	if route == "screen" && p.Get("view") == "table" && p.Has("formulas") {
-		c.Timeout = time.Hour
-	}
-	req, e := http.NewRequest(http.MethodGet, "http://"+addr+"/api/"+url.PathEscape(route)+"?"+p.Encode(), nil)
-	if e != nil {
-		log.Fatal(e)
-	}
-	if route == "archive" && p.Get("save") == "1" {
-		req.Method = http.MethodPost
-		req.Header.Set("X-Guanlan", "archive")
-		req.Header.Set("Origin", "http://"+addr)
-		c.Timeout = time.Hour
-	}
-	r, e := c.Do(req)
-	if e != nil {
-		log.Fatal("请先启动观澜。", e)
-	}
-	defer r.Body.Close()
-	io.Copy(os.Stdout, r.Body)
-	fmt.Println()
-	if r.StatusCode != 200 {
-		os.Exit(1)
-	}
+	os.Exit(cli.Run(args, addr, true, os.Stdout, os.Stderr))
 }
